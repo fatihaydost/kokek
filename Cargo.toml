@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 
 [workspace]
-members = ["wasm"]
+members = ["tantivy","wasm"]
 
 [profile.release.package.kokek-wasm]
 opt-level = "s"

@@ -66,3 +66,25 @@ cargo run --release --example olc_kume -- veri/fiil_tur_kume.tsv
 
 Kod MIT veya Apache-2.0. Sözlük Zemberek-NLP'den, Apache-2.0 (`NOTICE`).
 Ölçüm verisi (TrMorphTester, CC BY-SA 4.0) depoya girmez, betikle indirilir.
+
+## Tantivy
+
+`kokek-tantivy` (`tantivy/`), Tantivy 0.27 için tokenizer: her kelimenin olası bütün kökleri aynı
+pozisyonda terim olur (`kitaplarımızdan` → `kitap`), çözülemeyen kelime küçük harfle kalır.
+
+```rust
+kokek_tantivy::kaydet(&index);            // şemada .set_tokenizer(kokek_tantivy::AD)
+```
+
+Tantivy'nin hazır Türkçe Snowball kök kesicisiyle kıyas:
+
+- `cargo run --release -p kokek-tantivy --example kiyas`: elle yazılmış 16 cümle, 8 sorgu. Snowball
+  17 ilgili belgeden 13'ünü bulur; fiil çekimlerini (`okumak` ↛ `okuyamadı`) ve büyük `I`'yı
+  (`Irmak` → `irmak`) kaçırır. kokek 17/17. İkisinde de yanlış eşleşme yok; Snowball `bal`/`balık`'ı ayırıyor.
+- `cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`: TrMorphTester'ın tek
+  köklü 136.517 kelimesi. Aynı Zemberek kökündeki kelime çiftlerinin yalnız %3'ünü Snowball aynı terime
+  indiriyor; aynı terime indirdiği çiftlerin %0,7'si farklı kökten. Yani Snowball'ın sorunu yanlış
+  eşleşme değil, eşleşmeyi kaçırmak. Ölçüt Zemberek kökü olduğu için kokek'e sıfır hata düşer;
+  türetmeler de köke iner (`güzellik` → `güzel`), bu bir tasarım seçimidir.
+
+Bedeli: belirsiz kelime bütün köklerine eşleşir (`yüzü` hem `yüz` hem `yüzmek` sorgusunda çıkar).
