@@ -6,7 +6,8 @@ import zemberek.morphology.analysis.*;
 
 // Kelime listesi için Zemberek'in kokek kapsamındaki bütün bölütlemelerini yazar (küme ölçümü).
 // Kapsam: isim ya da zamir kökü; çekim ekleri, -ki (Rel) ve ek-fiil (sıfır → fiil: -ydI, -ymIş,
-// -ysA, kişi, -DIr, +yken, -cAsInA); başka türetme yok.
+// -ysA, kişi, -DIr, +yken, -cAsInA); fiil kökünde çekim (çatı, olumsuzluk, zaman, kip, kişi);
+// isim-fiil, sıfat-fiil, ulaç, birleşik fiil yok.
 // Çıktı: kelime \t bölütleme ;; bölütleme ...  (kapsamda çözümleme yoksa ikinci sütun boş)
 public class Altin {
   static final Locale TR = Locale.forLanguageTag("tr");
@@ -15,7 +16,11 @@ public class Altin {
       "A1sg", "A2sg", "A3sg", "A1pl", "A2pl", "A3pl",
       "Pnon", "P1sg", "P2sg", "P3sg", "P1pl", "P2pl", "P3pl",
       "Nom", "Dat", "Acc", "Loc", "Abl", "Gen", "Ins", "Equ",
-      "Verb", "Pres", "Past", "Narr", "Cond", "Cop", "While", "AsIf", "Adv"));
+      "Verb", "Pres", "Past", "Narr", "Cond", "Cop", "While", "AsIf", "Adv",
+      "Caus", "Pass", "Able", "Unable", "Neg", "Recip", "Reflex", "Imp", "Prog1", "Prog2", "Aor",
+      "Fut", "Opt", "Desr", "Neces"));
+  static final Set<String> FIIL_TURETME = new HashSet<>(Arrays.asList(
+      "Caus", "Pass", "Able", "Unable", "Recip", "Reflex"));
 
   public static void main(String[] a) throws Exception {
     TurkishMorphology m = TurkishMorphology.createWithDefaults();
@@ -26,7 +31,7 @@ public class Altin {
       for (SingleAnalysis s : m.analyze(w)) {
         if (s.isUnknown()) continue;
         PrimaryPos p = s.getDictionaryItem().primaryPos;
-        if (p != PrimaryPos.Noun && p != PrimaryPos.Pronoun) continue;
+        if (p != PrimaryPos.Noun && p != PrimaryPos.Pronoun && p != PrimaryPos.Verb) continue;
         boolean ok = true;
         for (var md : s.getMorphemeDataList()) if (!IZINLI.contains(md.morpheme.id)) { ok = false; break; }
         // Sıfat yalnız -ki'den sonra, sıfırla isme dönebilir; zamir kökünden sıfıra geçiş (fiil) yok.
@@ -39,6 +44,7 @@ public class Altin {
           if (ilk.equals("Zero") && simdi == PrimaryPos.Verb
               && (once == PrimaryPos.Noun || once == PrimaryPos.Pronoun || once == PrimaryPos.Adjective)) continue;
           if ((ilk.equals("While") || ilk.equals("AsIf")) && once == PrimaryPos.Verb) continue;
+          if (FIIL_TURETME.contains(ilk) && once == PrimaryPos.Verb && simdi == PrimaryPos.Verb) continue;
           ok = false;
         }
         if (!ok) continue;

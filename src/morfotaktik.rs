@@ -4,11 +4,12 @@
 //! agreement durumları (A3sg, Pnon gibi boş ekler) yüzeyde görünmediği için birleştirildi;
 //! koşullar Zemberek'teki kök listeleriyle aynıdır.
 
-use crate::sozluk::{Kok, Tur, ZamirTur};
+use crate::sozluk::{FiilGovde, Kok, Tur, ZamirTur};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Durum {
     // İsim (Zemberek noun_S, a3sg_S, a3pl_S, pnon_S, p1sg_S…, p3sg_S)
+    #[default]
     Kok,
     Tekil,
     Cogul,
@@ -71,6 +72,53 @@ pub enum Durum {
     NKopA3pl,
     /// `+yken`, `-cAsInA`: zarfa dönen son ek.
     NZarf,
+    // Fiil (Zemberek connectVerbs; isim-fiil, sıfat-fiil, ulaç ve birleşik fiiller yok)
+    FKok,
+    FKokPasssiz,
+    FKokKavr,
+    FKokIyor,
+    FDeYe,
+    FDiYi,
+    FImp,
+    FImpYe,
+    FImpYi,
+    FNeg,
+    FNegProg,
+    FUnableProg,
+    FAbleNeg,
+    FProg1,
+    FProg2,
+    FAor,
+    FAorNeg,
+    FAorNegBos,
+    FPast,
+    FNarr,
+    FFut,
+    FOpt,
+    FDesr,
+    FNeces,
+    FCond,
+    FPastAfter,
+    FNarrAfter,
+    FA1sg,
+    FA2sg,
+    FA3sg,
+    FA1pl,
+    FA2pl,
+    FA3pl,
+    FCopA3pl,
+    FCop,
+    /// Kişiden sonra gelen ve sonu olan ek (yapar-lar-dı, geldi-m-se).
+    FSon,
+    // imek (i-di, i-miş, i-se)
+    IKok,
+    IPast,
+    INarr,
+    ICond,
+    IKisi,
+    IA3sg,
+    ICop,
+    FDegil,
 }
 
 use Durum::*;
@@ -142,11 +190,55 @@ pub fn bitebilir(d: Durum) -> bool {
             | NSart
             | NA3sgBos
             | NKopA3pl
+            | FKok
+            | FKokPasssiz
+            | FKokKavr
+            | FKokIyor
+            | FDeYe
+            | FDiYi
+            | FImp
+            | FImpYe
+            | FImpYi
+            | FNeg
+            | FNegProg
+            | FUnableProg
+            | FAbleNeg
+            | FProg1
+            | FProg2
+            | FAor
+            | FAorNeg
+            | FAorNegBos
+            | FPast
+            | FNarr
+            | FFut
+            | FOpt
+            | FDesr
+            | FNeces
+            | FCond
+            | FPastAfter
+            | FNarrAfter
+            | FCopA3pl
+            | IKok
+            | IPast
+            | INarr
+            | ICond
+            | FDegil
     )
 }
 
 /// Kökün başlangıç durumu.
-pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool) -> Durum {
+pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool, fiil: FiilGovde) -> Durum {
+    match fiil {
+        FiilGovde::Yok => {}
+        FiilGovde::Kok => return FKok,
+        FiilGovde::Iyor => return FKokIyor,
+        FiilGovde::DusmeAsil => return FKokPasssiz,
+        FiilGovde::DusmeDegisik => return FKokKavr,
+        FiilGovde::DeYe => return FDeYe,
+        FiilGovde::DiYi => return FDiYi,
+        FiilGovde::Imek => return IKok,
+        FiilGovde::Degil => return FDegil,
+    }
     // Zemberek getRootState: özel isim önce gelir, sahte gövdesi de olağan özel isim gibi çekilir.
     if bilesik_govde {
         return if k.tur == Tur::OzelIsim {
@@ -217,6 +309,304 @@ pub struct Gecmis {
     /// Ek-fiile geçildi; `fiil_bas` yoldaki ilk fiil ekinin sırası.
     pub fiilde: bool,
     pub fiil_bas: usize,
+    // Fiil çekimi koşulları
+    /// Son harf ünlü (Zemberek `LastLetterVowel`).
+    pub son_unlu: bool,
+    /// Son türetme: `CausT`, `CausTir`, `Pass`, `Able` (Zemberek `LastDerivationIs`).
+    pub son_turetme: &'static str,
+    /// Edilgen alındı (Zemberek `ContainsMorpheme(pass)`).
+    pub edilgen: bool,
+    /// Kişiden önceki zaman eki (Zemberek `PreviousMorphemeIs`): Prog1, Aor, Past…
+    pub f_zaman: &'static str,
+    /// Kişiden önceki zaman durumu (Zemberek `PreviousStateIsAny`).
+    pub f_durum: Durum,
+    /// Şart ya da dilek alındı (Zemberek `ContainsMorpheme(cond, desr)`).
+    pub f_kosul: bool,
+    /// imek'te geçmiş alındı (i-di-m-dir yok).
+    pub imek_gecmis: bool,
+}
+
+/// Fiil çekimi geçişleri (Zemberek `connectVerbs`, `connectImek`).
+fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
+    // Kişi ekleri: (A1sg, A2sg, A1pl, A2pl, A3pl) kalıpları, A3sg boş.
+    let kisiler = |g: &mut Liste,
+                   k1: &'static str,
+                   k2: &'static str,
+                   c1: &'static str,
+                   c2: &'static str,
+                   c3: &'static str| {
+        g.push(("A1sg", k1, FA1sg));
+        g.push(("A2sg", k2, FA2sg));
+        g.push(("", "", FA3sg));
+        g.push(("A1pl", c1, FA1pl));
+        g.push(("A2pl", c2, FA2pl));
+        g.push(("A3pl", c3, FA3pl));
+    };
+    let kopula_zaman = matches!(
+        h.f_zaman,
+        "Prog1" | "Prog2" | "Neces" | "Fut" | "Narr" | "Aor"
+    );
+    match d {
+        FKok | FKokPasssiz => {
+            let st = h.son_turetme;
+            g.push(("", "", FImp));
+            if (k.oz.ettirgen_t || st == "CausTir") && !matches!(st, "CausT" | "Pass" | "Able") {
+                g.push(("Caus", "t", FKok));
+            }
+            if !h.son_unlu && !matches!(st, "CausTir" | "Pass" | "Able") {
+                g.push(("Caus", "DIr", FKok));
+            }
+            if !h.son_unlu {
+                g.push(("Prog1", "Iyor", FProg1));
+            }
+            g.push(("Prog2", "mAktA", FProg2));
+            if k.oz.aorist_i || !h.bos {
+                g.push(("Aor", "Ir", FAor));
+            }
+            if k.oz.aorist_a && h.bos {
+                g.push(("Aor", "Ar", FAor));
+            }
+            if h.son_ek != "Able" {
+                g.push(("Neg", "mA", FNeg));
+                g.push(("Unable", "+yAmA", FNeg));
+            }
+            g.push(("Neg", "m", FNegProg));
+            if st != "Able" {
+                g.push(("Able", "+yAbil", FKok));
+            }
+            g.push(("Unable", "+yAm", FUnableProg));
+            if d == FKok {
+                if k.oz.edilgen_in && !h.edilgen {
+                    g.push(("Pass", "In", FKok));
+                    g.push(("Pass", "InIl", FKok));
+                }
+                let caus_hemen = h.son_ek == "Caus";
+                if caus_hemen || (!k.oz.edilgen_in && !h.edilgen) {
+                    g.push(("Pass", "+nIl", FKok));
+                }
+            }
+            g.push(("Past", "DI", FPast));
+            g.push(("Narr", "mIş", FNarr));
+            g.push(("Fut", "+yAcA~k", FFut));
+            g.push(("Fut", "+yAcA!ğ", FFut));
+            g.push(("Opt", "+yA", FOpt));
+            g.push(("Desr", "sA", FDesr));
+            g.push(("Neces", "mAlI", FNeces));
+        }
+        FKokKavr => g.push(("Pass", "Il", FKok)),
+        FKokIyor => g.push(("Prog1", "Iyor", FProg1)),
+        FDiYi => {
+            g.push(("Fut", "yece~k", FFut));
+            g.push(("Fut", "yece!ğ", FFut));
+            g.push(("Prog1", "yor", FProg1));
+            g.push(("Able", "yebil", FKok));
+            g.push(("Able", "ye", FAbleNeg));
+            g.push(("Opt", "ye", FOpt));
+            // Zemberek'te `meli` koşulsuz: di-meli, yi-meli de kabul edilir.
+            g.push(("Neces", "meli", FNeces));
+            if k.kok == "ye" {
+                g.push(("", "", FImpYi));
+            }
+        }
+        FDeYe => {
+            g.push(("Caus", "dir", FKok));
+            g.push(("Pass", "n", FKok));
+            g.push(("Pass", "nil", FKok));
+            g.push(("Past", "di", FPast));
+            g.push(("Narr", "miş", FNarr));
+            g.push(("Aor", "r", FAor));
+            g.push(("Neg", "me", FNeg));
+            g.push(("Neg", "m", FNegProg));
+            g.push(("Prog2", "mekte", FProg2));
+            g.push(("Desr", "se", FDesr));
+            g.push(("Neces", "meli", FNeces));
+            g.push(("", "", if k.kok == "de" { FImp } else { FImpYe }));
+        }
+        FImp => {
+            g.push(("", "", FA2sg));
+            g.push(("A2sg", "sAnA", FA2sg));
+            g.push(("A3sg", "sIn", FA3sg));
+            g.push(("A2pl", "+yIn", FA2pl));
+            g.push(("A2pl", "+yInIz", FA2pl));
+            g.push(("A2pl", "sAnIzA", FA2pl));
+            g.push(("A3pl", "sInlAr", FA3pl));
+        }
+        FImpYe => {
+            g.push(("", "", FA2sg));
+            g.push(("A2sg", "sene", FA2sg));
+            g.push(("A3sg", "sin", FA3sg));
+            g.push(("A2pl", "senize", FA2pl));
+            g.push(("A3pl", "sinler", FA3pl));
+        }
+        FImpYi => {
+            g.push(("A2pl", "yin", FA2pl));
+            g.push(("A2pl", "yiniz", FA2pl));
+        }
+        FNeg => {
+            g.push(("", "", FImp));
+            g.push(("Past", "dI", FPast));
+            g.push(("Fut", "yAcA~k", FFut));
+            g.push(("Fut", "yAcA!ğ", FFut));
+            g.push(("Narr", "mIş", FNarr));
+            g.push(("Prog2", "mAktA", FProg2));
+            g.push(("Opt", "yA", FOpt));
+            g.push(("Desr", "sA", FDesr));
+            g.push(("Neces", "mAlI", FNeces));
+            g.push(("Aor", "z", FAorNeg));
+            g.push(("", "", FAorNegBos));
+            g.push(("Able", "yAbil", FKok));
+        }
+        FNegProg | FUnableProg => g.push(("Prog1", "Iyor", FProg1)),
+        FAbleNeg => {
+            g.push(("Neg", "mA", FNeg));
+            g.push(("Neg", "m", FNegProg));
+        }
+        FProg1 => {
+            kisiler(g, "um", "sun", "uz", "sunuz", "lar");
+            g.push(("Cond", "sa", FCond));
+            g.push(("Past", "du", FPastAfter));
+            g.push(("Narr", "muş", FNarrAfter));
+            g.push(("Cop", "dur", FCopA3pl));
+            g.push(("While", "ken", NZarf));
+        }
+        FProg2 => {
+            kisiler(g, "yIm", "sIn", "yIz", "sInIz", "lAr");
+            g.push(("Cond", "ysA", FCond));
+            g.push(("Past", "ydI", FPastAfter));
+            g.push(("Narr", "ymIş", FNarrAfter));
+            g.push(("Cop", "dIr", FCopA3pl));
+            g.push(("While", "yken", NZarf));
+        }
+        FAor => {
+            kisiler(g, "Im", "sIn", "Iz", "sInIz", "lAr");
+            g.push(("Past", "dI", FPastAfter));
+            g.push(("Narr", "mIş", FNarrAfter));
+            g.push(("Cond", "sA", FCond));
+            g.push(("Cop", "dIr", FCopA3pl));
+            g.push(("While", "ken", NZarf));
+        }
+        FAorNeg => {
+            g.push(("A2sg", "sIn", FA2sg));
+            g.push(("", "", FA3sg));
+            g.push(("A2pl", "sInIz", FA2pl));
+            g.push(("A3pl", "lAr", FA3pl));
+            g.push(("Past", "dI", FPastAfter));
+            g.push(("Narr", "mIş", FNarrAfter));
+            g.push(("Cond", "sA", FCond));
+            g.push(("Cop", "dIr", FCopA3pl));
+            g.push(("While", "ken", NZarf));
+        }
+        FAorNegBos => {
+            g.push(("A1sg", "m", FA1sg));
+            g.push(("A1pl", "yIz", FA1pl));
+        }
+        FCond | FPastAfter => kisiler(g, "m", "n", "k", "nIz", "lAr"),
+        FPast => {
+            kisiler(g, "m", "n", "k", "nIz", "lAr");
+            g.push(("Cond", "ysA", FCond));
+        }
+        FNarr => {
+            kisiler(g, "Im", "sIn", "Iz", "sInIz", "lAr");
+            g.push(("Cond", "sA", FCond));
+            g.push(("Past", "tI", FPastAfter));
+            g.push(("Cop", "tIr", FCopA3pl));
+            g.push(("While", "ken", NZarf));
+            g.push(("Narr", "mIş", FNarrAfter));
+        }
+        FNarrAfter => {
+            kisiler(g, "Im", "sIn", "Iz", "sInIz", "lAr");
+            g.push(("While", "ken", NZarf));
+            g.push(("Cop", "tIr", FCopA3pl));
+        }
+        FFut => {
+            kisiler(g, "Im", "sIn", "Iz", "sInIz", "lAr");
+            g.push(("Cond", "sA", FCond));
+            g.push(("Past", "tI", FPastAfter));
+            g.push(("Narr", "mIş", FNarrAfter));
+            g.push(("Cop", "tIr", FCopA3pl));
+            g.push(("While", "ken", NZarf));
+        }
+        FOpt => {
+            kisiler(g, "yIm", "sIn", "lIm", "sInIz", "lAr");
+            g.push(("Past", "ydI", FPastAfter));
+            g.push(("Narr", "ymIş", FNarrAfter));
+        }
+        FDesr => {
+            kisiler(g, "m", "n", "k", "nIz", "lAr");
+            g.push(("Past", "ydI", FPastAfter));
+            g.push(("Narr", "ymIş", FNarrAfter));
+        }
+        FNeces => {
+            kisiler(g, "yIm", "sIn", "yIz", "sInIz", "lAr");
+            g.push(("Past", "ydI", FPastAfter));
+            g.push(("Cond", "ysA", FCond));
+            g.push(("Narr", "ymIş", FNarrAfter));
+            g.push(("Cop", "dIr", FCopA3pl));
+            g.push(("While", "yken", NZarf));
+        }
+        FA3pl => {
+            if !matches!(h.f_durum, FPastAfter | FNarrAfter | FCond) {
+                g.push(("Past", "dI", FSon));
+                g.push(("Narr", "mIş", FSon));
+                g.push(("Cond", "sA", FSon));
+            }
+            if kopula_zaman {
+                g.push(("Cop", "dIr", FCop));
+                g.push(("While", "ken", NZarf));
+            }
+        }
+        FA1sg | FA2sg | FA1pl | FA2pl => {
+            if kopula_zaman {
+                g.push(("Cop", "dIr", FCop));
+            }
+            // geldinse, geldikse (Zemberek vCondAfterPerson_ST)
+            if h.f_zaman == "Past" && !h.f_kosul {
+                g.push(("Cond", "sA", FSon));
+            }
+        }
+        FA3sg => {
+            if kopula_zaman {
+                g.push(("Cop", "DIr", FCop));
+            }
+            if matches!(h.f_zaman, "Aor" | "Narr") {
+                g.push(("AsIf", "CAsInA", NZarf));
+            }
+        }
+        FCopA3pl => g.push(("A3pl", "lAr", FA3pl)),
+        FCop | FSon => {}
+        // ---- imek
+        IKok => {
+            g.push(("Past", "di", IPast));
+            g.push(("Narr", "miş", INarr));
+            g.push(("Cond", "se", ICond));
+        }
+        IPast | INarr | ICond => {
+            let (k1, k2, c1, c2) = match d {
+                INarr => ("im", "sin", "iz", "siniz"),
+                _ => ("m", "n", "k", "niz"),
+            };
+            g.push(("A1sg", k1, IKisi));
+            g.push(("A2sg", k2, IKisi));
+            g.push(("", "", IA3sg));
+            g.push(("A1pl", c1, IKisi));
+            g.push(("A2pl", c2, IKisi));
+            g.push(("A3pl", "ler", IKisi));
+            match d {
+                IPast => g.push(("Cond", "yse", ICond)),
+                INarr => g.push(("Cond", "se", ICond)),
+                _ => {}
+            }
+        }
+        IKisi | IA3sg => {
+            if !h.imek_gecmis {
+                g.push(("Cop", if d == IA3sg { "tir" } else { "dir" }, ICop));
+            }
+        }
+        ICop => {}
+        // değil: ek-fiil (Zemberek nVerbDegil_S → nNeg_S, nVerb_S geçişleri).
+        FDegil => g.push(("", "", NFiil)),
+        _ => {}
+    }
 }
 
 /// Zemberek `allowA1sgTrans` vb.: ekle çakışan kişi yok (elma-m-ım, biz-im A1sg).
@@ -364,6 +754,10 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
                 g.push(("A2pl", "sInIz", NKisi));
             }
             g.push(("", "", NA3sgBos));
+            // değil tek başına biter (Zemberek nPresent_S → nA3sg_ST, rootIs değil).
+            if k.tur == Tur::Fiil {
+                g.push(("", "", NA3sgSon));
+            }
             let a3pl = if h.zamir_fiil {
                 h.fiil_once == "Loc"
             } else {
@@ -764,6 +1158,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
                 }
             }
         }
+        _ => fiil_gecisleri(d, k, h, &mut g),
     }
     // İsimden ve zamirden ek-fiile sıfır geçiş (Zemberek nounZeroDeriv_S, pronZeroDeriv_S):
     // yalın, yönelme, bulunma, ayrılma, ilgi, vasıta hallerinden; ardında ek varsa.

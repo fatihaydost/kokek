@@ -169,3 +169,49 @@ fn ek_fiil() {
         "biz + A1sg yok"
     );
 }
+
+/// Fiil çekimi (Zemberek connectVerbs, connectImek).
+#[test]
+fn fiil_cekimi() {
+    var("okudum", "oku+du+m");
+    var("okuyorum", "oku+uyor+um"); // kök sözlükteki haliyle, ek yüzeyi gövdeden sonra
+    var("okumuyorum", "oku+m+uyor+um");
+    var("okuyacağım", "oku+yacağ+ım");
+    var("okuyacaktı", "oku+yacak+tı");
+    var("okurum", "oku+r+um");
+    var("okumam", "oku+ma+m");
+    var("okumaz", "oku+ma+z");
+    var("okumayız", "oku+ma+yız");
+    var("okuyabilirim", "oku+yabil+ir+im");
+    var("okuyamadım", "oku+yama+dı+m");
+    var("okutturdu", "oku+t+tur+du");
+    var("yazıldı", "yaz+ıl+dı");
+    var("gidiyorum", "git+iyor+um");
+    var("kavruldu", "kavur+ul+du");
+    var("arıyor", "ara+ıyor");
+    var("diyor", "de+yor");
+    var("yiyecek", "ye+yecek");
+    var("yesene", "ye+sene");
+    var("yaparlardı", "yap+ar+lar+dı");
+    var("geldimse", "gel+di+m+se");
+    var("okumuşçasına", "oku+muş+çasına");
+    var("okuyorken", "oku+uyor+ken");
+    var("gelseydim", "gel+se+ydi+m");
+    var("gelelim", "gel+e+lim");
+    var("yapmaktayım", "yap+makta+yım");
+    var("idim", "i+di+m");
+    var("değilim", "değil+im");
+    var("değil", "değil");
+    let yok = |k: &str| {
+        assert!(
+            c().cozumle(k)
+                .iter()
+                .all(|a| a.tur != kokek::sozluk::Tur::Fiil),
+            "{k}: fiil okuması olmamalı"
+        )
+    };
+    yok("gitiyor"); // yumuşama ünlüden önce zorunlu
+    yok("okuiyor");
+    yok("yapacakım"); // ~k: ünlüden önce ğ
+    yok("geldiydimdir");
+}

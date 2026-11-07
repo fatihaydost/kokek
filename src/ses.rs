@@ -110,6 +110,14 @@ pub fn eslestir(kalip: &str, b: Baglam, kalan: &str) -> Option<(usize, Baglam)> 
             false
         }
     })?;
+    // Zemberek `~k` / `!ğ`: son harfin biçimi ardından gelene bağlı (okuyacak-tı, okuyacağ-ım).
+    let sonraki_unlu = kalan[bayt..].chars().next().map(unlu_mu);
+    if kalip.contains('~') && sonraki_unlu == Some(true) {
+        return None;
+    }
+    if kalip.contains('!') && sonraki_unlu != Some(true) {
+        return None;
+    }
     Some((bayt, son))
 }
 
@@ -119,6 +127,9 @@ fn harf_harf(kalip: &str, mut b: Baglam, mut yaz: impl FnMut(char) -> bool) -> O
     for (i, k) in kalip.chars().enumerate() {
         if k == '+' {
             kosullu = true;
+            continue;
+        }
+        if k == '~' || k == '!' {
             continue;
         }
         if i == 0 && matches!(k, 'A' | 'I') {

@@ -125,7 +125,12 @@ impl Cozumleyici {
                 // Uyum okunuştan ya da kökün ünlüsünden gelir (ABD → abede-ye, hacim → hacm-i);
                 // son harf değişmiş gövdeden (kitab-ı), yoksa okunuştan.
                 // Zamirin özel gövdesi kendi ünlüsüyle uyuşur (ban-a).
-                let kaynak = if g.degisik_zamir || g.bilesik_govde {
+                use sozluk::FiilGovde as F;
+                let kaynak = if g.degisik_zamir
+                    || g.bilesik_govde
+                    || matches!(g.fiil, F::Iyor | F::DeYe | F::DiYi | F::Imek)
+                        && g.yuzey.chars().any(unlu_mu)
+                {
                     &g.yuzey
                 } else {
                     kok.okunus.as_deref().unwrap_or(&kok.kok)
@@ -137,7 +142,7 @@ impl Cozumleyici {
                     b.son = g.yuzey.chars().last().unwrap_or(b.son);
                 }
                 let mut yol = Vec::new();
-                let d0 = baslangic(kok, g.degisik_zamir, g.bilesik_govde);
+                let d0 = baslangic(kok, g.degisik_zamir, g.bilesik_govde, g.fiil);
                 let h = Gecmis {
                     bos: true,
                     bilesik_govde: g.bilesik_govde,
@@ -184,6 +189,7 @@ fn ara(
     };
     let h_simdi = Gecmis {
         son_rel: son_ek == "Rel",
+        son_unlu: unlu_mu(b.son),
         son_ek,
         kuyruk: !kalan.is_empty(),
         kopula_yasak: fiil
@@ -208,6 +214,42 @@ fn ara(
             Durum::ZP2sg => sonraki_h.zamir_p = "P2sg",
             Durum::ZP1pl => sonraki_h.zamir_p = "P1pl",
             Durum::ZP2pl => sonraki_h.zamir_p = "P2pl",
+            Durum::FProg1
+            | Durum::FProg2
+            | Durum::FAor
+            | Durum::FAorNeg
+            | Durum::FAorNegBos
+            | Durum::FPast
+            | Durum::FNarr
+            | Durum::FFut
+            | Durum::FOpt
+            | Durum::FDesr
+            | Durum::FNeces
+            | Durum::FCond
+            | Durum::FPastAfter
+            | Durum::FNarrAfter
+            | Durum::FImp
+            | Durum::FImpYe
+            | Durum::FImpYi => {
+                sonraki_h.f_durum = sonraki;
+                sonraki_h.f_zaman = match sonraki {
+                    Durum::FProg1 => "Prog1",
+                    Durum::FProg2 => "Prog2",
+                    Durum::FAor | Durum::FAorNeg | Durum::FAorNegBos => "Aor",
+                    Durum::FPast | Durum::FPastAfter => "Past",
+                    Durum::FNarr | Durum::FNarrAfter => "Narr",
+                    Durum::FFut => "Fut",
+                    Durum::FOpt => "Opt",
+                    Durum::FDesr => "Desr",
+                    Durum::FNeces => "Neces",
+                    Durum::FCond => "Cond",
+                    _ => "Imp",
+                };
+                if matches!(sonraki, Durum::FCond | Durum::FDesr) {
+                    sonraki_h.f_kosul = true;
+                }
+            }
+            Durum::IPast => sonraki_h.imek_gecmis = true,
             Durum::NFiil | Durum::PFiil => {
                 sonraki_h.fiilde = true;
                 sonraki_h.fiil_bas = yol.len();
@@ -218,6 +260,16 @@ fn ara(
         }
         // Boş kalıp (A3sg, Pnon gibi) ya da ünlüden sonra düşen tek ünlülü ek (ki + I):
         // Zemberek'te ikisi de yüzeysiz geçiştir.
+        match (kimlik, kalip) {
+            ("Caus", "t") => sonraki_h.son_turetme = "CausT",
+            ("Caus", _) => sonraki_h.son_turetme = "CausTir",
+            ("Pass", _) => {
+                sonraki_h.son_turetme = "Pass";
+                sonraki_h.edilgen = true;
+            }
+            ("Able", _) if sonraki == Durum::FKok => sonraki_h.son_turetme = "Able",
+            _ => {}
+        }
         let (bayt, b2) = if kalip.is_empty() {
             (0, b)
         } else {

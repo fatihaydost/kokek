@@ -22,6 +22,30 @@ pub enum Tur {
     OzelIsim,
     Kisaltma,
     Zamir(ZamirTur),
+    Fiil,
+}
+
+/// Fiil gövdesinin başlangıç durumu (Zemberek kök durumları).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FiilGovde {
+    /// Fiil değil.
+    #[default]
+    Yok,
+    /// verbRoot_S.
+    Kok,
+    /// `-Iyor` önünde ünlüsü düşen gövde (ara → ar-ıyor), verbRoot_VowelDrop_S.
+    Iyor,
+    /// kavur: edilgen hariç her şey (verbLastVowelDropUnmodRoot_S).
+    DusmeAsil,
+    /// kavr: yalnız edilgen `-Il` (verbLastVowelDropModRoot_S).
+    DusmeDegisik,
+    /// de / ye ve di / yi (vDeYeRoot_S).
+    DeYe,
+    DiYi,
+    /// imek: i-di, i-miş, i-se.
+    Imek,
+    /// değil: ek-fiil gibi çekilir.
+    Degil,
 }
 
 /// Zemberek'in zamir alt türleri; belirsiz olanlar (âlem, başkası) `Miktar` sayılır, Zemberek de öyle yapar.
@@ -47,6 +71,15 @@ pub struct Oznitelik {
     pub ortuk_cogul: bool,
     /// Bileşik isim, 3. kişi iyeliği içinde (anasınıfı): haller n'li gelir.
     pub bilesik: bool,
+    // Fiil öznitelikleri (Zemberek inferMorphemicAttributes, Verb).
+    pub aorist_a: bool,
+    pub aorist_i: bool,
+    /// Ünlüyle biten fiil: `-Iyor` önünde ünlü düşer.
+    pub ilerleyen_dusme: bool,
+    /// Edilgen `-In` (ünlüyle ya da l ile biten fiil).
+    pub edilgen_in: bool,
+    /// Ettirgen `-t` (ünlüyle, ya da çok heceli ve l/r ile biten fiil).
+    pub ettirgen_t: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +110,7 @@ pub struct Govde {
     pub degisik_zamir: bool,
     /// Bileşik ismin iyeliksiz gövdesi (baştacı → baştaç-lar-ı); yalnız `-lAr` ile sürer.
     pub bilesik_govde: bool,
+    pub fiil: FiilGovde,
 }
 
 pub struct Sozluk {
@@ -173,7 +207,8 @@ fn satir(s: &str) -> Option<Kok> {
         ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
         ("Noun", _) => Tur::Isim,
         ("", _) if buyuk => Tur::OzelIsim,
-        ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => return None,
+        ("Verb", _) => Tur::Fiil,
+        ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Tur::Fiil,
         ("", _) => Tur::Isim,
         _ => return None,
     };
@@ -182,7 +217,16 @@ fn satir(s: &str) -> Option<Kok> {
         .chars()
         .filter(|&c| c != '-' && c != '\'')
         .collect();
+    // Zemberek generateRoot: fiilde -mak/-mek atılır.
+    let ham = if tur == Tur::Fiil && (ham.ends_with("mak") || ham.ends_with("mek")) {
+        ham[..ham.len() - 3].to_string()
+    } else {
+        ham
+    };
     let kok = sapkasiz(&ham);
+    if kok.is_empty() {
+        return None;
+    }
     if tur == Tur::Kisaltma && okunus.is_none() {
         okunus = Some(kisaltma_okunusu(&kok));
     }
@@ -194,6 +238,7 @@ fn satir(s: &str) -> Option<Kok> {
         ters_uyum: var("InverseHarmony"),
         ortuk_cogul: var("ImplicitPlural"),
         bilesik: var("CompoundP3sg"),
+        ..Oznitelik::default()
     };
     // Zemberek çıkarımı: çok heceli, süreksiz ünsüzle biten cins isimler yumuşar.
     let unlu_sayisi = kok.chars().filter(|&c| unlu_mu(c)).count();
@@ -204,6 +249,27 @@ fn satir(s: &str) -> Option<Kok> {
     }
     if tur == Tur::Isim && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
         oz.yumusama = true;
+    }
+    if tur == Tur::Fiil {
+        let unlu_son = unlu_mu(son);
+        oz.aorist_a = var("Aorist_A");
+        oz.aorist_i = var("Aorist_I");
+        if unlu_son {
+            oz.ilerleyen_dusme = true;
+            oz.edilgen_in = true;
+        }
+        if unlu_sayisi > 1 && !oz.aorist_a {
+            oz.aorist_i = true;
+        }
+        if unlu_sayisi == 1 && !oz.aorist_i {
+            oz.aorist_a = true;
+        }
+        if son == 'l' {
+            oz.edilgen_in = true;
+        }
+        if unlu_son || (matches!(son, 'l' | 'r') && unlu_sayisi > 1) {
+            oz.ettirgen_t = true;
+        }
     }
     let bilesik_kok = parcalar.filter(|_| oz.bilesik).map(|p| sapkasiz(&p));
     Some(Kok {
@@ -256,6 +322,55 @@ fn kisaltma_okunusu(k: &str) -> String {
         .collect()
 }
 
+/// Fiilin gövdeleri: (yüzey, ünlü ister mi, başlangıç). Zemberek `handleSpecialRoots` ve
+/// `generateModifiedRootNodes` (Voicing, LastVowelDrop, ProgressiveVowelDrop).
+fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
+    match k.kok.as_str() {
+        "de" | "ye" => {
+            let d = if k.kok == "de" { "di" } else { "yi" };
+            return vec![
+                (k.kok.clone(), None, FiilGovde::DeYe),
+                (d.to_string(), None, FiilGovde::DiYi),
+            ];
+        }
+        "i" => return vec![(k.kok.clone(), None, FiilGovde::Imek)],
+        "değil" => return vec![(k.kok.clone(), None, FiilGovde::Degil)],
+        _ => {}
+    }
+    let oz = &k.oz;
+    let asil_tur = if oz.dusme {
+        FiilGovde::DusmeAsil
+    } else {
+        FiilGovde::Kok
+    };
+    let mut v = vec![(
+        k.kok.clone(),
+        if oz.yumusama { Some(false) } else { None },
+        asil_tur,
+    )];
+    let mut h: Vec<char> = k.kok.chars().collect();
+    let n = h.len();
+    if oz.yumusama {
+        let onceki = if n >= 2 { h[n - 2] } else { ' ' };
+        h[n - 1] = match h[n - 1] {
+            'p' => 'b',
+            'ç' => 'c',
+            't' => 'd',
+            'k' if onceki == 'n' => 'g',
+            'k' | 'g' => 'ğ',
+            c => c,
+        };
+        v.push((h.iter().collect(), Some(true), FiilGovde::Kok));
+    } else if oz.dusme && n >= 2 && !unlu_mu(h[n - 1]) {
+        h.remove(n - 2);
+        v.push((h.iter().collect(), Some(true), FiilGovde::DusmeDegisik));
+    } else if oz.ilerleyen_dusme && n > 1 {
+        h.pop();
+        v.push((h.iter().collect(), None, FiilGovde::Iyor));
+    }
+    v
+}
+
 /// Ünlüyle başlayan ekten önceki gövde (kitap → kitab, burun → burn, hak → hakk).
 fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
     if !(oz.yumusama || oz.dusme || oz.ikizlesme) {
@@ -300,6 +415,19 @@ impl Sozluk {
         }
         let mut govdeler: HashMap<String, Vec<Govde>> = HashMap::new();
         for (i, k) in kokler.iter().enumerate() {
+            if k.tur == Tur::Fiil {
+                for (yuzey, unlu_ister, fiil) in fiil_govdeleri(k) {
+                    govdeler.entry(yuzey.clone()).or_default().push(Govde {
+                        kok: i,
+                        yuzey,
+                        unlu_ister,
+                        degisik_zamir: false,
+                        bilesik_govde: false,
+                        fiil,
+                    });
+                }
+                continue;
+            }
             match degisik_govde(&k.kok, &k.oz) {
                 Some(d) => {
                     govdeler.entry(k.kok.clone()).or_default().push(Govde {
@@ -308,6 +436,7 @@ impl Sozluk {
                         unlu_ister: Some(false),
                         degisik_zamir: false,
                         bilesik_govde: false,
+                        fiil: FiilGovde::Yok,
                     });
                     govdeler.entry(d.clone()).or_default().push(Govde {
                         kok: i,
@@ -315,6 +444,7 @@ impl Sozluk {
                         unlu_ister: Some(true),
                         degisik_zamir: false,
                         bilesik_govde: false,
+                        fiil: FiilGovde::Yok,
                     });
                 }
                 None => govdeler.entry(k.kok.clone()).or_default().push(Govde {
@@ -323,6 +453,7 @@ impl Sozluk {
                     unlu_ister: None,
                     degisik_zamir: false,
                     bilesik_govde: false,
+                    fiil: FiilGovde::Yok,
                 }),
             }
             // Zemberek `StemTransitionsBase.handleSpecialRoots`.
@@ -343,6 +474,7 @@ impl Sozluk {
                     unlu_ister: None,
                     degisik_zamir: false,
                     bilesik_govde: true,
+                    fiil: FiilGovde::Yok,
                 });
             }
             if let Some(o) = ozel {
@@ -352,6 +484,7 @@ impl Sozluk {
                     unlu_ister: None,
                     degisik_zamir: true,
                     bilesik_govde: false,
+                    fiil: FiilGovde::Yok,
                 });
             }
         }
@@ -372,6 +505,7 @@ mod testler {
             ters_uyum: false,
             ortuk_cogul: false,
             bilesik: false,
+            ..Oznitelik::default()
         };
         assert_eq!(
             degisik_govde("kitap", &oz(true, false, false)).as_deref(),
@@ -395,7 +529,10 @@ mod testler {
     fn satir_cozumu() {
         let k = satir("kitap").unwrap();
         assert!(k.oz.yumusama);
-        assert!(satir("kanıtlamak").is_none());
+        let f = satir("kanıtlamak").unwrap();
+        assert_eq!((f.tur, f.kok.as_str()), (Tur::Fiil, "kanıtla"));
+        assert!(f.oz.ilerleyen_dusme && f.oz.aorist_i && f.oz.ettirgen_t);
+        assert!(satir("gitmek [A:Voicing]").unwrap().oz.aorist_a);
         assert!(!satir("riayet [A:NoVoicing]").unwrap().oz.yumusama);
         assert_eq!(satir("Abad [P: Noun,Prop]").unwrap().tur, Tur::OzelIsim);
     }
