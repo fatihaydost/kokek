@@ -60,9 +60,13 @@ fn zemberek_issuelari() {
         "kesme gövde sınırında olmalı"
     );
     assert!(c().cozumle("hâlâ").is_empty(), "şapkalı harf ekte olamaz");
+    // #123: isim okumasında arap+a+lar yok. Ek-fiille (Arap'a-lar) Zemberek 0.17.1 de veriyor.
     assert!(
-        c().cozumle("arabalar").iter().all(|a| a.kok == "araba"),
-        "#123: arap+a+lar olmamalı"
+        c().cozumle("arabalar")
+            .iter()
+            .filter(|a| a.kok != "araba")
+            .all(|a| a.ekler.iter().any(|e| e.kimlik == "Dat")),
+        "#123"
     );
     assert_eq!(c().cozumle("kâğıdı")[0].lemma, "kâğıt");
 }
@@ -132,5 +136,36 @@ fn bilesik_ve_ortuk_cogul() {
     assert!(
         c().cozumle("akarlarlar").is_empty(),
         "örtük çoğul -lAr almaz"
+    );
+}
+
+/// Ek-fiil (Zemberek nVerb_S / pvVerbRoot_S).
+#[test]
+fn ek_fiil() {
+    var("evdeydim", "ev+de+ydi+m");
+    var("evdeyim", "ev+de+yim");
+    var("evdeyimdir", "ev+de+yim+dir");
+    var("evdedir", "ev+de+dir");
+    var("evdeler", "ev+de+ler");
+    var("evdeydiler", "ev+de+ydi+ler");
+    var("evdeymişsem", "ev+de+ymiş+se+m");
+    var("evdeyken", "ev+de+yken");
+    var("evdeymişçesine", "ev+de+ymiş+çesine");
+    var("evdeymişimcesine", "ev+de+ymiş+im+cesine");
+    var("kitaplarımızdandır", "kitap+lar+ımız+dan+dır");
+    var("bendeyim", "ben+de+yim");
+    var("bendim", "ben+di+m");
+    var("sendin", "sen+di+n");
+    var("herkesdi", "herkes+di"); // zamirde -ydI benzeşmez
+    var("Mardindeydik", "mardin+de+ydi+k");
+    let yok = |k: &str| assert!(c().cozumle(k).is_empty(), "{k} çözülmemeli");
+    yok("evimim"); // P1sg + A1sg
+    yok("evlerler"); // çoğul + A3pl
+    yok("evdeydimdir"); // geçmişten sonra -DIr yok
+    assert!(
+        c().cozumle("bizdim")
+            .iter()
+            .all(|a| !matches!(a.tur, kokek::sozluk::Tur::Zamir(_))),
+        "biz + A1sg yok"
     );
 }

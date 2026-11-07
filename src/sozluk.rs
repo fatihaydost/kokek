@@ -84,8 +84,47 @@ pub struct Sozluk {
     pub govdeler: HashMap<String, Vec<Govde>>,
 }
 
+/// Zemberek `TurkishAlphabet.stopConsonants`: kendiliğinden yumuşayan son harfler.
 fn sert_durak(c: char) -> bool {
-    matches!(c, 'ç' | 'k' | 'p' | 't' | 'g' | 'b' | 'c' | 'd')
+    matches!(c, 'ç' | 'k' | 'p' | 't')
+}
+
+/// Zemberek `TurkishSyllableExtractor.STRICT`: sondan hece hece ayırır; ayrılamazsa `false`
+/// (iki ünsüzle biten `kart`, başı iki ünsüz `tren`, `url`).
+fn hecelenir(k: &str) -> bool {
+    let h: Vec<char> = k.chars().collect();
+    let u = |i: usize| unlu_mu(h[i]);
+    let mut son = h.len();
+    while son > 0 {
+        let n = if u(son - 1) {
+            if son == 1 || u(son - 2) {
+                1
+            } else if son == 2 {
+                2
+            } else if !u(son - 3) && son == 3 {
+                3
+            } else {
+                2
+            }
+        } else if son == 1 {
+            return false;
+        } else if u(son - 2) {
+            if son == 2 || u(son - 3) {
+                2
+            } else if son == 3 || u(son - 4) {
+                3
+            } else if son == 4 {
+                return false;
+            } else {
+                3
+            }
+        } else {
+            // STRICT: iki ünsüzle biten hece yok.
+            return false;
+        };
+        son -= n;
+    }
+    true
 }
 
 /// Satırı çözer; isim değilse `None`.
@@ -178,14 +217,11 @@ fn satir(s: &str) -> Option<Kok> {
     })
 }
 
-/// Zemberek `PronunciationGuesser.guessForAbbreviation`: kısa, ünlüsüz ya da iki ünsüzle
-/// başlayan kısaltma harf harf okunur (TBMM → tebememe), gerisi yazıldığı gibi (Tübitak).
-/// shortcut: Zemberek'in hece bölücüsü yerine "ünlü var mı" bakılıyor; hecelenemeyen ama
-/// ünlü içeren kısaltmalar (ör. "abdc") yanlış okunabilir, sözlükte Pr: yoksa sorun olursa hece bölücü ekle.
+/// Zemberek `PronunciationGuesser.guessForAbbreviation`: hecelenemeyen, kısa ya da iki ünsüzle
+/// başlayan kısaltma harf harf okunur (TBMM → tebememe, Url → urele), gerisi yazıldığı gibi (Tübitak).
 fn kisaltma_okunusu(k: &str) -> String {
     let h: Vec<char> = k.chars().collect();
-    let harf_harf =
-        !h.iter().any(|&c| unlu_mu(c)) || h.len() < 3 || (!unlu_mu(h[0]) && !unlu_mu(h[1]));
+    let harf_harf = !hecelenir(k) || h.len() < 3 || (!unlu_mu(h[0]) && !unlu_mu(h[1]));
     if !harf_harf {
         return k.replace('w', "v").replace('q', "k").replace('x', "ks");
     }
@@ -362,5 +398,22 @@ mod testler {
         assert!(satir("kanıtlamak").is_none());
         assert!(!satir("riayet [A:NoVoicing]").unwrap().oz.yumusama);
         assert_eq!(satir("Abad [P: Noun,Prop]").unwrap().tur, Tur::OzelIsim);
+    }
+}
+
+#[cfg(test)]
+mod hece_testleri {
+    use super::*;
+
+    #[test]
+    fn hece_ve_kisaltma() {
+        assert!(hecelenir("kitap"));
+        assert!(hecelenir("tübitak"));
+        assert!(!hecelenir("kart"));
+        assert!(!hecelenir("url"));
+        assert!(!hecelenir("tren"));
+        assert_eq!(kisaltma_okunusu("url"), "urele");
+        assert_eq!(kisaltma_okunusu("tübitak"), "tübitak");
+        assert_eq!(kisaltma_okunusu("tbmm"), "tebememe");
     }
 }

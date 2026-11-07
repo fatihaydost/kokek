@@ -54,6 +54,23 @@ pub enum Durum {
     ZHal,
     ZHalLoc,
     ZHalGen,
+    // Ek-fiil (Zemberek nVerb_S…; zamirde pvVerbRoot_S, kişi koşulları ayrı)
+    NFiil,
+    PFiil,
+    NSimdiki,
+    NGecmis,
+    NRivayet,
+    NSart,
+    /// Kişi eki almış, bitebilir (A1sg… A3pl).
+    NKisi,
+    /// Şimdiki zamanda boş 3. tekil: tek başına bitemez, `-DIr` ister (elma-dır).
+    NA3sgBos,
+    /// Geçmiş/rivayet/şartta boş 3. tekil (elmaydı).
+    NA3sgSon,
+    NKop,
+    NKopA3pl,
+    /// `+yken`, `-cAsInA`: zarfa dönen son ek.
+    NZarf,
 }
 
 use Durum::*;
@@ -81,6 +98,14 @@ pub fn bitebilir(d: Durum) -> bool {
             | ZSoru3Tekil
             | ZSoru3Cogul
             | ZDonus
+            | NFiil
+            | PFiil
+            | NSimdiki
+            | NGecmis
+            | NRivayet
+            | NSart
+            | NA3sgBos
+            | NKopA3pl
     )
 }
 
@@ -137,6 +162,50 @@ pub struct Gecmis {
     pub son_rel: bool,
     /// Bileşik ismin sahte gövdesinden başlandı; Zemberek'te bu kök `CompoundP3sg` taşımaz.
     pub bilesik_govde: bool,
+    /// Ardında okunacak harf var (Zemberek `HAS_TAIL`: isimden fiile geçiş yalnız ek varsa).
+    pub kuyruk: bool,
+    /// Son yüzeyli ekin kimliği.
+    pub son_ek: &'static str,
+    /// İçinde bulunulan isim grubunda çoğul durumundan geçildi (Zemberek `a3pl_S`).
+    pub cogul_grup: bool,
+    /// Zamirde geçilen iyelik durumu (`P1sg`…), kişi koşulları için.
+    pub zamir_p: &'static str,
+    /// Ek-fiil zamirden başladı.
+    pub zamir_fiil: bool,
+    /// Fiile geçmeden önceki son ek (elma-m + ım yok: P1sg + Nom).
+    pub fiil_once: &'static str,
+    /// Fiil kısmında geçmiş, şart ya da `-DIr` var (Zemberek `rejectNoCopula`).
+    pub kopula_yasak: bool,
+    /// Fiil kısmının zaman eki rivayet (`-cAsInA` koşulu).
+    pub rivayet: bool,
+    /// Ek-fiile geçildi; `fiil_bas` yoldaki ilk fiil ekinin sırası.
+    pub fiilde: bool,
+    pub fiil_bas: usize,
+}
+
+/// Zemberek `allowA1sgTrans` vb.: ekle çakışan kişi yok (elma-m-ım, biz-im A1sg).
+/// `sart_a2pl`: zamirde A2pl koşulu yalnız şartta uygulanır.
+fn kisi_olur(k: &Kok, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
+    if h.zamir_fiil {
+        let ad = kok_adi(k);
+        let p = h.zamir_p;
+        return match kisi {
+            "A1sg" => ad != "biz" && p != "P1sg",
+            "A1pl" => !matches!(ad, "ben" | "sen") && !matches!(p, "P1sg" | "P2sg"),
+            "A2sg" => ad != "siz" && p != "P2sg",
+            "A2pl" => !sart_a2pl || (ad != "sen" && p != "P2pl"),
+            _ => true,
+        };
+    }
+    let o = h.fiil_once;
+    match kisi {
+        "A1sg" => o != "P1sg",
+        "A2sg" => o != "P2sg",
+        "A1pl" => !matches!(o, "P1sg" | "P1pl"),
+        "A2pl" => o != "P2pl",
+        "A3pl" => !h.cogul_grup && o != "P3pl",
+        _ => true,
+    }
 }
 
 pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Vec<Gecis> {
@@ -238,6 +307,90 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Vec<Gecis> {
             g.push(("Acc", "nI", Hal));
         }
         Hal | ZHal => {}
+        NFiil | PFiil => {
+            g.push(("", "", NSimdiki));
+            g.push(("Past", if h.zamir_fiil { "+ydI" } else { "+yDI" }, NGecmis));
+            g.push(("Narr", "+ymIş", NRivayet));
+            g.push(("Cond", "+ysA", NSart));
+            g.push(("While", "+yken", NZarf));
+        }
+        NSimdiki => {
+            if kisi_olur(k, h, "A1sg", false) {
+                g.push(("A1sg", "+yIm", NKisi));
+            }
+            if kisi_olur(k, h, "A2sg", false) {
+                g.push(("A2sg", "sIn", NKisi));
+            }
+            if kisi_olur(k, h, "A1pl", false) {
+                g.push(("A1pl", "+yIz", NKisi));
+            }
+            if h.zamir_fiil || kisi_olur(k, h, "A2pl", false) {
+                g.push(("A2pl", "sInIz", NKisi));
+            }
+            g.push(("", "", NA3sgBos));
+            let a3pl = if h.zamir_fiil {
+                h.fiil_once == "Loc"
+            } else {
+                !bilesik && kisi_olur(k, h, "A3pl", false)
+            };
+            if a3pl {
+                g.push(("A3pl", "lAr", NKisi));
+            }
+            g.push(("Cop", "DIr", NKopA3pl));
+        }
+        NGecmis | NRivayet => {
+            let rivayet = d == NRivayet;
+            if kisi_olur(k, h, "A1sg", false) {
+                g.push(("A1sg", if rivayet { "Im" } else { "m" }, NKisi));
+            }
+            if kisi_olur(k, h, "A2sg", false) {
+                g.push(("A2sg", if rivayet { "sIn" } else { "n" }, NKisi));
+            }
+            if kisi_olur(k, h, "A1pl", false) {
+                g.push(("A1pl", if rivayet { "Iz" } else { "k" }, NKisi));
+            }
+            if h.zamir_fiil || kisi_olur(k, h, "A2pl", false) {
+                g.push(("A2pl", if rivayet { "sInIz" } else { "InIz" }, NKisi));
+            }
+            if h.zamir_fiil || (!bilesik && kisi_olur(k, h, "A3pl", false)) {
+                g.push(("A3pl", "lAr", NKisi));
+            }
+            g.push(("", "", NA3sgSon));
+            if rivayet {
+                g.push(("Cond", "sA", NSart));
+            }
+        }
+        NSart => {
+            if kisi_olur(k, h, "A1sg", false) {
+                g.push(("A1sg", "m", NKisi));
+            }
+            if kisi_olur(k, h, "A2sg", false) {
+                g.push(("A2sg", "n", NKisi));
+            }
+            if kisi_olur(k, h, "A1pl", false) {
+                g.push(("A1pl", "k", NKisi));
+            }
+            if kisi_olur(k, h, "A2pl", true) {
+                g.push(("A2pl", "nIz", NKisi));
+            }
+            g.push(("", "", NA3sgSon));
+            g.push(("A3pl", "lAr", NKisi));
+        }
+        NKisi | NA3sgSon => {
+            if d == NKisi && !h.kopula_yasak {
+                g.push(("Cop", "dIr", NKop));
+            }
+            if h.rivayet && !h.zamir_fiil {
+                g.push(("AsIf", "CAsInA", NZarf));
+            }
+        }
+        NA3sgBos => {
+            if !h.kopula_yasak {
+                g.push(("Cop", "DIr", NKop));
+            }
+        }
+        NKopA3pl => g.push(("A3pl", "lAr", NKisi)),
+        NKop | NZarf => {}
         HalLoc | ZHalLoc => g.push(("Rel", "ki", RelSifat)),
         HalGen => g.push(("Rel", "ki", RelZamir)),
         ZHalGen => {
@@ -574,6 +727,23 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Vec<Gecis> {
                     }
                 }
             }
+        }
+    }
+    // İsimden ve zamirden ek-fiile sıfır geçiş (Zemberek nounZeroDeriv_S, pronZeroDeriv_S):
+    // yalın, yönelme, bulunma, ayrılma, ilgi, vasıta hallerinden; ardında ek varsa.
+    if h.kuyruk && !h.fiilde {
+        let hal = !matches!(h.son_ek, "Acc" | "Equ");
+        let isim = matches!(d, Pnon | Iyelik | Iyelik3 | RelSifat)
+            || (hal && matches!(d, Hal | HalLoc | HalGen));
+        let zamir = matches!(
+            d,
+            ZPnon | ZP1sg | ZP2sg | ZP3sg | ZP1pl | ZP2pl | ZP3pl | RelZamir | RelZamirCogul
+        ) || (hal && matches!(d, ZHal | ZHalLoc | ZHalGen));
+        if isim {
+            g.push(("", "", NFiil));
+        }
+        if zamir {
+            g.push(("", "", PFiil));
         }
     }
     g

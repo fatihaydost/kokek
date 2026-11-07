@@ -176,15 +176,46 @@ fn ara(
     if kalan.is_empty() && bitebilir(d) {
         bulundu(yol.clone());
     }
+    let son_ek = yol.last().map_or("", |e| e.kimlik);
+    let fiil = if h.fiilde {
+        &yol[h.fiil_bas..]
+    } else {
+        &[][..]
+    };
     let h_simdi = Gecmis {
-        son_rel: yol.last().is_some_and(|e| e.kimlik == "Rel"),
+        son_rel: son_ek == "Rel",
+        son_ek,
+        kuyruk: !kalan.is_empty(),
+        kopula_yasak: fiil
+            .iter()
+            .any(|e| matches!(e.kimlik, "Past" | "Cond" | "Cop")),
+        rivayet: fiil
+            .iter()
+            .rev()
+            .find(|e| matches!(e.kimlik, "Past" | "Narr" | "Cond"))
+            .is_some_and(|e| e.kimlik == "Narr"),
         ..h
     };
     for (kimlik, kalip, sonraki) in gecisler(d, kok, h_simdi) {
-        let sonraki_h = Gecmis {
+        let mut sonraki_h = Gecmis {
             sifatli: h.sifatli || sonraki == Durum::RelSifat,
             ..h
         };
+        match sonraki {
+            Durum::Cogul => sonraki_h.cogul_grup = true,
+            Durum::RelSifat => sonraki_h.cogul_grup = false,
+            Durum::ZP1sg => sonraki_h.zamir_p = "P1sg",
+            Durum::ZP2sg => sonraki_h.zamir_p = "P2sg",
+            Durum::ZP1pl => sonraki_h.zamir_p = "P1pl",
+            Durum::ZP2pl => sonraki_h.zamir_p = "P2pl",
+            Durum::NFiil | Durum::PFiil => {
+                sonraki_h.fiilde = true;
+                sonraki_h.fiil_bas = yol.len();
+                sonraki_h.zamir_fiil = sonraki == Durum::PFiil;
+                sonraki_h.fiil_once = son_ek;
+            }
+            _ => {}
+        }
         // Boş kalıp (A3sg, Pnon gibi) ya da ünlüden sonra düşen tek ünlülü ek (ki + I):
         // Zemberek'te ikisi de yüzeysiz geçiştir.
         let yuzey = if kalip.is_empty() {

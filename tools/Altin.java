@@ -5,7 +5,8 @@ import zemberek.morphology.TurkishMorphology;
 import zemberek.morphology.analysis.*;
 
 // Kelime listesi için Zemberek'in kokek kapsamındaki bütün bölütlemelerini yazar (küme ölçümü).
-// Kapsam: isim ya da zamir kökü; çekim ekleri ve -ki (Rel); fiile/sıfata geçen türetme yok.
+// Kapsam: isim ya da zamir kökü; çekim ekleri, -ki (Rel) ve ek-fiil (sıfır → fiil: -ydI, -ymIş,
+// -ysA, kişi, -DIr, +yken, -cAsInA); başka türetme yok.
 // Çıktı: kelime \t bölütleme ;; bölütleme ...  (kapsamda çözümleme yoksa ikinci sütun boş)
 public class Altin {
   static final Locale TR = Locale.forLanguageTag("tr");
@@ -13,7 +14,8 @@ public class Altin {
       "Noun", "Pron", "Adj", "Zero", "Rel",
       "A1sg", "A2sg", "A3sg", "A1pl", "A2pl", "A3pl",
       "Pnon", "P1sg", "P2sg", "P3sg", "P1pl", "P2pl", "P3pl",
-      "Nom", "Dat", "Acc", "Loc", "Abl", "Gen", "Ins", "Equ"));
+      "Nom", "Dat", "Acc", "Loc", "Abl", "Gen", "Ins", "Equ",
+      "Verb", "Pres", "Past", "Narr", "Cond", "Cop", "While", "AsIf", "Adv"));
 
   public static void main(String[] a) throws Exception {
     TurkishMorphology m = TurkishMorphology.createWithDefaults();
@@ -32,7 +34,11 @@ public class Altin {
         for (int i = 1; i < g.length && ok; i++) {
           String ilk = g[i].getMorphemes().get(0).morpheme.id;
           if (ilk.equals("Rel")) continue;
-          if (ilk.equals("Zero") && g[i].getPos() == PrimaryPos.Noun && g[i - 1].getPos() == PrimaryPos.Adjective) continue;
+          PrimaryPos once = g[i - 1].getPos(), simdi = g[i].getPos();
+          if (ilk.equals("Zero") && simdi == PrimaryPos.Noun && once == PrimaryPos.Adjective) continue;
+          if (ilk.equals("Zero") && simdi == PrimaryPos.Verb
+              && (once == PrimaryPos.Noun || once == PrimaryPos.Pronoun || once == PrimaryPos.Adjective)) continue;
+          if ((ilk.equals("While") || ilk.equals("AsIf")) && once == PrimaryPos.Verb) continue;
           ok = false;
         }
         if (!ok) continue;
