@@ -17,16 +17,29 @@ pub fn sert_mi(c: char) -> bool {
     matches!(c, 'ç' | 'f' | 'h' | 'k' | 'p' | 's' | 'ş' | 't')
 }
 
-/// Türkçe küçük harfe çevirir ve şapkaları atar (I → ı, İ → i, â → a).
+/// Türkçe küçük harfe çevirir (I → ı, İ → i); şapkaları korur. Harf sayısı değişmez.
 pub fn kucult(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             'I' => 'ı',
             'İ' => 'i',
-            'â' | 'Â' => 'a',
-            'î' | 'Î' => 'i',
-            'û' | 'Û' => 'u',
             c => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect()
+}
+
+pub fn sapkali_mi(c: char) -> bool {
+    matches!(c, 'â' | 'î' | 'û')
+}
+
+/// Küçük harfli metnin şapkalarını atar (â → a). Harf sayısı değişmez.
+pub fn sapkasiz(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'â' => 'a',
+            'î' => 'i',
+            'û' => 'u',
+            c => c,
         })
         .collect()
 }

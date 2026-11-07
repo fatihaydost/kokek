@@ -3,22 +3,24 @@
 //! Biçim: `kelime [P:Noun, Prop; A:Voicing, LastVowelDrop]`. Öznitelik çıkarımı Zemberek'in
 //! `TurkishDictionaryLoader.inferMorphemicAttributes` kuralıyla aynıdır.
 
-use crate::ses::{kucult, unlu_mu};
+use crate::ses::{kucult, sapkasiz, unlu_mu};
 use std::collections::HashMap;
 
-const DOSYALAR: [&str; 6] = [
+const DOSYALAR: [&str; 7] = [
     include_str!("../data/zemberek/master-dictionary.dict"),
     include_str!("../data/zemberek/non-tdk.dict"),
     include_str!("../data/zemberek/proper.dict"),
     include_str!("../data/zemberek/locations-tr.dict"),
     include_str!("../data/zemberek/person-names.dict"),
     include_str!("../data/zemberek/proper-from-corpus.dict"),
+    include_str!("../data/zemberek/abbreviations.dict"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tur {
     Isim,
     OzelIsim,
+    Kisaltma,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -31,7 +33,12 @@ pub struct Oznitelik {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Kok {
+    /// Şapkasız küçük harf kök; bölütlemede bu yazılır.
     pub kok: String,
+    /// Sözlükteki yazım, küçük harf, şapkalar korunur (kâğıt).
+    pub ham: String,
+    /// Uyum için okunuş (ABD → abede, Renault → reno); yoksa kök.
+    pub okunus: Option<String>,
     pub tur: Tur,
     pub oz: Oznitelik,
 }
@@ -71,6 +78,7 @@ fn satir(s: &str) -> Option<Kok> {
     let mut pos = "";
     let mut ikincil = "";
     let mut oz_listesi: Vec<&str> = Vec::new();
+    let mut okunus: Option<String> = None;
     for parca in meta.split(';') {
         let Some((k, v)) = parca.split_once(':') else {
             continue;
@@ -82,20 +90,25 @@ fn satir(s: &str) -> Option<Kok> {
                 ikincil = degerler.get(1).copied().unwrap_or("");
             }
             "A" => oz_listesi = degerler,
+            "Pr" => okunus = Some(kucult(v.trim())),
             _ => {}
         }
     }
     let buyuk = kelime.chars().next().is_some_and(char::is_uppercase);
     let tur = match (pos, ikincil) {
         ("Noun", "Prop") => Tur::OzelIsim,
-        ("Noun", "Abbrv") => return None,
+        ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
         ("Noun", _) => Tur::Isim,
         ("", _) if buyuk => Tur::OzelIsim,
         ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => return None,
         ("", _) => Tur::Isim,
         _ => return None,
     };
-    let kok = kucult(kelime);
+    let ham = kucult(kelime);
+    let kok = sapkasiz(&ham);
+    if tur == Tur::Kisaltma && okunus.is_none() {
+        okunus = Some(kisaltma_okunusu(&kok));
+    }
     let var = |a: &str| oz_listesi.contains(&a);
     let mut oz = Oznitelik {
         yumusama: var("Voicing"),
@@ -113,7 +126,55 @@ fn satir(s: &str) -> Option<Kok> {
     if tur == Tur::Isim && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
         oz.yumusama = true;
     }
-    Some(Kok { kok, tur, oz })
+    Some(Kok {
+        kok,
+        ham,
+        okunus,
+        tur,
+        oz,
+    })
+}
+
+/// Zemberek `PronunciationGuesser.guessForAbbreviation`: kısa, ünlüsüz ya da iki ünsüzle
+/// başlayan kısaltma harf harf okunur (TBMM → tebememe), gerisi yazıldığı gibi (Tübitak).
+/// shortcut: Zemberek'in hece bölücüsü yerine "ünlü var mı" bakılıyor; hecelenemeyen ama
+/// ünlü içeren kısaltmalar (ör. "abdc") yanlış okunabilir, sözlükte Pr: yoksa sorun olursa hece bölücü ekle.
+fn kisaltma_okunusu(k: &str) -> String {
+    let h: Vec<char> = k.chars().collect();
+    let harf_harf =
+        !h.iter().any(|&c| unlu_mu(c)) || h.len() < 3 || (!unlu_mu(h[0]) && !unlu_mu(h[1]));
+    if !harf_harf {
+        return k.replace('w', "v").replace('q', "k").replace('x', "ks");
+    }
+    h.iter()
+        .map(|&c| match c {
+            'b' => "be".to_string(),
+            'c' => "ce".to_string(),
+            'ç' => "çe".to_string(),
+            'd' => "de".to_string(),
+            'f' => "fe".to_string(),
+            'g' => "ge".to_string(),
+            'ğ' => "yumuşakge".to_string(),
+            'h' => "he".to_string(),
+            'j' => "je".to_string(),
+            'k' => "ke".to_string(),
+            'l' => "le".to_string(),
+            'm' => "me".to_string(),
+            'n' => "ne".to_string(),
+            'p' => "pe".to_string(),
+            'r' => "re".to_string(),
+            's' => "se".to_string(),
+            'ş' => "şe".to_string(),
+            't' => "te".to_string(),
+            'v' => "ve".to_string(),
+            'y' => "ye".to_string(),
+            'z' => "ze".to_string(),
+            'w' => "dabılyu".to_string(),
+            'q' => "kü".to_string(),
+            'x' => "iks".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
 }
 
 /// Ünlüyle başlayan ekten önceki gövde (kitap → kitab, burun → burn, hak → hakk).

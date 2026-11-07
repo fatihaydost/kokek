@@ -12,10 +12,11 @@ Hedef: Zemberek ile uyumlu çıktı, tarayıcıda (WASM) sunucusuz çalışma, �
 ## Durum (0.1, prototip)
 
 - Kapsam: isim çekimi (çoğul, iyelik, hâl). Ek-fiil, fiil çekimi, türetme ve belirsizlik giderme yok.
-- Sözlük: Zemberek'in 6 sözlük dosyası, 81.930 isim kökü.
+- Sözlük: Zemberek'in 7 sözlük dosyası, 83.578 isim, özel isim ve kısaltma kökü (okunuştan uyum: `ABD'ye`).
+- Kesme işareti (`Ankara'ya`, `’` dahil) gövde sınırında kabul edilir; şapkalı harf eke düşemez (`hâlâ` ≠ `hal+a`).
 - Ölçüm: TrMorphTester'ın Zemberek'in türetmesiz isim olarak çözdüğü 12.871 satırında
-  birebir bölütleme **%99,8** (12.849), kapsam %99,9, ~127 bin kelime/sn (tek çekirdek, release).
-  Kalan 22 satır çoğunlukla bileşik isim (`köpekbalığı`), henüz yok.
+  birebir bölütleme **%99,8** (12.851), kapsam %99,9, ~100 bin kelime/sn (tek çekirdek, release).
+  Kalan 20 satır çoğunlukla bileşik isim (`köpekbalığı`), henüz yok.
 
 Bu ölçüm Zemberek uyumluluğudur, bağımsız doğruluk değildir: TrMorphTester'ın kendisi Zemberek'le
 %98,7 birebir örtüşüyor.
