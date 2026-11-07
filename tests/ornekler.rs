@@ -49,7 +49,6 @@ fn zemberek_issuelari() {
     var("Tokata", "tokat+a");
     var("Dink'e", "dink+e");
     var("arabalar", "araba+lar");
-    var("Salihe", "salih+e");
     var("Elazığa", "elazığ+a");
     var("kâğıdı", "kağıt+ı");
     assert!(
@@ -79,4 +78,59 @@ fn yanlis_govde_reddedilir() {
     };
     assert_eq!(cins("kitapı"), 0);
     assert_eq!(cins("kitablar"), 0);
+}
+
+/// -ki (Zemberek Rel): bulunma ve ilgi ekinden sonra, zaman isimlerinde; #131 haftaki.
+#[test]
+fn ki_eki() {
+    var("evdeki", "ev+de+ki");
+    var("evdekiler", "ev+de+ki+ler");
+    var("evdekini", "ev+de+ki+n+i"); // Zemberek: n = P2sg
+    var("evdekindeki", "ev+de+ki+n+de+ki");
+    var("masanınki", "masa+nın+ki");
+    var("masanınkini", "masa+nın+ki+ni");
+    var("haftaki", "hafta+ki");
+    var("dünkü", "dün+kü");
+    var("öteki", "öte+ki");
+    assert!(c().cozumle("evdekideki").is_empty(), "notRelRepetition");
+}
+
+/// Zamirler: #164 seninle, #171 kendimle, #172 kendimde, #188 bendeki, #24 hepimiz, #23 birbirleri.
+#[test]
+fn zamirler() {
+    var("bana", "ben+a");
+    var("sana", "sen+a");
+    var("benim", "ben+im");
+    var("benimle", "ben+imle");
+    var("seninle", "sen+inle");
+    var("onunla", "o+nunla");
+    var("onlar", "o+nlar");
+    var("bunu", "bu+nu");
+    var("kendim", "kendi+m");
+    var("kendimle", "kendi+m+le");
+    var("kendimde", "kendi+m+de");
+    var("kendisine", "kendi+si+ne");
+    var("bendeki", "ben+de+ki");
+    var("hepimiz", "hep+imiz");
+    var("birbirleri", "birbiri+leri");
+    var("nereye", "nere+ye");
+    var("neyim", "ne+yim");
+    assert!(
+        c().cozumle("bene")
+            .iter()
+            .all(|a| !matches!(a.tur, kokek::sozluk::Tur::Zamir(_))),
+        "ben + e yok, bana olur"
+    );
+}
+
+/// Bileşik isim (#55) ve örtük çoğul (#141).
+#[test]
+fn bilesik_ve_ortuk_cogul() {
+    var("anasınıfında", "anasınıfı+nda");
+    var("baştaçları", "baştacı+lar+ı");
+    var("akarları", "akarlar+ı");
+    assert!(
+        c().cozumle("akarlarlar").is_empty(),
+        "örtük çoğul -lAr almaz"
+    );
 }

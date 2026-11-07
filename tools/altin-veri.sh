@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ölçüm verisini üretir: TrMorphTester (HF, CC BY-SA 4.0) + Zemberek 0.17.1 ile isim alt kümesi.
-# Veri depoya girmez (lisans); çıktı: veri/isim.tsv. Gerekenler: java (21+), uv, curl.
+# Veri depoya girmez (lisans); çıktı: veri/isim.tsv, veri/kume.tsv. Gerekenler: java (21+), uv, curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p veri/lib
@@ -22,3 +22,6 @@ import pyarrow.parquet as pq
 t = pq.read_table('veri/cekimli.parquet').to_pylist()
 open('veri/cekimli.tsv', 'w').write(''.join(f\"{r['word']}\t{r['lemma']}\t{r['suffixes']}\n\" for r in t))"
 java -cp "veri/lib/*" tools/Subset.java veri/cekimli.tsv veri/isim.tsv | head -1
+# Küme ölçümü: TrMorphTester'ın bütün kelimeleri için Zemberek'in kapsam içi çözümlemeleri.
+cut -f1 veri/cekimli.tsv > veri/kelimeler.txt
+java -cp "veri/lib/*" tools/Altin.java veri/kelimeler.txt veri/kume.tsv

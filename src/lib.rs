@@ -3,11 +3,13 @@
 //! `kitaplarımızdan` → `kitap+lar+ımız+dan`. Sözlük ve ek kuralları Zemberek-NLP'den
 //! (Apache-2.0) uyarlanmıştır; bkz. `NOTICE`.
 
+pub mod morfotaktik;
 pub mod ses;
 pub mod sozluk;
 
+use morfotaktik::{Durum, Gecmis, baslangic, bitebilir, gecisler};
 use ses::{Baglam, dok, unlu_mu};
-use sozluk::{Sozluk, Tur};
+use sozluk::{Kok, Sozluk, Tur};
 
 /// Bir ekin kimliği (Zemberek adlarıyla) ve yüzeydeki biçimi.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,69 +38,6 @@ impl Analiz {
         }
         s
     }
-}
-
-/// İsim çekimi durumları.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Durum {
-    Kok,
-    Cogul,
-    Iyelik,
-    Iyelik3,
-    Hal,
-}
-
-type Gecis = (&'static str, &'static str, Durum);
-
-const HALLER: [Gecis; 7] = [
-    ("Dat", "+yA", Durum::Hal),
-    ("Acc", "+yI", Durum::Hal),
-    ("Loc", "DA", Durum::Hal),
-    ("Abl", "DAn", Durum::Hal),
-    ("Gen", "+nIn", Durum::Hal),
-    ("Ins", "+ylA", Durum::Hal),
-    ("Equ", "CA", Durum::Hal),
-];
-
-/// 3. kişi iyeliğinden sonra zamir n'si: evi-n-e, evleri-n-den.
-const HALLER_N: [Gecis; 7] = [
-    ("Dat", "nA", Durum::Hal),
-    ("Acc", "nI", Durum::Hal),
-    ("Loc", "ndA", Durum::Hal),
-    ("Abl", "ndAn", Durum::Hal),
-    ("Gen", "nIn", Durum::Hal),
-    ("Ins", "+ylA", Durum::Hal),
-    ("Equ", "ncA", Durum::Hal),
-];
-
-const IYELIK: [Gecis; 4] = [
-    ("P1sg", "+Im", Durum::Iyelik),
-    ("P2sg", "+In", Durum::Iyelik),
-    ("P1pl", "+ImIz", Durum::Iyelik),
-    ("P2pl", "+InIz", Durum::Iyelik),
-];
-
-fn gecisler(d: Durum) -> Vec<Gecis> {
-    let mut g = Vec::new();
-    match d {
-        Durum::Kok => {
-            g.push(("A3pl", "lAr", Durum::Cogul));
-            g.extend(IYELIK);
-            g.push(("P3sg", "+sI", Durum::Iyelik3));
-            g.push(("P3pl", "lArI", Durum::Iyelik3));
-            g.extend(HALLER);
-        }
-        Durum::Cogul => {
-            g.extend(IYELIK);
-            g.push(("P3sg", "+sI", Durum::Iyelik3));
-            g.push(("P3pl", "+I", Durum::Iyelik3));
-            g.extend(HALLER);
-        }
-        Durum::Iyelik => g.extend(HALLER),
-        Durum::Iyelik3 => g.extend(HALLER_N),
-        Durum::Hal => {}
-    }
-    g
 }
 
 pub struct Cozumleyici {
@@ -185,7 +124,12 @@ impl Cozumleyici {
                 }
                 // Uyum okunuştan ya da kökün ünlüsünden gelir (ABD → abede-ye, hacim → hacm-i);
                 // son harf değişmiş gövdeden (kitab-ı), yoksa okunuştan.
-                let kaynak = kok.okunus.as_deref().unwrap_or(&kok.kok);
+                // Zamirin özel gövdesi kendi ünlüsüyle uyuşur (ban-a).
+                let kaynak = if g.degisik_zamir || g.bilesik_govde {
+                    &g.yuzey
+                } else {
+                    kok.okunus.as_deref().unwrap_or(&kok.kok)
+                };
                 let Some(mut b) = Baglam::kokten(kaynak, kok.oz.ters_uyum) else {
                     continue;
                 };
@@ -193,7 +137,13 @@ impl Cozumleyici {
                     b.son = g.yuzey.chars().last().unwrap_or(b.son);
                 }
                 let mut yol = Vec::new();
-                ara(Durum::Kok, b, kalan, &mut yol, &mut |ekler| {
+                let d0 = baslangic(kok, g.degisik_zamir, g.bilesik_govde);
+                let h = Gecmis {
+                    bos: true,
+                    bilesik_govde: g.bilesik_govde,
+                    ..Gecmis::default()
+                };
+                ara(d0, kok, b, h, kalan, &mut yol, &mut |ekler| {
                     let a = Analiz {
                         kok: kok.kok.clone(),
                         lemma: kok.ham.clone(),
@@ -214,23 +164,54 @@ fn kesme_mi(c: char) -> bool {
     matches!(c, '\'' | '’')
 }
 
-fn ara(d: Durum, b: Baglam, kalan: &str, yol: &mut Vec<Ek>, bulundu: &mut dyn FnMut(Vec<Ek>)) {
-    if kalan.is_empty() {
+fn ara(
+    d: Durum,
+    kok: &Kok,
+    b: Baglam,
+    h: Gecmis,
+    kalan: &str,
+    yol: &mut Vec<Ek>,
+    bulundu: &mut dyn FnMut(Vec<Ek>),
+) {
+    if kalan.is_empty() && bitebilir(d) {
         bulundu(yol.clone());
-        return;
     }
-    for (kimlik, kalip, sonraki) in gecisler(d) {
-        let yuzey = dok(kalip, b);
-        if yuzey.is_empty() || !kalan.starts_with(&yuzey) {
+    let h_simdi = Gecmis {
+        son_rel: yol.last().is_some_and(|e| e.kimlik == "Rel"),
+        ..h
+    };
+    for (kimlik, kalip, sonraki) in gecisler(d, kok, h_simdi) {
+        let sonraki_h = Gecmis {
+            sifatli: h.sifatli || sonraki == Durum::RelSifat,
+            ..h
+        };
+        // Boş kalıp (A3sg, Pnon gibi) ya da ünlüden sonra düşen tek ünlülü ek (ki + I):
+        // Zemberek'te ikisi de yüzeysiz geçiştir.
+        let yuzey = if kalip.is_empty() {
+            String::new()
+        } else {
+            dok(kalip, b)
+        };
+        if yuzey.is_empty() {
+            ara(sonraki, kok, b, sonraki_h, kalan, yol, bulundu);
+            continue;
+        }
+        if !kalan.starts_with(&yuzey) {
             continue;
         }
         yol.push(Ek {
             kimlik,
             yuzey: yuzey.clone(),
         });
+        let sonraki_h = Gecmis {
+            bos: false,
+            ..sonraki_h
+        };
         ara(
             sonraki,
+            kok,
             b.ilerle(&yuzey),
+            sonraki_h,
             &kalan[yuzey.len()..],
             yol,
             bulundu,

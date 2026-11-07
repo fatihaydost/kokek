@@ -86,13 +86,18 @@ impl Baglam {
 /// Kalıp harfleri: `A` → a/e, `I` → ı/i/u/ü, `D` → d/t, `C` → c/ç.
 /// `+` işaretinden sonraki harf koşulludur: ünlüyse yalnız ünsüzden sonra,
 /// ünsüzse yalnız ünlüden sonra yazılır (`+yA` → masa-ya, ev-e; `+Im` → masa-m, ev-im).
+/// Zemberek `SurfaceTransition` gibi, ekin ilk harfi `A`/`I` ise `+` olmasa da ünlüden sonra
+/// düşer (kendi + `Im` → kendi-m).
 pub fn dok(kalip: &str, mut b: Baglam) -> String {
     let mut cikti = String::new();
     let mut kosullu = false;
-    for k in kalip.chars() {
+    for (i, k) in kalip.chars().enumerate() {
         if k == '+' {
             kosullu = true;
             continue;
+        }
+        if i == 0 && matches!(k, 'A' | 'I') {
+            kosullu = true;
         }
         let c = match k {
             'A' => {

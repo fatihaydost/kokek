@@ -6,11 +6,11 @@
 use crate::ses::{kucult, sapkasiz, unlu_mu};
 use std::collections::HashMap;
 
-const DOSYALAR: [&str; 7] = [
+// Zemberek `TurkishDictionaryLoader.DEFAULT_DICTIONARY_RESOURCES` ile aynı liste.
+const DOSYALAR: [&str; 6] = [
     include_str!("../data/zemberek/master-dictionary.dict"),
     include_str!("../data/zemberek/non-tdk.dict"),
     include_str!("../data/zemberek/proper.dict"),
-    include_str!("../data/zemberek/locations-tr.dict"),
     include_str!("../data/zemberek/person-names.dict"),
     include_str!("../data/zemberek/proper-from-corpus.dict"),
     include_str!("../data/zemberek/abbreviations.dict"),
@@ -21,6 +21,20 @@ pub enum Tur {
     Isim,
     OzelIsim,
     Kisaltma,
+    Zamir(ZamirTur),
+}
+
+/// Zemberek'in zamir alt türleri; belirsiz olanlar (âlem, başkası) `Miktar` sayılır, Zemberek de öyle yapar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZamirTur {
+    Kisi,
+    Isaret,
+    Miktar,
+    Soru,
+    Donus,
+    /// Alt türü yazılmamış zamir (beriki, falan): Zemberek'te miktar durumundan başlar ama
+    /// kök koşullarına girmez (kimliği `beriki_Pron`, koşullar `beriki_Pron_Quant` arar).
+    Diger,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -29,6 +43,10 @@ pub struct Oznitelik {
     pub dusme: bool,
     pub ikizlesme: bool,
     pub ters_uyum: bool,
+    /// Örtük çoğul (hayvanat, akarlar): `-lAr` almaz, çoğul gibi çekilir.
+    pub ortuk_cogul: bool,
+    /// Bileşik isim, 3. kişi iyeliği içinde (anasınıfı): haller n'li gelir.
+    pub bilesik: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +59,10 @@ pub struct Kok {
     pub okunus: Option<String>,
     pub tur: Tur,
     pub oz: Oznitelik,
+    /// Zaman ismi (dün, hafta): yalın halde `-ki` alır (dünkü, haftaki).
+    pub zaman: bool,
+    /// Bileşik ismin parçaları birleşik (`Roots:baş-taç` → baştaç).
+    pub bilesik_kok: Option<String>,
 }
 
 /// Bir kökün yüzeyde görünen gövdesi.
@@ -51,6 +73,10 @@ pub struct Govde {
     /// `Some(true)`: ardından ünlüyle başlayan ek gelmeli (kitab-ı).
     /// `Some(false)`: ünsüzle başlayan ek gelmeli ya da kelime bitmeli (kitap-lar).
     pub unlu_ister: Option<bool>,
+    /// Zamirin özel gövdesi (ben → ban-a, birbiri → birbir-leri); kendi geçişleriyle başlar.
+    pub degisik_zamir: bool,
+    /// Bileşik ismin iyeliksiz gövdesi (baştacı → baştaç-lar-ı); yalnız `-lAr` ile sürer.
+    pub bilesik_govde: bool,
 }
 
 pub struct Sozluk {
@@ -79,6 +105,7 @@ fn satir(s: &str) -> Option<Kok> {
     let mut ikincil = "";
     let mut oz_listesi: Vec<&str> = Vec::new();
     let mut okunus: Option<String> = None;
+    let mut parcalar: Option<String> = None;
     for parca in meta.split(';') {
         let Some((k, v)) = parca.split_once(':') else {
             continue;
@@ -91,11 +118,18 @@ fn satir(s: &str) -> Option<Kok> {
             }
             "A" => oz_listesi = degerler,
             "Pr" => okunus = Some(kucult(v.trim())),
+            "Roots" => parcalar = Some(kucult(v.trim()).replace('-', "")),
             _ => {}
         }
     }
     let buyuk = kelime.chars().next().is_some_and(char::is_uppercase);
     let tur = match (pos, ikincil) {
+        ("Pron", "Pers") => Tur::Zamir(ZamirTur::Kisi),
+        ("Pron", "Demons") => Tur::Zamir(ZamirTur::Isaret),
+        ("Pron", "Ques") => Tur::Zamir(ZamirTur::Soru),
+        ("Pron", "Reflex") => Tur::Zamir(ZamirTur::Donus),
+        ("Pron", "Quant") => Tur::Zamir(ZamirTur::Miktar),
+        ("Pron", _) => Tur::Zamir(ZamirTur::Diger),
         ("Noun", "Prop") => Tur::OzelIsim,
         ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
         ("Noun", _) => Tur::Isim,
@@ -104,7 +138,11 @@ fn satir(s: &str) -> Option<Kok> {
         ("", _) => Tur::Isim,
         _ => return None,
     };
-    let ham = kucult(kelime);
+    // Zemberek generateRoot: tire ve kesme silinir (e-posta → eposta).
+    let ham: String = kucult(kelime)
+        .chars()
+        .filter(|&c| c != '-' && c != '\'')
+        .collect();
     let kok = sapkasiz(&ham);
     if tur == Tur::Kisaltma && okunus.is_none() {
         okunus = Some(kisaltma_okunusu(&kok));
@@ -115,6 +153,8 @@ fn satir(s: &str) -> Option<Kok> {
         dusme: var("LastVowelDrop"),
         ikizlesme: var("Doubling"),
         ters_uyum: var("InverseHarmony"),
+        ortuk_cogul: var("ImplicitPlural"),
+        bilesik: var("CompoundP3sg"),
     };
     // Zemberek çıkarımı: çok heceli, süreksiz ünsüzle biten cins isimler yumuşar.
     let unlu_sayisi = kok.chars().filter(|&c| unlu_mu(c)).count();
@@ -126,12 +166,15 @@ fn satir(s: &str) -> Option<Kok> {
     if tur == Tur::Isim && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
         oz.yumusama = true;
     }
+    let bilesik_kok = parcalar.filter(|_| oz.bilesik).map(|p| sapkasiz(&p));
     Some(Kok {
         kok,
         ham,
         okunus,
         tur,
         oz,
+        zaman: ikincil == "Time",
+        bilesik_kok,
     })
 }
 
@@ -227,18 +270,53 @@ impl Sozluk {
                         kok: i,
                         yuzey: k.kok.clone(),
                         unlu_ister: Some(false),
+                        degisik_zamir: false,
+                        bilesik_govde: false,
                     });
                     govdeler.entry(d.clone()).or_default().push(Govde {
                         kok: i,
                         yuzey: d,
                         unlu_ister: Some(true),
+                        degisik_zamir: false,
+                        bilesik_govde: false,
                     });
                 }
                 None => govdeler.entry(k.kok.clone()).or_default().push(Govde {
                     kok: i,
                     yuzey: k.kok.clone(),
                     unlu_ister: None,
+                    degisik_zamir: false,
+                    bilesik_govde: false,
                 }),
+            }
+            // Zemberek `StemTransitionsBase.handleSpecialRoots`.
+            let ozel = match (k.tur, k.kok.as_str()) {
+                (Tur::Zamir(ZamirTur::Kisi), "ben") => Some("ban"),
+                (Tur::Zamir(ZamirTur::Kisi), "sen") => Some("san"),
+                (Tur::Zamir(ZamirTur::Miktar), "birbiri") => Some("birbir"),
+                (Tur::Zamir(ZamirTur::Miktar), "çoğu") => Some("çok"),
+                (Tur::Zamir(ZamirTur::Miktar), "öbürü") => Some("öbür"),
+                (Tur::Zamir(ZamirTur::Miktar), "birçoğu") => Some("birçok"),
+                _ => None,
+            };
+            // Zemberek: bileşik isme iyeliksiz sahte kök (atkuyruğu → atkuyruk), yumuşamasız.
+            if let (Some(b), Tur::Isim | Tur::OzelIsim) = (&k.bilesik_kok, k.tur) {
+                govdeler.entry(b.clone()).or_default().push(Govde {
+                    kok: i,
+                    yuzey: b.clone(),
+                    unlu_ister: None,
+                    degisik_zamir: false,
+                    bilesik_govde: true,
+                });
+            }
+            if let Some(o) = ozel {
+                govdeler.entry(o.to_string()).or_default().push(Govde {
+                    kok: i,
+                    yuzey: o.to_string(),
+                    unlu_ister: None,
+                    degisik_zamir: true,
+                    bilesik_govde: false,
+                });
             }
         }
         Sozluk { kokler, govdeler }
@@ -256,6 +334,8 @@ mod testler {
             dusme: d,
             ikizlesme: i,
             ters_uyum: false,
+            ortuk_cogul: false,
+            bilesik: false,
         };
         assert_eq!(
             degisik_govde("kitap", &oz(true, false, false)).as_deref(),
