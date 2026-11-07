@@ -22,7 +22,7 @@ Hedef: Zemberek ile uyumlu çıktı, tarayıcıda (WASM) sunucusuz çalışma, �
   - TrMorphTester'ın 163.112 kelimesinin **%100'ünde** kokek'in kapsam içi çözümleme kümesi
     Zemberek'inkiyle birebir aynı (ek-fiil dahil 86.078 bölütleme; 0 fazla, 0 eksik).
   - Zamir aday kümesi (103.834 kelime, çoğu olumsuz örnek): %100 aynı.
-  - Türetmesiz isim alt kümesi (12.871 satır): %100 birebir bölütleme, ~46 bin kelime/sn.
+  - Türetmesiz isim alt kümesi (12.871 satır): %100 birebir bölütleme, ~115 bin kelime/sn.
 
 Bu ölçüm Zemberek uyumluluğudur, bağımsız doğruluk değildir: TrMorphTester'ın kendisi Zemberek'le
 %98,7 birebir örtüşüyor. Zemberek'ten bilerek ayrıldığımız tek yer #111 (şapka). Zemberek'in tartışmalı bulunan ama

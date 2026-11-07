@@ -88,8 +88,33 @@ impl Baglam {
 /// ünsüzse yalnız ünlüden sonra yazılır (`+yA` → masa-ya, ev-e; `+Im` → masa-m, ev-im).
 /// Zemberek `SurfaceTransition` gibi, ekin ilk harfi `A`/`I` ise `+` olmasa da ünlüden sonra
 /// düşer (kendi + `Im` → kendi-m).
-pub fn dok(kalip: &str, mut b: Baglam) -> String {
+pub fn dok(kalip: &str, b: Baglam) -> String {
     let mut cikti = String::new();
+    harf_harf(kalip, b, |c| {
+        cikti.push(c);
+        true
+    });
+    cikti
+}
+
+/// Kalıbı dökerken `kalan`ın başıyla karşılaştırır, dize ayırmaz. Eşleşirse tüketilen bayt
+/// sayısını ve ekten sonraki bağlamı verir (0 bayt: yüzeysiz ek).
+pub fn eslestir(kalip: &str, b: Baglam, kalan: &str) -> Option<(usize, Baglam)> {
+    let mut harfler = kalan.chars();
+    let mut bayt = 0;
+    let son = harf_harf(kalip, b, |c| {
+        if harfler.next() == Some(c) {
+            bayt += c.len_utf8();
+            true
+        } else {
+            false
+        }
+    })?;
+    Some((bayt, son))
+}
+
+/// Kalıbın her yüzey harfini `yaz`a verir; `yaz` `false` dönerse durur ve `None` verir.
+fn harf_harf(kalip: &str, mut b: Baglam, mut yaz: impl FnMut(char) -> bool) -> Option<Baglam> {
     let mut kosullu = false;
     for (i, k) in kalip.chars().enumerate() {
         if k == '+' {
@@ -135,10 +160,15 @@ pub fn dok(kalip: &str, mut b: Baglam) -> String {
                 continue;
             }
         }
-        cikti.push(c);
-        b = b.ilerle(&c.to_string());
+        if !yaz(c) {
+            return None;
+        }
+        b.son = c;
+        if unlu_mu(c) {
+            b.unlu = c;
+        }
     }
-    cikti
+    Some(b)
 }
 
 #[cfg(test)]

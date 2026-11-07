@@ -8,7 +8,7 @@ pub mod ses;
 pub mod sozluk;
 
 use morfotaktik::{Durum, Gecmis, baslangic, bitebilir, gecisler};
-use ses::{Baglam, dok, unlu_mu};
+use ses::{Baglam, eslestir, unlu_mu};
 use sozluk::{Kok, Sozluk, Tur};
 
 /// Bir ekin kimliği (Zemberek adlarıyla) ve yüzeydeki biçimi.
@@ -218,35 +218,27 @@ fn ara(
         }
         // Boş kalıp (A3sg, Pnon gibi) ya da ünlüden sonra düşen tek ünlülü ek (ki + I):
         // Zemberek'te ikisi de yüzeysiz geçiştir.
-        let yuzey = if kalip.is_empty() {
-            String::new()
+        let (bayt, b2) = if kalip.is_empty() {
+            (0, b)
         } else {
-            dok(kalip, b)
+            match eslestir(kalip, b, kalan) {
+                Some(x) => x,
+                None => continue,
+            }
         };
-        if yuzey.is_empty() {
+        if bayt == 0 {
             ara(sonraki, kok, b, sonraki_h, kalan, yol, bulundu);
-            continue;
-        }
-        if !kalan.starts_with(&yuzey) {
             continue;
         }
         yol.push(Ek {
             kimlik,
-            yuzey: yuzey.clone(),
+            yuzey: kalan[..bayt].to_string(),
         });
         let sonraki_h = Gecmis {
             bos: false,
             ..sonraki_h
         };
-        ara(
-            sonraki,
-            kok,
-            b.ilerle(&yuzey),
-            sonraki_h,
-            &kalan[yuzey.len()..],
-            yol,
-            bulundu,
-        );
+        ara(sonraki, kok, b2, sonraki_h, &kalan[bayt..], yol, bulundu);
         yol.pop();
     }
 }

@@ -77,6 +77,42 @@ use Durum::*;
 
 pub type Gecis = (&'static str, &'static str, Durum);
 
+/// Bir durumun geçişleri; yığında durur (aramanın her adımında yığın ayırmamak için).
+pub struct Liste {
+    a: [Gecis; 32],
+    n: usize,
+}
+
+impl Liste {
+    fn new() -> Self {
+        Liste {
+            a: [("", "", Hal); 32],
+            n: 0,
+        }
+    }
+
+    fn push(&mut self, g: Gecis) {
+        // En kalabalık durum (ZPnon) ~20 geçiş; taşarsa bu bir programlama hatasıdır.
+        self.a[self.n] = g;
+        self.n += 1;
+    }
+
+    fn extend(&mut self, gs: impl IntoIterator<Item = Gecis>) {
+        for g in gs {
+            self.push(g);
+        }
+    }
+}
+
+impl IntoIterator for Liste {
+    type Item = Gecis;
+    type IntoIter = std::iter::Take<std::array::IntoIter<Gecis, 32>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.a.into_iter().take(self.n)
+    }
+}
+
 /// Kelime bu durumda bitebilir mi.
 pub fn bitebilir(d: Durum) -> bool {
     !matches!(
@@ -208,11 +244,11 @@ fn kisi_olur(k: &Kok, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
     }
 }
 
-pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Vec<Gecis> {
+pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
     let ad = kok_adi(k);
     let bilesik = k.oz.bilesik && !h.bilesik_govde;
     let bir = |liste: &[&str]| liste.contains(&ad);
-    let mut g: Vec<Gecis> = Vec::new();
+    let mut g = Liste::new();
     match d {
         // ---- İsim (Zemberek connectNounStates)
         Kok => {
