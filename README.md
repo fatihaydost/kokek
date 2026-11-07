@@ -22,7 +22,8 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 - Fiilden türetme: isim-fiil (`okumaktan`, `okuyuş`), sıfat-fiil (`okuduğum`, `okuyanlar`,
   `okunabilirlik`), ulaç (`okuyunca`, `okuyarak`, `okudukça`), birleşik fiil (`okuyuverdi`).
 - Kesme işareti (`Ankara'ya`), kısaltma okunuşu (`ABD'ye`), şapka (#111, `hâlâ` ≠ `hal+a`).
-- Yok: sayı, zarf, edat, bağlaç, ünlem, soru eki `mI` kökleri; belirsizlik giderme; WASM.
+- Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI, ~980 KB, gzip ~300 KB), demo `demo/index.html`.
+- Yok: sayı, zarf, edat, bağlaç, ünlem, soru eki `mI` kökleri; belirsizlik giderme.
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 

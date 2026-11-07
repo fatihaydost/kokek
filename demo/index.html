@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kokek — tarayıcıda Türkçe morfoloji</title>
+<style>
+  :root {
+    --zemin: #f6f1e7; --kagit: #fffdf8; --murekkep: #1e1b16; --soluk: #6f675a;
+    --cizgi: #e2d9c6; --kok: #8a2c1d; --ek: #2f5d50; --ek-zemin: #e6efe9; --vurgu: #c9a227;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --zemin: #16140f; --kagit: #1f1c16; --murekkep: #efe8da; --soluk: #a39a88;
+      --cizgi: #3a342a; --kok: #f08a6c; --ek: #8fcfb8; --ek-zemin: #22322c; --vurgu: #d9b847;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--zemin); color: var(--murekkep);
+    font: 16px/1.55 "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 16px 64px; }
+  h1 { font-size: 44px; line-height: 1; margin: 0 0 6px; letter-spacing: -0.02em; }
+  h1 span { color: var(--kok); }
+  .alt { color: var(--soluk); margin: 0 0 32px; }
+  label { display: block; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--soluk); margin-bottom: 6px; }
+  textarea {
+    width: 100%; min-height: 84px; resize: vertical; padding: 14px 16px; border-radius: 10px;
+    border: 1px solid var(--cizgi); background: var(--kagit); color: inherit;
+    font-family: inherit; font-size: 20px; line-height: 1.4;
+  }
+  textarea:focus-visible, button:focus-visible { outline: 2px solid var(--vurgu); outline-offset: 2px; }
+  .ornekler { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
+  .ornekler button {
+    border: 1px solid var(--cizgi); background: transparent; color: inherit; border-radius: 999px;
+    padding: 4px 12px; font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .ornekler button:hover { background: var(--kagit); }
+  .durum { font: 13px/1.4 ui-monospace, "JetBrains Mono", monospace; color: var(--soluk); min-height: 18px; }
+  #sonuc { margin-top: 24px; display: grid; gap: 14px; }
+  .kelime { background: var(--kagit); border: 1px solid var(--cizgi); border-radius: 12px; padding: 14px 16px; }
+  .kelime h2 { margin: 0 0 8px; font-size: 22px; font-weight: 600; }
+  .kelime h2 small { font-size: 13px; font-weight: 400; color: var(--soluk); margin-left: 8px; }
+  .yok { color: var(--soluk); font-style: italic; }
+  ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+  li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+  .tur { font: 12px/1 ui-monospace, monospace; color: var(--soluk); border: 1px solid var(--cizgi); border-radius: 4px; padding: 5px 6px; margin-right: 4px; }
+  .parca { display: inline-flex; flex-direction: column; align-items: center; }
+  .parca b { font: 600 18px/1.3 ui-monospace, "JetBrains Mono", monospace; padding: 2px 6px; border-radius: 5px; }
+  .parca.kok b { color: var(--kok); }
+  .parca.ek b { color: var(--ek); background: var(--ek-zemin); }
+  .parca.bos b { opacity: .5; }
+  .parca i { font: 11px/1.2 ui-monospace, monospace; font-style: normal; color: var(--soluk); margin-top: 3px; text-align: center; }
+  .arti { font: 18px/1.3 ui-monospace, monospace; color: var(--soluk); padding-top: 2px; }
+  footer { margin-top: 48px; font-size: 14px; color: var(--soluk); border-top: 1px solid var(--cizgi); padding-top: 16px; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>kök<span>+ek</span></h1>
+  <p class="alt">Türkçe kelimeyi köküne ve eklerine ayırır. Rust'tan derlenmiş WASM, tamamen tarayıcınızda çalışır; hiçbir şey sunucuya gitmez.</p>
+
+  <label for="girdi">Kelime ya da cümle</label>
+  <textarea id="girdi" spellcheck="false" autocomplete="off">Kitaplarımızdan okuyamadıklarımızı evlerinde bırakmışlar.</textarea>
+  <div class="ornekler" aria-label="Örnekler"></div>
+  <div class="durum" id="durum" aria-live="polite">Sözlük yükleniyor…</div>
+
+  <section id="sonuc" aria-live="polite"></section>
+
+  <footer>
+    Ek adları Zemberek'in etiketleri (A3pl, P1pl, Abl…). Çözümlemeler Zemberek 0.17.1 ile birebir uyumlu ölçüldü;
+    belirsizlik giderme yok, olası bütün çözümlemeler listelenir. Sözlük Zemberek-NLP'den (Apache-2.0).
+    Henüz yok: sayı, zarf, edat, bağlaç, soru eki.
+  </footer>
+</main>
+<script type="module">
+const ORNEKLER = ["kitaplarımızdan", "evlerinde", "okutturdu", "güzelleştiremediklerimizden", "Ankara'ya", "hâlâ", "bendeyim", "okuyuverdi"];
+// Zemberek etiketlerinin kısa Türkçe karşılığı; listede olmayan etiket olduğu gibi gösterilir.
+const AD = {
+  A1sg: "1. tekil", A2sg: "2. tekil", A3sg: "3. tekil", A1pl: "1. çoğul", A2pl: "2. çoğul", A3pl: "çoğul",
+  P1sg: "iyelik 1t", P2sg: "iyelik 2t", P3sg: "iyelik 3t", P1pl: "iyelik 1ç", P2pl: "iyelik 2ç", P3pl: "iyelik 3ç",
+  Nom: "yalın", Acc: "belirtme", Dat: "yönelme", Loc: "bulunma", Abl: "ayrılma", Gen: "tamlayan", Ins: "vasıta", Equ: "eşitlik",
+  Past: "geçmiş", Narr: "duyulan g.", Fut: "gelecek", Aor: "geniş", Prog1: "şimdiki", Neg: "olumsuz", Unable: "yetersizlik",
+  Able: "yeterlik", Caus: "ettirgen", Pass: "edilgen", Cond: "şart", Desr: "istek", Neces: "gereklilik", Imp: "emir",
+  PastPart: "sıfat-fiil", FutPart: "sıfat-fiil", PresPart: "sıfat-fiil", Inf1: "isim-fiil", Inf2: "isim-fiil",
+  Become: "-leş", Ness: "-lik", With: "-li", Without: "-siz", Dim: "küçültme", Cop: "ek-fiil", Zero: "sıfır",
+};
+const TUR = { Isim: "isim", OzelIsim: "özel isim", Kisaltma: "kısaltma", Fiil: "fiil", Sifat: "sıfat" };
+
+const $ = (s) => document.querySelector(s);
+const girdi = $("#girdi"), durum = $("#durum"), sonuc = $("#sonuc");
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+const t0 = performance.now();
+const { instance } = await WebAssembly.instantiateStreaming(fetch("kokek_wasm.wasm"), {});
+const x = instance.exports;
+const kokSayisi = x.hazirla();
+const yukleme = performance.now() - t0;
+
+function cozumle(kelime) {
+  const b = enc.encode(kelime);
+  const p = x.ayir(b.length);
+  new Uint8Array(x.memory.buffer, p, b.length).set(b);
+  const r = x.cozumle(p, b.length);
+  x.birak(p, b.length);
+  return JSON.parse(dec.decode(new Uint8Array(x.memory.buffer, r, x.sonuc_uzunluk())));
+}
+
+function el(etiket, sinif, metin) {
+  const e = document.createElement(etiket);
+  if (sinif) e.className = sinif;
+  if (metin != null) e.textContent = metin;
+  return e;
+}
+
+function parca(sinif, yuzey, alt) {
+  const p = el("span", "parca " + sinif);
+  p.append(el("b", null, yuzey || "∅"), el("i", null, alt));
+  if (!yuzey) p.classList.add("bos");
+  return p;
+}
+
+function goster() {
+  const kelimeler = girdi.value.match(/[\p{L}\p{M}'’]+/gu) || [];
+  const t = performance.now();
+  const sonuclar = kelimeler.map((k) => [k, cozumle(k)]);
+  const sure = performance.now() - t;
+  sonuc.replaceChildren(...sonuclar.map(([k, analizler]) => {
+    const kart = el("article", "kelime");
+    const baslik = el("h2", null, k);
+    baslik.append(el("small", null, analizler.length ? `${analizler.length} çözümleme` : ""));
+    kart.append(baslik);
+    if (!analizler.length) {
+      kart.append(el("p", "yok", "Çözülemedi (kapsam dışı kök ya da yazım)."));
+      return kart;
+    }
+    const liste = el("ol");
+    for (const a of analizler) {
+      const li = el("li");
+      const tur = a.tur.startsWith("Zamir") ? "zamir" : (TUR[a.tur] || a.tur);
+      li.append(el("span", "tur", tur), parca("kok", a.kok, a.lemma !== a.kok ? a.lemma : "kök"));
+      for (const e of a.ekler) {
+        li.append(el("span", "arti", "+"), parca("ek", e.yuzey, AD[e.kimlik] ? `${e.kimlik} · ${AD[e.kimlik]}` : e.kimlik));
+      }
+      liste.append(li);
+    }
+    kart.append(liste);
+    return kart;
+  }));
+  durum.textContent = `${kokSayisi.toLocaleString("tr")} kök · yükleme ${yukleme.toFixed(0)} ms · ${kelimeler.length} kelime ${sure.toFixed(1)} ms`;
+}
+
+const ornekler = $(".ornekler");
+for (const o of ORNEKLER) {
+  const b = el("button", null, o);
+  b.type = "button";
+  b.addEventListener("click", () => { girdi.value = o; goster(); girdi.focus(); });
+  ornekler.append(b);
+}
+girdi.addEventListener("input", goster);
+goster();
+</script>
+</body>
+</html>
