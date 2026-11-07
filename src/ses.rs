@@ -1,0 +1,152 @@
+//! Ses bilgisi: ünlü uyumu, ünsüz benzeşmesi, ek kalıplarının yüzeye dökülmesi.
+
+pub fn unlu_mu(c: char) -> bool {
+    matches!(c, 'a' | 'e' | 'ı' | 'i' | 'o' | 'ö' | 'u' | 'ü')
+}
+
+fn kalin_mi(c: char) -> bool {
+    matches!(c, 'a' | 'ı' | 'o' | 'u')
+}
+
+fn yuvarlak_mi(c: char) -> bool {
+    matches!(c, 'o' | 'ö' | 'u' | 'ü')
+}
+
+/// Sert ünsüzler (fıstıkçı şahap): `D` ve `C` bunlardan sonra t / ç olur.
+pub fn sert_mi(c: char) -> bool {
+    matches!(c, 'ç' | 'f' | 'h' | 'k' | 'p' | 's' | 'ş' | 't')
+}
+
+/// Türkçe küçük harfe çevirir ve şapkaları atar (I → ı, İ → i, â → a).
+pub fn kucult(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'I' => 'ı',
+            'İ' => 'i',
+            'â' | 'Â' => 'a',
+            'î' | 'Î' => 'i',
+            'û' | 'Û' => 'u',
+            c => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect()
+}
+
+/// Ekin yüzeye dökülmesi için önceki metnin durumu.
+#[derive(Clone, Copy, Debug)]
+pub struct Baglam {
+    /// Uyumu belirleyen son ünlü (ters uyumlu köklerde inceltilmiş hali).
+    pub unlu: char,
+    pub son: char,
+}
+
+impl Baglam {
+    pub fn kokten(yuzey: &str, ters_uyum: bool) -> Option<Baglam> {
+        let son = yuzey.chars().last()?;
+        let mut unlu = yuzey.chars().rev().find(|&c| unlu_mu(c)).unwrap_or('e');
+        if ters_uyum {
+            // saat → saatler: kalın ünlü ince gibi davranır, yuvarlaklık korunur.
+            unlu = match unlu {
+                'a' => 'e',
+                'ı' => 'i',
+                'o' => 'ö',
+                'u' => 'ü',
+                c => c,
+            };
+        }
+        Some(Baglam { unlu, son })
+    }
+
+    /// Yüzeyi eklenmiş metnin yeni bağlamı.
+    pub fn ilerle(self, yuzey: &str) -> Baglam {
+        let son = yuzey.chars().last().unwrap_or(self.son);
+        let unlu = yuzey
+            .chars()
+            .rev()
+            .find(|&c| unlu_mu(c))
+            .unwrap_or(self.unlu);
+        Baglam { unlu, son }
+    }
+}
+
+/// Ek kalıbını yüzeye döker.
+///
+/// Kalıp harfleri: `A` → a/e, `I` → ı/i/u/ü, `D` → d/t, `C` → c/ç.
+/// `+` işaretinden sonraki harf koşulludur: ünlüyse yalnız ünsüzden sonra,
+/// ünsüzse yalnız ünlüden sonra yazılır (`+yA` → masa-ya, ev-e; `+Im` → masa-m, ev-im).
+pub fn dok(kalip: &str, mut b: Baglam) -> String {
+    let mut cikti = String::new();
+    let mut kosullu = false;
+    for k in kalip.chars() {
+        if k == '+' {
+            kosullu = true;
+            continue;
+        }
+        let c = match k {
+            'A' => {
+                if kalin_mi(b.unlu) {
+                    'a'
+                } else {
+                    'e'
+                }
+            }
+            'I' => match (kalin_mi(b.unlu), yuvarlak_mi(b.unlu)) {
+                (true, false) => 'ı',
+                (false, false) => 'i',
+                (true, true) => 'u',
+                (false, true) => 'ü',
+            },
+            'D' => {
+                if sert_mi(b.son) {
+                    't'
+                } else {
+                    'd'
+                }
+            }
+            'C' => {
+                if sert_mi(b.son) {
+                    'ç'
+                } else {
+                    'c'
+                }
+            }
+            c => c,
+        };
+        if kosullu {
+            kosullu = false;
+            if unlu_mu(c) == unlu_mu(b.son) {
+                continue;
+            }
+        }
+        cikti.push(c);
+        b = b.ilerle(&c.to_string());
+    }
+    cikti
+}
+
+#[cfg(test)]
+mod testler {
+    use super::*;
+
+    fn d(kok: &str, kalip: &str) -> String {
+        dok(kalip, Baglam::kokten(kok, false).unwrap())
+    }
+
+    #[test]
+    fn unlu_uyumu_ve_benzesme() {
+        assert_eq!(d("kitap", "lAr"), "lar");
+        assert_eq!(d("ev", "lAr"), "ler");
+        assert_eq!(d("göz", "+Im"), "üm");
+        assert_eq!(d("masa", "+Im"), "m");
+        assert_eq!(d("masa", "+yA"), "ya");
+        assert_eq!(d("ev", "+yA"), "e");
+        assert_eq!(d("kitap", "DAn"), "tan");
+        assert_eq!(d("okul", "DAn"), "dan");
+        assert_eq!(d("masa", "+nIn"), "nın");
+        assert_eq!(d("gül", "+nIn"), "ün");
+    }
+
+    #[test]
+    fn ters_uyum() {
+        assert_eq!(dok("lAr", Baglam::kokten("saat", true).unwrap()), "ler");
+    }
+}

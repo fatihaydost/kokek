@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Ölçüm verisini üretir: TrMorphTester (HF, CC BY-SA 4.0) + Zemberek 0.17.1 ile isim alt kümesi.
+# Veri depoya girmez (lisans); çıktı: veri/isim.tsv. Gerekenler: java (21+), uv, curl.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p veri/lib
+Z=https://raw.githubusercontent.com/ahmetaa/maven-repo/master/zemberek-nlp
+M=https://repo1.maven.org/maven2
+for a in zemberek-core zemberek-tokenization zemberek-lm zemberek-morphology; do
+  [ -f veri/lib/$a-0.17.1.jar ] || curl -sfL -o veri/lib/$a-0.17.1.jar $Z/$a/0.17.1/$a-0.17.1.jar
+done
+for p in com/google/guava/guava/25.1-jre/guava-25.1-jre.jar \
+         com/google/protobuf/protobuf-java/3.9.0/protobuf-java-3.9.0.jar \
+         com/github/ben-manes/caffeine/caffeine/2.6.2/caffeine-2.6.2.jar \
+         org/antlr/antlr4-runtime/4.7/antlr4-runtime-4.7.jar; do
+  [ -f veri/lib/$(basename $p) ] || curl -sfL -o veri/lib/$(basename $p) $M/$p
+done
+[ -f veri/cekimli.parquet ] || curl -sfL -o veri/cekimli.parquet \
+  "https://huggingface.co/datasets/turkish-nlp-suite/turkish-morph-analysis/resolve/refs%2Fconvert%2Fparquet/cekimli/validation/0000.parquet"
+uv run --no-project --with pyarrow python -I -c "
+import pyarrow.parquet as pq
+t = pq.read_table('veri/cekimli.parquet').to_pylist()
+open('veri/cekimli.tsv', 'w').write(''.join(f\"{r['word']}\t{r['lemma']}\t{r['suffixes']}\n\" for r in t))"
+java -cp "veri/lib/*" tools/Subset.java veri/cekimli.tsv veri/isim.tsv | head -1

@@ -1,0 +1,9 @@
+[package]
+name = "kokek"
+version = "0.1.0"
+edition = "2024"
+description = "Türkçe morfolojik çözümleyici: kök + ek bölütleme, Zemberek uyumlu, tarayıcı hedefli"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]

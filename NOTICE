@@ -1,0 +1,10 @@
+kokek
+Bu proje Zemberek-NLP'den uyarlanmış veri ve kurallar içerir.
+
+data/zemberek/*.dict: Zemberek-NLP sözlük dosyaları, değiştirilmeden.
+  Copyright 2018 Ahmet A. Akın, Mehmet D. Akın
+  Apache License, Version 2.0 (data/zemberek/LICENSE)
+  https://github.com/ahmetaa/zemberek-nlp
+
+Kök öznitelik çıkarımı (yumuşama vb.) ve ek kalıpları Zemberek'in
+TurkishDictionaryLoader ve TurkishMorphotactics sınıflarına dayanır.
