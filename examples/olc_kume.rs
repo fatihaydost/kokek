@@ -33,13 +33,13 @@ fn main() {
         dp += altin.intersection(&bizim).count();
         for s in bizim.difference(&altin) {
             yp += 1;
-            if fazla.len() < 30 {
+            if fazla.len() < 100000 {
                 fazla.push(format!("{kelime}\tfazla={s}\taltın={altin:?}"));
             }
         }
         for s in altin.difference(&bizim) {
             yn += 1;
-            if eksik.len() < 30 {
+            if eksik.len() < 100000 {
                 eksik.push(format!("{kelime}\teksik={s}\tbizim={bizim:?}"));
             }
         }

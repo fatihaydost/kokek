@@ -23,6 +23,7 @@ pub enum Tur {
     Kisaltma,
     Zamir(ZamirTur),
     Fiil,
+    Sifat,
 }
 
 /// Fiil gövdesinin başlangıç durumu (Zemberek kök durumları).
@@ -184,14 +185,15 @@ fn satir(s: &str) -> Option<Kok> {
             continue;
         };
         let degerler: Vec<&str> = v.split(',').map(str::trim).collect();
-        match k.trim() {
-            "P" => {
+        // Zemberek anahtarları büyük-küçük harf duyarsız okur (`Ash [pr:eş]`).
+        match k.trim().to_ascii_lowercase().as_str() {
+            "p" => {
                 pos = degerler.first().copied().unwrap_or("");
                 ikincil = degerler.get(1).copied().unwrap_or("");
             }
-            "A" => oz_listesi = degerler,
-            "Pr" => okunus = Some(kucult(v.trim())),
-            "Roots" => parcalar = Some(kucult(v.trim()).replace('-', "")),
+            "a" => oz_listesi = degerler,
+            "pr" => okunus = Some(kucult(v.trim())),
+            "roots" => parcalar = Some(kucult(v.trim()).replace('-', "")),
             _ => {}
         }
     }
@@ -206,6 +208,7 @@ fn satir(s: &str) -> Option<Kok> {
         ("Noun", "Prop") => Tur::OzelIsim,
         ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
         ("Noun", _) => Tur::Isim,
+        ("Adj", _) => Tur::Sifat,
         ("", _) if buyuk => Tur::OzelIsim,
         ("Verb", _) => Tur::Fiil,
         ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Tur::Fiil,
@@ -227,7 +230,9 @@ fn satir(s: &str) -> Option<Kok> {
     if kok.is_empty() {
         return None;
     }
-    if tur == Tur::Kisaltma && okunus.is_none() {
+    // Zemberek getItem: okunuşu yazılmamış kısaltma tahminle, ünlüsüz kelime harf harf okunur
+    // (Flynn → feleyenene).
+    if okunus.is_none() && (tur == Tur::Kisaltma || !kok.chars().any(unlu_mu)) {
         okunus = Some(kisaltma_okunusu(&kok));
     }
     let var = |a: &str| oz_listesi.contains(&a);
@@ -243,11 +248,12 @@ fn satir(s: &str) -> Option<Kok> {
     // Zemberek çıkarımı: çok heceli, süreksiz ünsüzle biten cins isimler yumuşar.
     let unlu_sayisi = kok.chars().filter(|&c| unlu_mu(c)).count();
     let son = kok.chars().last()?;
-    if tur == Tur::Isim && unlu_sayisi > 1 && sert_durak(son) && !var("NoVoicing") && !oz.ters_uyum
-    {
+    // Zemberek: Noun, Adjective, Duplicator için.
+    let ad_sifat = matches!(tur, Tur::Isim | Tur::Sifat);
+    if ad_sifat && unlu_sayisi > 1 && sert_durak(son) && !var("NoVoicing") && !oz.ters_uyum {
         oz.yumusama = true;
     }
-    if tur == Tur::Isim && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
+    if ad_sifat && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
         oz.yumusama = true;
     }
     if tur == Tur::Fiil {
@@ -467,7 +473,7 @@ impl Sozluk {
                 _ => None,
             };
             // Zemberek: bileşik isme iyeliksiz sahte kök (atkuyruğu → atkuyruk), yumuşamasız.
-            if let (Some(b), Tur::Isim | Tur::OzelIsim) = (&k.bilesik_kok, k.tur) {
+            if let (Some(b), Tur::Isim | Tur::OzelIsim | Tur::Sifat) = (&k.bilesik_kok, k.tur) {
                 govdeler.entry(b.clone()).or_default().push(Govde {
                     kok: i,
                     yuzey: b.clone(),

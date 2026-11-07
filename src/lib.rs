@@ -7,7 +7,7 @@ pub mod morfotaktik;
 pub mod ses;
 pub mod sozluk;
 
-use morfotaktik::{Durum, Gecmis, baslangic, bitebilir, gecisler};
+use morfotaktik::{Durum, Gecmis, I_ADJ, baslangic, bitebilir, ek_biti, gecisler, turetme_mi};
 use ses::{Baglam, eslestir, unlu_mu};
 use sozluk::{Kok, Sozluk, Tur};
 
@@ -145,6 +145,9 @@ impl Cozumleyici {
                 let d0 = baslangic(kok, g.degisik_zamir, g.bilesik_govde, g.fiil);
                 let h = Gecmis {
                     bos: true,
+                    grup_bos: true,
+                    sifatli: kok.tur == Tur::Sifat,
+                    icerir: if kok.tur == Tur::Sifat { I_ADJ } else { 0 },
                     bilesik_govde: g.bilesik_govde,
                     ..Gecmis::default()
                 };
@@ -204,12 +207,30 @@ fn ara(
     };
     for (kimlik, kalip, sonraki) in gecisler(d, kok, h_simdi) {
         let mut sonraki_h = Gecmis {
-            sifatli: h.sifatli || sonraki == Durum::RelSifat,
+            sifatli: h.sifatli || sonraki == Durum::SKok,
+            icerir: h.icerir | ek_biti(kimlik) | if sonraki == Durum::SKok { I_ADJ } else { 0 },
             ..h
         };
+        let turetme = turetme_mi(kimlik, d, sonraki);
+        if turetme {
+            if d == Durum::Pnon && h.sifattan_isim && h.grup_bos && !h.cogul_grup {
+                sonraki_h.bos_sifat_isim_gecti = true;
+            }
+            sonraki_h.tur_onceki = h.tur_son;
+            sonraki_h.tur_son = if kimlik.is_empty() { "Zero" } else { kimlik };
+            sonraki_h.grup_bos = true;
+            sonraki_h.sifattan_isim =
+                kimlik.is_empty() && d == Durum::SKok && sonraki == Durum::Kok;
+            if sonraki == Durum::Kok {
+                sonraki_h.cogul_grup = false;
+            }
+        }
+        if matches!(sonraki, Durum::Pnon | Durum::Iyelik | Durum::Iyelik3) {
+            sonraki_h.cogul_hemen = d == Durum::Cogul;
+        }
         match sonraki {
             Durum::Cogul => sonraki_h.cogul_grup = true,
-            Durum::RelSifat => sonraki_h.cogul_grup = false,
+            Durum::SKok => sonraki_h.cogul_grup = false,
             Durum::ZP1sg => sonraki_h.zamir_p = "P1sg",
             Durum::ZP2sg => sonraki_h.zamir_p = "P2sg",
             Durum::ZP1pl => sonraki_h.zamir_p = "P1pl",
@@ -288,6 +309,7 @@ fn ara(
         });
         let sonraki_h = Gecmis {
             bos: false,
+            grup_bos: turetme,
             ..sonraki_h
         };
         ara(sonraki, kok, b2, sonraki_h, &kalan[bayt..], yol, bulundu);

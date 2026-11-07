@@ -215,3 +215,36 @@ fn fiil_cekimi() {
     yok("yapacakım"); // ~k: ünlüden önce ğ
     yok("geldiydimdir");
 }
+
+/// Sıfat kökleri ve isimden/sıfattan türetme (Zemberek connectAdjectiveStates, nom_ST türetmeleri).
+#[test]
+fn isim_sifat_turetme() {
+    var("evcik", "ev+cik");
+    var("kitapçık", "kitap+çık");
+    var("güzellik", "güzel+lik");
+    var("evli", "ev+li");
+    var("evsiz", "ev+siz");
+    var("kalemci", "kalem+ci");
+    var("evimsi", "ev+imsi");
+    var("masamsı", "masa+msı");
+    var("yeşilsel", "yeşil+sel");
+    var("temizleşti", "temiz+leş+ti");
+    var("güzelce", "güzel+ce");
+    var("yeşili", "yeşil+i"); // sıfat → isim
+    var("ulusalcı", "ulu+sal+cı");
+    var("elyazlar", "elyazması+lar"); // bileşik sıfatın sahte gövdesi
+    var("sensiz", "sen+siz");
+    var("onlu", "o+nlu");
+    var("ashceğiz", "ash+ceğiz"); // [pr:eş]
+    var("flynnnin", "flynn+nin"); // ünlüsüz: harf harf okunur
+    var("yeşillerince", "yeşil+ler+i+nce");
+    let yok = |k: &str, s: &str| {
+        assert!(
+            c().cozumle(k).iter().all(|a| a.bolutleme() != s),
+            "{k}: {s} olmamalı"
+        )
+    };
+    yok("ulusalcılık", "ulu+sal+cı+lık"); // emptyAdjNounSeq
+    yok("narvensiniz", "narven+si+niz"); // -msI'dan sonra 2. kişi yok
+    yok("ayçiçek", "ayçiçeği"); // bileşik gövde tek başına bitmez
+}
