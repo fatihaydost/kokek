@@ -121,6 +121,26 @@ pub enum Durum {
     IA3sg,
     ICop,
     FDegil,
+    // Fiilden türetme hedefleri
+    /// -mAk isim-fiili (Zemberek nounInf1Root_S): yalnız yalın, -tAn, -tA, -lA.
+    Inf1Pnon,
+    /// -mAcA (nounActOfRoot_S).
+    ActOfKok,
+    ActOfPnon,
+    /// Sıfat-fiil sıfatı, iyelik alabilir (adjAfterVerb_S: -DIk, -yAcAk).
+    SFiilS,
+    /// Sıfat-fiil sıfatı, terminal (adjAfterVerb_ST: -yIcI, -Ir, -yAn, -yAsI, -mAz).
+    SFiil,
+    /// Sıfat-fiilin iyelikli hali (aP1sg_ST…), bitmiş.
+    SFiilIyelik,
+    /// -yIncA (advNounRoot_ST): zarf, ardından yalnız yönelme (gelince-ye).
+    ZarfIsim,
+    /// su / akarsu tekil (Zemberek a3sgSu_S): suyu, suyun.
+    SuTekil,
+    /// -yAcAk, -yAn, -yAsI'dan sonra: isme yalnız ardında ek varsa (Zemberek HAS_TAIL).
+    FutPartAra,
+    PresPartAra,
+    FeelLikeAra,
 }
 
 use Durum::*;
@@ -129,20 +149,20 @@ pub type Gecis = (&'static str, &'static str, Durum);
 
 /// Bir durumun geçişleri; yığında durur (aramanın her adımında yığın ayırmamak için).
 pub struct Liste {
-    a: [Gecis; 32],
+    a: [Gecis; 64],
     n: usize,
 }
 
 impl Liste {
     fn new() -> Self {
         Liste {
-            a: [("", "", Hal); 32],
+            a: [("", "", Hal); 64],
             n: 0,
         }
     }
 
     fn push(&mut self, g: Gecis) {
-        // En kalabalık durum (ZPnon) ~20 geçiş; taşarsa bu bir programlama hatasıdır.
+        // En kalabalık durum (fiil kökü) ~55 geçiş; taşarsa bu bir programlama hatasıdır.
         self.a[self.n] = g;
         self.n += 1;
     }
@@ -156,7 +176,7 @@ impl Liste {
 
 impl IntoIterator for Liste {
     type Item = Gecis;
-    type IntoIter = std::iter::Take<std::array::IntoIter<Gecis, 32>>;
+    type IntoIter = std::iter::Take<std::array::IntoIter<Gecis, 64>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.a.into_iter().take(self.n)
@@ -168,6 +188,7 @@ pub fn bitebilir(d: Durum) -> bool {
     !matches!(
         d,
         Kok | Tekil
+            | SuTekil
             | Cogul
             | BilesikKok
             | BilesikCogul
@@ -222,6 +243,11 @@ pub fn bitebilir(d: Durum) -> bool {
             | FNarrAfter
             | FCopA3pl
             | IKok
+            | ActOfKok
+            | SFiilS
+            | FutPartAra
+            | PresPartAra
+            | FeelLikeAra
             | IPast
             | INarr
             | ICond
@@ -339,6 +365,8 @@ pub struct Gecmis {
     /// Yolda bir kez `adj zero noun a3sg pnon nom` dizisi geçti (Zemberek `emptyAdjNounSeq`,
     /// yolun herhangi bir yerinde): ardından `-lIk` yok (ulu-sal-cı-lık yok).
     pub bos_sifat_isim_gecti: bool,
+    /// İyeliksiz yalına su/akarsu tekilinden gelindi: ilgi `yIn` (suyun), `+nIn` değil.
+    pub su_tekil: bool,
     /// İyelik durumuna doğrudan çoğuldan gelindi (Zemberek `equCond`: prviousMorphemeIs(a3pl)).
     pub cogul_hemen: bool,
     /// Bu grubu ve bir önceki grubu başlatan türetme (`Zero` boş türetme).
@@ -363,6 +391,10 @@ pub const I_PASTPART: u32 = 1 << 13;
 pub const I_FUTPART: u32 = 1 << 14;
 pub const I_PRESPART: u32 = 1 << 15;
 pub const I_NARRPART: u32 = 1 << 16;
+pub const I_ABLE: u32 = 1 << 17;
+pub const I_AORPART: u32 = 1 << 18;
+/// Bitişik `able verb pastPart` dizisi (Zemberek: yapabildiğince).
+pub const I_ABLE_PASTPART: u32 = 1 << 19;
 
 /// Ekin yol bitini verir (yoksa 0).
 pub fn ek_biti(kimlik: &str) -> u32 {
@@ -383,6 +415,8 @@ pub fn ek_biti(kimlik: &str) -> u32 {
         "FutPart" => I_FUTPART,
         "PresPart" => I_PRESPART,
         "NarrPart" => I_NARRPART,
+        "Able" => I_ABLE,
+        "AorPart" => I_AORPART,
         _ => 0,
     }
 }
@@ -391,7 +425,32 @@ pub fn ek_biti(kimlik: &str) -> u32 {
 pub fn turetme_mi(kimlik: &str, d: Durum, sonraki: Durum) -> bool {
     matches!(
         kimlik,
-        "Rel"
+        "Inf1"
+            | "Inf2"
+            | "Inf3"
+            | "ActOf"
+            | "PastPart"
+            | "FutPart"
+            | "NarrPart"
+            | "AorPart"
+            | "PresPart"
+            | "FeelLike"
+            | "NotState"
+            | "When"
+            | "SinceDoingSo"
+            | "ByDoingSo"
+            | "Adamantly"
+            | "AfterDoingSo"
+            | "WithoutBeingAbleToHaveDoneSo"
+            | "AsLongAs"
+            | "WithoutHavingDoneSo"
+            | "EverSince"
+            | "Repeat"
+            | "Almost"
+            | "Hastily"
+            | "Stay"
+            | "Start"
+            | "Rel"
             | "Dim"
             | "Ness"
             | "Agt"
@@ -550,6 +609,52 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
             g.push(("Opt", "+yA", FOpt));
             g.push(("Desr", "sA", FDesr));
             g.push(("Neces", "mAlI", FNeces));
+            // ---- Fiilden türetme (isim-fiil, sıfat-fiil, ulaç, birleşik fiil)
+            let coklu = !matches!(
+                h.son_ek,
+                "EverSince" | "Repeat" | "Almost" | "Hastily" | "Stay" | "Start"
+            );
+            g.push(("Inf1", "mA~k", Inf1Pnon));
+            g.push(("Inf2", "mA", Kok));
+            g.push(("Inf3", "+yIş", Kok));
+            g.push(("Agt", "+yIcI", Kok));
+            g.push(("Agt", "+yIcI", SFiil));
+            g.push(("ActOf", "mAcA", ActOfKok));
+            for t in ["DI~k", "DI!ğ"] {
+                g.push(("PastPart", t, Kok));
+                g.push(("PastPart", t, SFiilS));
+            }
+            g.push(("FutPart", "+yAcA~k", FutPartAra));
+            g.push(("FutPart", "+yAcA!ğ", FutPartAra));
+            g.push(("NarrPart", "mIş", SKok));
+            if k.oz.aorist_i || !h.bos {
+                g.push(("AorPart", "Ir", SFiil));
+            }
+            if k.oz.aorist_a && h.bos {
+                g.push(("AorPart", "Ar", SFiil));
+            }
+            g.push(("PresPart", "+yAn", PresPartAra));
+            g.push(("FeelLike", "+yAsI", FeelLikeAra));
+            g.push(("NotState", "mAzlI~k", Kok));
+            g.push(("NotState", "mAzlI!ğ", Kok));
+            if coklu {
+                g.push(("EverSince", "+yAgel", FKok));
+                g.push(("Repeat", "+yAdur", FKok));
+                g.push(("Repeat", "+yAgör", FKok));
+                g.push(("Almost", "+yAyaz", FKok));
+                g.push(("Hastily", "+yIver", FKok));
+                g.push(("Stay", "+yAkal", FKok));
+                g.push(("Start", "+yAkoy", FKok));
+            }
+            g.push(("When", "+yIncA", ZarfIsim));
+            g.push(("SinceDoingSo", "+yAlI", NZarf));
+            g.push(("ByDoingSo", "+yArAk", NZarf));
+            g.push(("Adamantly", "+yAsIyA", NZarf));
+            g.push(("AfterDoingSo", "+yIp", NZarf));
+            g.push(("WithoutBeingAbleToHaveDoneSo", "+yAmAdAn", NZarf));
+            g.push(("AsLongAs", "DIkçA", NZarf));
+            g.push(("WithoutHavingDoneSo", "mAdAn", NZarf));
+            g.push(("WithoutHavingDoneSo", "mAksIzIn", NZarf));
         }
         FKokKavr => g.push(("Pass", "Il", FKok)),
         FKokIyor => g.push(("Prog1", "Iyor", FProg1)),
@@ -562,6 +667,37 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
             g.push(("Opt", "ye", FOpt));
             // Zemberek'te `meli` koşulsuz: di-meli, yi-meli de kabul edilir.
             g.push(("Neces", "meli", FNeces));
+            let coklu = !matches!(
+                h.son_ek,
+                "EverSince" | "Repeat" | "Almost" | "Hastily" | "Stay" | "Start"
+            );
+            g.push(("FutPart", "yece~k", FutPartAra));
+            g.push(("FutPart", "yece!ğ", FutPartAra));
+            g.push(("PresPart", "yen", PresPartAra));
+            if coklu {
+                g.push(("EverSince", "yegel", FKok));
+                g.push(("Repeat", "yedur", FKok));
+                g.push(("Repeat", "yegör", FKok));
+                g.push(("Almost", "yeyaz", FKok));
+                g.push(("Start", "yekoy", FKok));
+                g.push(("Hastily", "yiver", FKok));
+            }
+            g.push(("SinceDoingSo", "yeli", NZarf));
+            g.push(("ByDoingSo", "yerek", NZarf));
+            g.push(("FeelLike", "yesi", FeelLikeAra));
+            g.push(("WithoutBeingAbleToHaveDoneSo", "yemeden", NZarf));
+            // Zemberek'te -yIp dar gövdeye bağlanır: di-yip, yi-yip.
+            g.push(("AfterDoingSo", "yip", NZarf));
+            if k.kok == "ye" {
+                g.push(("Inf3", "yiş", Kok));
+            }
+            // vDeYeRoot_S'te koşulsuz olanlar: iki gövdeye de bağlanır.
+            g.push(("AsLongAs", "dikçe", NZarf));
+            g.push(("WithoutHavingDoneSo", "meden", NZarf));
+            g.push(("WithoutHavingDoneSo", "meksizin", NZarf));
+            g.push(("NotState", "mezli~k", Kok));
+            g.push(("NotState", "mezli!ğ", Kok));
+
             if k.kok == "ye" {
                 g.push(("", "", FImpYi));
             }
@@ -578,6 +714,22 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
             g.push(("Prog2", "mekte", FProg2));
             g.push(("Desr", "se", FDesr));
             g.push(("Neces", "meli", FNeces));
+            for t in ["di~k", "di!ğ"] {
+                g.push(("PastPart", t, Kok));
+                g.push(("PastPart", t, SFiilS));
+            }
+            g.push(("NarrPart", "miş", SKok));
+            g.push(("Inf1", "mek", Inf1Pnon));
+            g.push(("Inf2", "me", Kok));
+            if k.kok == "de" {
+                g.push(("Inf3", "yiş", Kok));
+            }
+            // vDeYeRoot_S'te koşulsuz olanlar: iki gövdeye de bağlanır.
+            g.push(("AsLongAs", "dikçe", NZarf));
+            g.push(("WithoutHavingDoneSo", "meden", NZarf));
+            g.push(("WithoutHavingDoneSo", "meksizin", NZarf));
+            g.push(("NotState", "mezli~k", Kok));
+            g.push(("NotState", "mezli!ğ", Kok));
             g.push(("", "", if k.kok == "de" { FImp } else { FImpYe }));
         }
         FImp => {
@@ -613,6 +765,30 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
             g.push(("Aor", "z", FAorNeg));
             g.push(("", "", FAorNegBos));
             g.push(("Able", "yAbil", FKok));
+            // Olumsuzdan türetme
+            g.push(("Inf1", "mAk", Inf1Pnon));
+            g.push(("Inf2", "mA", Kok));
+            g.push(("Inf3", "yIş", Kok));
+            g.push(("ActOf", "mAcA", ActOfKok));
+            for t in ["dI~k", "dI!ğ"] {
+                g.push(("PastPart", t, Kok));
+                g.push(("PastPart", t, SFiilS));
+            }
+            g.push(("FutPart", "yAcA~k", FutPartAra));
+            g.push(("FutPart", "yAcA!ğ", FutPartAra));
+            g.push(("PresPart", "yAn", PresPartAra));
+            g.push(("NarrPart", "mIş", SKok));
+            g.push(("SinceDoingSo", "yAlI", NZarf));
+            g.push(("ByDoingSo", "yArAk", NZarf));
+            g.push(("Hastily", "yIver", FKok));
+            g.push(("EverSince", "yAgör", FKok));
+            g.push(("AfterDoingSo", "yIp", NZarf));
+            g.push(("When", "yIncA", ZarfIsim));
+            g.push(("AsLongAs", "dIkçA", NZarf));
+            g.push(("NotState", "mAzlI~k", Kok));
+            g.push(("NotState", "mAzlI!ğ", Kok));
+            g.push(("FeelLike", "yAsI", FeelLikeAra));
+            g.push(("AorPart", "z", SFiil));
         }
         FNegProg | FUnableProg => g.push(("Prog1", "Iyor", FProg1)),
         FAbleNeg => {
@@ -761,10 +937,55 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
             }
         }
         ICop => {}
+        Inf1Pnon => {
+            isim_turetmeleri(k, h, g, false, true);
+            g.push(("Abl", "tAn", Hal));
+            g.push(("Loc", "tA", HalLoc));
+            g.push(("Ins", "lA", Hal));
+        }
+        ActOfKok => {
+            g.push(("", "", ActOfPnon));
+            g.push(("A3pl", "lar", ActOfPnon));
+        }
+        ActOfPnon => isim_turetmeleri(k, h, g, false, true),
+        FutPartAra | PresPartAra | FeelLikeAra => {
+            if h.kuyruk {
+                g.push(("", "", Kok));
+            }
+            g.push(("", "", if d == FutPartAra { SFiilS } else { SFiil }));
+        }
+        SFiilS => {
+            g.push(("", "", SFiilIyelik));
+            g.push(("P1sg", "Im", SFiilIyelik));
+            g.push(("P2sg", "In", SFiilIyelik));
+            g.push(("P3sg", "I", SFiilIyelik));
+            g.push(("P1pl", "ImIz", SFiilIyelik));
+            g.push(("P2pl", "InIz", SFiilIyelik));
+            g.push(("P3pl", "lArI", SFiilIyelik));
+        }
+        SFiil => {
+            // master'da yalnız `lI~k`; 0.17.1 (ölçüt) ünlüden önce `lI!ğ`'yi de kabul eder.
+            if h.son_ek == "AorPart" {
+                g.push(("Ness", "lI~k", Kok));
+                g.push(("Ness", "lI!ğ", Kok));
+            }
+        }
+        ZarfIsim => g.push(("Dat", "+yA", SFiilIyelik)),
+        SFiilIyelik => {}
         // değil: ek-fiil (Zemberek nVerbDegil_S → nNeg_S, nVerb_S geçişleri).
         FDegil => g.push(("", "", NFiil)),
         _ => {}
     }
+}
+
+/// Zemberek `equCond`: sıfat ya da sıfat-fiil içeren yolda eşitlik yok; çoğuldan doğrudan iyeliğe
+/// gelindiyse, iyelikte -DIk varsa (yaptığımca) ya da -yAbil…-DIk dizisinde (yapabildiğince) var.
+fn esit_olur(h: Gecmis, iyelik: bool) -> bool {
+    let yasak = I_ADJ | I_FUTPART | I_PRESPART | I_NARRPART | I_PASTPART;
+    h.icerir & yasak == 0
+        || h.cogul_hemen
+        || (iyelik && h.icerir & I_PASTPART != 0)
+        || (!iyelik && h.icerir & I_ABLE_PASTPART != 0)
 }
 
 /// Zemberek `allowA1sgTrans` vb.: ekle çakışan kişi yok (elma-m-ım, biz-im A1sg).
@@ -782,6 +1003,10 @@ fn kisi_olur(k: &Kok, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
         };
     }
     let o = h.fiil_once;
+    // Zemberek: fiilden türeyen isimde (verbDeriv) kişi ekli ek-fiil yok.
+    if h.icerir & (I_INF1 | I_INF2 | I_INF3 | I_PASTPART | I_FUTPART) != 0 {
+        return false;
+    }
     match kisi {
         "A1sg" => o != "P1sg",
         "A2sg" => o != "P2sg",
@@ -799,6 +1024,20 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
     let mut g = Liste::new();
     match d {
         // ---- İsim (Zemberek connectNounStates)
+        // Zemberek nounSuRoot_S: su, akarsu (suyu, suyun, sular).
+        Kok if k.tur == Tur::Isim && matches!(k.kok.as_str(), "su" | "akarsu") && h.bos => {
+            g.push(("", "", SuTekil));
+            g.push(("A3pl", "lar", Cogul));
+        }
+        SuTekil => {
+            g.push(("", "", Pnon));
+            g.push(("P1sg", "yum", Iyelik));
+            g.push(("P2sg", "yun", Iyelik));
+            g.push(("P3sg", "yu", Iyelik3));
+            g.push(("P1pl", "yumuz", Iyelik));
+            g.push(("P2pl", "yunuz", Iyelik));
+            g.push(("P3pl", "lArI", Iyelik3));
+        }
         Kok => {
             // Zemberek noun_S koşulları kök özniteliğine bakar; özel isim ve kısaltma ayrı kök durumunda.
             let isim = !matches!(k.tur, Tur::OzelIsim | Tur::Kisaltma);
@@ -852,7 +1091,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
                 g.push(("Abl", "+ndAn", Hal));
                 g.push(("Loc", "+ndA", loc));
                 g.push(("Acc", "+nI", Hal));
-                if !h.sifatli || h.cogul_hemen {
+                if esit_olur(h, false) {
                     g.push(("Equ", "+ncA", Hal));
                 }
             } else {
@@ -860,11 +1099,15 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
                 g.push(("Abl", "DAn", Hal));
                 g.push(("Loc", "DA", loc));
                 g.push(("Acc", "+yI", Hal));
-                if !h.sifatli || h.cogul_hemen {
+                if esit_olur(h, false) {
                     g.push(("Equ", "CA", Hal));
                 }
             }
-            g.push(("Gen", "+nIn", HalGen));
+            if h.su_tekil {
+                g.push(("Gen", "yIn", HalGen));
+            } else {
+                g.push(("Gen", "+nIn", HalGen));
+            }
             g.push(("Ins", "+ylA", Hal));
             // dünkü, haftaki (yalın, eksiz zaman ismi); öteki, geriki.
             let kok = k.kok.as_str();
@@ -882,7 +1125,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
             g.push(("Abl", "dAn", Hal));
             g.push(("Ins", "lA", Hal));
             g.push(("Gen", "In", HalGen));
-            if !h.sifatli || h.cogul_hemen {
+            if esit_olur(h, true) {
                 g.push(("Equ", "cA", Hal));
             }
             g.push(("Acc", "I", Hal));
@@ -894,7 +1137,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
             g.push(("Abl", "ndAn", Hal));
             g.push(("Ins", "ylA", Hal));
             g.push(("Gen", "nIn", HalGen));
-            if !h.sifatli || h.cogul_hemen || h.son_ek == "P3pl" {
+            if esit_olur(h, true) || h.son_ek == "P3pl" {
                 g.push(("Equ", "ncA", Hal));
             }
             g.push(("Acc", "nI", Hal));
@@ -1384,7 +1627,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
     // yalın, yönelme, bulunma, ayrılma, ilgi, vasıta hallerinden; ardında ek varsa.
     if h.kuyruk && !h.fiilde {
         let hal = !matches!(h.son_ek, "Acc" | "Equ");
-        let isim = matches!(d, Pnon | Iyelik | Iyelik3 | SKok)
+        let isim = matches!(d, Pnon | Iyelik | Iyelik3 | SKok | Inf1Pnon | ActOfPnon)
             || (hal && matches!(d, Hal | HalLoc | HalGen));
         let zamir = matches!(
             d,

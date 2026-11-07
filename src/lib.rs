@@ -208,7 +208,13 @@ fn ara(
     for (kimlik, kalip, sonraki) in gecisler(d, kok, h_simdi) {
         let mut sonraki_h = Gecmis {
             sifatli: h.sifatli || sonraki == Durum::SKok,
-            icerir: h.icerir | ek_biti(kimlik) | if sonraki == Durum::SKok { I_ADJ } else { 0 },
+            icerir: h.icerir
+                | ek_biti(kimlik)
+                | if matches!(sonraki, Durum::SKok | Durum::SFiil | Durum::SFiilS) {
+                    I_ADJ
+                } else {
+                    0
+                },
             ..h
         };
         let turetme = turetme_mi(kimlik, d, sonraki);
@@ -221,12 +227,17 @@ fn ara(
             sonraki_h.grup_bos = true;
             sonraki_h.sifattan_isim =
                 kimlik.is_empty() && d == Durum::SKok && sonraki == Durum::Kok;
-            if sonraki == Durum::Kok {
+            // Fiile geçişte çoğul bilgisi kalır: kişi koşulu önceki (isim) grubuna bakar.
+            if !matches!(sonraki, Durum::NFiil | Durum::PFiil) {
                 sonraki_h.cogul_grup = false;
             }
         }
         if matches!(sonraki, Durum::Pnon | Durum::Iyelik | Durum::Iyelik3) {
             sonraki_h.cogul_hemen = d == Durum::Cogul;
+            sonraki_h.su_tekil = d == Durum::SuTekil;
+        }
+        if kimlik == "PastPart" && d == Durum::FKok && son_ek == "Able" {
+            sonraki_h.icerir |= morfotaktik::I_ABLE_PASTPART;
         }
         match sonraki {
             Durum::Cogul => sonraki_h.cogul_grup = true,
@@ -281,6 +292,10 @@ fn ara(
         }
         // Boş kalıp (A3sg, Pnon gibi) ya da ünlüden sonra düşen tek ünlülü ek (ki + I):
         // Zemberek'te ikisi de yüzeysiz geçiştir.
+        // Zemberek LastDerivationIs: her türetme son türetmeyi değiştirir.
+        if turetme_mi(kimlik, d, sonraki) {
+            sonraki_h.son_turetme = "";
+        }
         match (kimlik, kalip) {
             ("Caus", "t") => sonraki_h.son_turetme = "CausT",
             ("Caus", _) => sonraki_h.son_turetme = "CausTir",

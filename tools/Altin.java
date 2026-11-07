@@ -8,7 +8,8 @@ import zemberek.morphology.analysis.*;
 // Kapsam: isim ya da zamir kökü; çekim ekleri, -ki (Rel) ve ek-fiil (sıfır → fiil: -ydI, -ymIş,
 // -ysA, kişi, -DIr, +yken, -cAsInA); fiil kökünde çekim (çatı, olumsuzluk, zaman, kip, kişi);
 // sıfat kökü ve isim/sıfat türetmeleri (-cIk, -lIk, -CI, -lI, -sIz, -msI, -sAl, -lAş, -lAn, -cA);
-// isim-fiil, sıfat-fiil, ulaç, birleşik fiil yok. Kapsam izinli morfem listesiyle belirlenir.
+// fiilden türetme (isim-fiil, sıfat-fiil, ulaç, birleşik fiil). Kapsam izinli morfem listesiyle
+// belirlenir; sayı, zarf, edat, bağlaç, soru kökleri dışarıda.
 // Çıktı: kelime \t bölütleme ;; bölütleme ...  (kapsamda çözümleme yoksa ikinci sütun boş)
 public class Altin {
   static final Locale TR = Locale.forLanguageTag("tr");
@@ -20,7 +21,11 @@ public class Altin {
       "Verb", "Pres", "Past", "Narr", "Cond", "Cop", "While", "AsIf", "Adv",
       "Caus", "Pass", "Able", "Unable", "Neg", "Recip", "Reflex", "Imp", "Prog1", "Prog2", "Aor",
       "Fut", "Opt", "Desr", "Neces",
-      "Dim", "Ness", "Agt", "With", "Without", "JustLike", "Related", "Become", "Acquire", "Ly"));
+      "Dim", "Ness", "Agt", "With", "Without", "JustLike", "Related", "Become", "Acquire", "Ly",
+      "Inf1", "Inf2", "Inf3", "ActOf", "PastPart", "FutPart", "NarrPart", "AorPart", "PresPart",
+      "FeelLike", "NotState", "When", "SinceDoingSo", "ByDoingSo", "Adamantly", "AfterDoingSo",
+      "WithoutBeingAbleToHaveDoneSo", "AsLongAs", "WithoutHavingDoneSo", "EverSince", "Repeat",
+      "Almost", "Hastily", "Stay", "Start"));
 
   public static void main(String[] a) throws Exception {
     TurkishMorphology m = TurkishMorphology.createWithDefaults();

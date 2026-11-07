@@ -9,28 +9,37 @@ evlerinde       → ev+leri+nde · ev+ler+i+nde
 
 Hedef: Zemberek ile uyumlu çıktı, tarayıcıda (WASM) sunucusuz çalışma, ölçülmüş doğruluk.
 
-## Durum (0.4, prototip)
+## Durum (0.5, prototip)
 
-- Kapsam: isim çekimi (çoğul, iyelik, hâl), `-ki` (`evdeki`, `masanınki`, `dünkü`), zamirler
-  (`bana`, `seninle`, `kendimde`, `birbirleri`), bileşik isim (`anasınıfında`, `baştaçları`),
-  örtük çoğul (`akarları`), ek-fiil (`evdeydim`, `evdeymişçesine`, `kitaplarımızdandır`,
-  `bendeyim`), fiil çekimi (çatı, olumsuzluk, zaman, kip, kişi: `okuyamadım`, `okutturdu`,
-  `gidiyorum`, `yaparlardı`, `diyor`, `idim`, `değilim`). İsim-fiil, sıfat-fiil, ulaç, sıfat ve
-  türetme yok; belirsizlik giderme yok.
-- Sözlük: Zemberek'in varsayılan 6 sözlük dosyası (isim, özel isim, kısaltma, zamir).
-- Kesme işareti (`Ankara'ya`, `’` dahil) gövde sınırında kabul edilir; şapkalı harf eke düşemez
-  (`hâlâ` ≠ `hal+a`, Zemberek issue #111).
-- Ölçüm (Zemberek 0.17.1'e karşı):
-  - TrMorphTester'ın 163.112 kelimesinin **%100'ünde** kokek'in kapsam içi çözümleme kümesi
-    Zemberek'inkiyle birebir aynı (fiil ve ek-fiil dahil 123.541 bölütleme; 0 fazla, 0 eksik).
-  - Zamir aday kümesi (103.834 kelime, çoğu olumsuz örnek): %100 aynı.
-  - Fiil çekimi: Zemberek üreticisiyle 300 kökten çıkan 2.165.127 kelime, 2.338.738 bölütleme:
-    %100 aynı (0 fazla, 0 eksik).
-  - Türetmesiz isim alt kümesi (12.871 satır): %100 birebir bölütleme, ~80 bin kelime/sn.
+Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarımı:
 
-Bu ölçüm Zemberek uyumluluğudur, bağımsız doğruluk değildir: TrMorphTester'ın kendisi Zemberek'le
-%98,7 birebir örtüşüyor. Zemberek'ten bilerek ayrıldığımız tek yer #111 (şapka). Zemberek'in tartışmalı bulunan ama
-bugün de verdiği çözümlemeler korunur (#123: `arabalar` → `arap+a+lar`, ek-fiille).
+- İsim çekimi (çoğul, iyelik, hâl), `-ki`, zamirler, bileşik isim, örtük çoğul, `su`/`akarsu`.
+- Sıfat kökleri; isimden ve sıfattan türetme (`evcik`, `güzellik`, `kalemci`, `evli`, `evsiz`,
+  `evimsi`, `yeşilsel`, `temizleşti`, `güzelce`, `sensiz`).
+- Ek-fiil (`evdeydim`, `kitaplarımızdandır`, `bendeyim`).
+- Fiil çekimi: çatı, olumsuzluk, zaman, kip, kişi (`okuyamadım`, `okutturdu`, `yaparlardı`,
+  `diyor`, `idim`, `değilim`).
+- Fiilden türetme: isim-fiil (`okumaktan`, `okuyuş`), sıfat-fiil (`okuduğum`, `okuyanlar`,
+  `okunabilirlik`), ulaç (`okuyunca`, `okuyarak`, `okudukça`), birleşik fiil (`okuyuverdi`).
+- Kesme işareti (`Ankara'ya`), kısaltma okunuşu (`ABD'ye`), şapka (#111, `hâlâ` ≠ `hal+a`).
+- Yok: sayı, zarf, edat, bağlaç, ünlem, soru eki `mI` kökleri; belirsizlik giderme; WASM.
+
+Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
+
+| Küme | Kelime | Bölütleme | Fazla | Eksik |
+|---|---|---|---|---|
+| TrMorphTester (HF) | 163.112 | 269.755 | 0 | 0 |
+| Fiil çekimi (Zemberek üreticisi, 100 kök) | 757.193 | 1.020.226 | 0 | 0 |
+| İsim/sıfat türetme (üretici, 1000 kök) | 207.004 | 231.130 | 0 | 0 |
+| Fiilden türetme (üretici, 200 kök) | 166.391 | 255.571 | 0 | 0 |
+
+Daha büyük üretim kümelerinde (2,17M fiil, 620k isim, 482k fiil türetme) de %100; tek istisna
+Zemberek'in kendi üretici/çözümleyici tutarsızlığı (`âdemelma…`, 184 bölütleme: üretici üretiyor,
+çözümleyici çözemiyor). Hız ~42 bin kelime/sn (tek çekirdek, release).
+
+Bu ölçüm Zemberek uyumluluğudur, bağımsız doğruluk değildir. Zemberek'ten bilerek ayrıldığımız tek
+yer #111 (şapka); tartışmalı ama 0.17.1'in verdiği çözümlemeler korunur (#123 `arap+a+lar`,
+`dimeli`). Kaynak `master` ile 0.17.1 ayrıştığında 0.17.1 izlenir (`beğen+ir+liğ+im`).
 
 ## Kullanım
 
@@ -48,6 +57,8 @@ tools/altin-veri.sh                                   # veri/isim.tsv, veri/kume
 cargo run --release --example olc -- veri/isim.tsv
 cargo run --release --example olc_kume -- veri/kume.tsv
 cargo run --release --example olc_kume -- veri/fiil_kume.tsv
+cargo run --release --example olc_kume -- veri/isim_tur_kume.tsv
+cargo run --release --example olc_kume -- veri/fiil_tur_kume.tsv
 ```
 
 ## Lisans

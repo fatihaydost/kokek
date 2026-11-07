@@ -248,3 +248,34 @@ fn isim_sifat_turetme() {
     yok("narvensiniz", "narven+si+niz"); // -msI'dan sonra 2. kişi yok
     yok("ayçiçek", "ayçiçeği"); // bileşik gövde tek başına bitmez
 }
+
+/// Fiilden türetme: isim-fiil, sıfat-fiil, ulaç, birleşik fiil (Zemberek connectVerbs).
+#[test]
+fn fiilden_turetme() {
+    var("okumak", "oku+mak");
+    var("okumaktan", "oku+mak+tan");
+    var("okumaktaki", "oku+mak+ta+ki");
+    var("okuyuş", "oku+yuş");
+    var("okuyucu", "oku+yucu");
+    var("okumaca", "oku+maca");
+    var("okuduğum", "oku+duğ+um");
+    var("okuyacağı", "oku+yacağ+ı");
+    var("okumuşlar", "oku+muş+lar");
+    var("okunabilirlik", "oku+n+abil+ir+lik");
+    var("beğenirliğim", "beğen+ir+liğ+im"); // 0.17.1: lI!ğ
+    var("okuyanlar", "oku+yan+lar");
+    var("okumazlık", "oku+mazlık");
+    var("okuyunca", "oku+yunca");
+    var("okuyuncaya", "oku+yunca+ya");
+    var("okuyarak", "oku+yarak");
+    var("okuyup", "oku+yup");
+    var("diyip", "de+yip"); // dar gövde
+    var("okuyamadan", "oku+yamadan");
+    var("okudukça", "oku+dukça");
+    var("okumaksızın", "oku+maksızın");
+    var("okuyuverdi", "oku+yuver+di");
+    var("susturuculaştırdı", "sustur+ucu+laş+tır+dı");
+    var("yapabildiğince", "yap+abil+diğ+in+ce");
+    var("sucusundan", "su+cu+su+ndan"); // su yalnız kökte özel
+    var("suyun", "su+yun");
+}
