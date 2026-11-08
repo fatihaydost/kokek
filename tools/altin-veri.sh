@@ -36,3 +36,6 @@ java -Xmx4g -cp "veri/lib/*" tools/Altin.java veri/fiil_tur_kelimeler.txt veri/f
 # Kapalı sınıflar: sayı, zarf, edat, soru eki, bağlaç… kökleri ve ek kalıpları (adayların çoğu geçersiz).
 python3 tools/kapali_aday.py > veri/kapali_kelimeler.txt
 java -Xmx4g -cp "veri/lib/*" tools/Altin.java veri/kapali_kelimeler.txt veri/kapali_kume.tsv
+# Rakamlı sözcükler (UD ve TrMor indirildiyse onların rakamlı tokenları da eklenir).
+python3 tools/sayi_aday.py > veri/sayi_kelimeler.txt
+java -Xmx4g -cp "veri/lib/*" tools/Altin.java veri/sayi_kelimeler.txt veri/sayi_kume.tsv

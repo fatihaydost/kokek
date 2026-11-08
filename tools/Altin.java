@@ -39,7 +39,8 @@ public class Altin {
       for (SingleAnalysis s : m.analyze(w)) {
         if (s.isUnknown()) continue;
         // Çalışma anı kökü yalnız kesmeli bilinmeyen kelimede (Mordasov'dakiler): özel isim tahmini.
-        if (s.isRuntime() && !(w.indexOf('\'') > 0 && !w.matches(".*\\d.*")
+        boolean rakam = w.matches(".*\\d.*") && s.getDictionaryItem().primaryPos == PrimaryPos.Numeral;
+        if (s.isRuntime() && !rakam && !(w.indexOf('\'') > 0 && !w.matches(".*\\d.*")
             && (s.getDictionaryItem().secondaryPos == zemberek.core.turkish.SecondaryPos.ProperNoun
                 || s.getDictionaryItem().secondaryPos == zemberek.core.turkish.SecondaryPos.RomanNumeral))) continue;
         PrimaryPos p = s.getDictionaryItem().primaryPos;

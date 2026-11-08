@@ -6,6 +6,9 @@ data/zemberek/*.dict: Zemberek-NLP sözlük dosyaları, değiştirilmeden.
   Apache License, Version 2.0 (data/zemberek/LICENSE)
   https://github.com/ahmetaa/zemberek-nlp
 
+data/zemberek/noktali-kisaltmalar.txt: Zemberek-NLP tokenization/abbreviations-long.txt
+dosyasındaki noktalı kısaltmalardan türetilmiştir (aynı lisans; birkaç İngilizce kısaltma eklendi).
+
 Kök öznitelik çıkarımı (yumuşama vb.) ve ek kalıpları Zemberek'in
 TurkishDictionaryLoader ve TurkishMorphotactics sınıflarına dayanır.
 

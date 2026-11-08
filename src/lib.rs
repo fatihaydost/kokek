@@ -3,6 +3,7 @@
 //! `kitaplarımızdan` → `kitap+lar+ımız+dan`. Sözlük ve ek kuralları Zemberek-NLP'den
 //! (Apache-2.0) uyarlanmıştır; bkz. `NOTICE`.
 
+pub mod bolutleme;
 pub mod morfotaktik;
 pub mod secim;
 pub mod ses;
@@ -100,66 +101,30 @@ impl Cozumleyici {
     /// Lemma adayları: her çözümlemenin kökü, her türev ekinde kalan önek (sözlük biçimiyle,
     /// mezarlığ → mezarlık), soru ekinde `mi` ve harfli kelimenin kendisi.
     pub fn lemma_adaylari(&self, kelime: &str) -> Vec<Analiz> {
-        let analizler = self.cozumle(kelime);
-        let duz: String = ses::sapkasiz(&ses::kucult(kelime))
-            .chars()
-            .filter(|&c| !kesme_mi(c))
+        lemma_adaylari(kelime, &self.cozumle(kelime))
+    }
+
+    /// `cumle` ve `cumle_lemma` birlikte; kelimeler bir kez çözümlenir.
+    pub fn cumle_kok_lemma(&self, kelimeler: &[&str]) -> Vec<(Option<Analiz>, Option<Analiz>)> {
+        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
+        let lemma: Vec<Vec<Analiz>> = kelimeler
+            .iter()
+            .zip(&adaylar)
+            .map(|(w, a)| lemma_adaylari(w, a))
             .collect();
-        let mut v: Vec<Analiz> = Vec::new();
-        let ekle = |a: Analiz, v: &mut Vec<Analiz>| {
-            if !v.iter().any(|b| b.kok == a.kok && b.ekler == a.ekler) {
-                v.push(a);
-            }
-        };
-        for a in &analizler {
-            ekle(a.clone(), &mut v);
-            if a.tur == Tur::Soru {
-                ekle(
-                    Analiz {
-                        kok: "mi".into(),
-                        ..a.clone()
-                    },
-                    &mut v,
-                );
-            }
-            let ek_uz: usize = a.ekler.iter().map(|e| e.yuzey.len()).sum();
-            let Some(govde) = duz.get(..duz.len().saturating_sub(ek_uz)) else {
-                continue;
-            };
-            let mut onek = govde.to_string();
-            for (j, e) in a.ekler.iter().enumerate() {
-                onek.push_str(&e.yuzey);
-                if !morfotaktik::turetme_eki(e.kimlik) || e.yuzey.is_empty() {
-                    continue;
-                }
-                let mut l = onek.clone();
-                if l.ends_with('ğ') {
-                    l.pop();
-                    l.push('k');
-                }
-                ekle(
-                    Analiz {
-                        kok: l,
-                        ekler: a.ekler[j + 1..].to_vec(),
-                        ..a.clone()
-                    },
-                    &mut v,
-                );
-            }
-        }
-        if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
-            let tur = analizler.first().map_or(Tur::OzelIsim, |a| a.tur);
-            ekle(
-                Analiz {
-                    kok: duz.clone(),
-                    lemma: duz,
-                    tur,
-                    ekler: Vec::new(),
-                },
-                &mut v,
-            );
-        }
-        v
+        let c = secim::Cumle::new(kelimeler);
+        let (ks, ls) = (
+            secim_modeli().sec(&c, &adaylar),
+            lemma_modeli().sec(&c, &lemma),
+        );
+        adaylar
+            .into_iter()
+            .zip(ks)
+            .zip(lemma.into_iter().zip(ls))
+            .map(|((mut a, k), (mut l, s))| {
+                (k.map(|k| a.swap_remove(k)), s.map(|s| l.swap_remove(s)))
+            })
+            .collect()
     }
 
     pub fn kok_sayisi(&self) -> usize {
@@ -168,6 +133,49 @@ impl Cozumleyici {
 
     /// Kelimenin olası bütün çözümlemeleri; çözülemezse boş.
     pub fn cozumle(&self, kelime: &str) -> Vec<Analiz> {
+        let r = self.cozumle_sozluk(kelime);
+        if r.is_empty() && kelime.bytes().any(|b| b.is_ascii_digit()) {
+            return self.cozumle_sayi(kelime);
+        }
+        r
+    }
+
+    /// Rakamla yazılmış sayı (1923'te, 5., 3,5'i): Zemberek `tryNumeral` gibi son okunan sözcük
+    /// üstünden çözümlenir, kök rakamlı yazımdır.
+    fn cozumle_sayi(&self, kelime: &str) -> Vec<Analiz> {
+        let ham = ses::kucult(kelime).replace('’', "'");
+        let (kok, ek) = match ham.split_once('\'') {
+            Some(x) => x,
+            None => ham.split_at(
+                ham.rfind(|c: char| c.is_ascii_digit() || c == '.')
+                    .map_or(0, |i| i + 1),
+            ),
+        };
+        // Kesmesiz ek yalnız düz sayıya bitişir (1923te); 10:30da, %50si Zemberek'te çözülmez.
+        if !ham.contains('\'') && !ek.is_empty() && !kok.bytes().all(|b| b.is_ascii_digit()) {
+            return Vec::new();
+        }
+        let Some(okunus) = ses::sayi_okunusu(kok) else {
+            return Vec::new();
+        };
+        let unlu_ek = ek.chars().next().is_some_and(unlu_mu);
+        let cozulecek = if okunus == "dört" && unlu_ek {
+            format!("dörd{ek}")
+        } else {
+            format!("{okunus}{ek}")
+        };
+        self.coz(&cozulecek, None)
+            .into_iter()
+            .filter(|a| a.tur == Tur::Sayi)
+            .map(|a| Analiz {
+                kok: kok.to_string(),
+                lemma: kok.to_string(),
+                ..a
+            })
+            .collect()
+    }
+
+    fn cozumle_sozluk(&self, kelime: &str) -> Vec<Analiz> {
         let ham = ses::kucult(kelime);
         let Some(kesme) = ham.chars().position(kesme_mi) else {
             return self.coz(&ham, None);
@@ -310,6 +318,69 @@ impl Cozumleyici {
         }
         sonuc
     }
+}
+
+/// `kelime`nin lemma adayları (bkz. `Cozumleyici::lemma_adaylari`).
+fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> {
+    let duz: String = ses::sapkasiz(&ses::kucult(kelime))
+        .chars()
+        .filter(|&c| !kesme_mi(c))
+        .collect();
+    let mut v: Vec<Analiz> = Vec::new();
+    let ekle = |a: Analiz, v: &mut Vec<Analiz>| {
+        if !v.iter().any(|b| b.kok == a.kok && b.ekler == a.ekler) {
+            v.push(a);
+        }
+    };
+    for a in analizler {
+        ekle(a.clone(), &mut v);
+        if a.tur == Tur::Soru {
+            ekle(
+                Analiz {
+                    kok: "mi".into(),
+                    ..a.clone()
+                },
+                &mut v,
+            );
+        }
+        let ek_uz: usize = a.ekler.iter().map(|e| e.yuzey.len()).sum();
+        let Some(govde) = duz.get(..duz.len().saturating_sub(ek_uz)) else {
+            continue;
+        };
+        let mut onek = govde.to_string();
+        for (j, e) in a.ekler.iter().enumerate() {
+            onek.push_str(&e.yuzey);
+            if !morfotaktik::turetme_eki(e.kimlik) || e.yuzey.is_empty() {
+                continue;
+            }
+            let mut l = onek.clone();
+            if l.ends_with('ğ') {
+                l.pop();
+                l.push('k');
+            }
+            ekle(
+                Analiz {
+                    kok: l,
+                    ekler: a.ekler[j + 1..].to_vec(),
+                    ..a.clone()
+                },
+                &mut v,
+            );
+        }
+    }
+    if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
+        let tur = analizler.first().map_or(Tur::OzelIsim, |a| a.tur);
+        ekle(
+            Analiz {
+                kok: duz.clone(),
+                lemma: duz,
+                tur,
+                ekler: Vec::new(),
+            },
+            &mut v,
+        );
+    }
+    v
 }
 
 fn kesme_mi(c: char) -> bool {

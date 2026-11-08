@@ -349,7 +349,16 @@ fn cumlede_secim() {
 
 #[test]
 fn cumlede_lemma() {
-    let k = ["Raporu", "bakanlık", "tarafından", "hazırlanan", "artışla", "önemli", "mıydı", "Xyzzy"];
+    let k = [
+        "Raporu",
+        "bakanlık",
+        "tarafından",
+        "hazırlanan",
+        "artışla",
+        "önemli",
+        "mıydı",
+        "Xyzzy",
+    ];
     let l: Vec<String> = c()
         .cumle_lemma(&k)
         .into_iter()
@@ -361,4 +370,33 @@ fn cumlede_lemma() {
     assert_eq!(l[7], "xyzzy");
     // Derin kök ayrı API'de kalır.
     assert_eq!(c().cumle(&k)[2].as_ref().unwrap().kok, "taraf");
+}
+
+#[test]
+fn rakamli_sozcukler() {
+    for (k, b) in [
+        ("1923'te", "1923+te"),
+        ("2023'ün", "2023+ün"),
+        ("100'e", "100+e"),
+        ("4'e", "4+e"),
+        ("1000'e", "1000+e"),
+        ("5.", "5."),
+        ("3,5'i", "3,5+i"),
+        ("%50'si", "%50+si"),
+    ] {
+        var(k, b);
+    }
+    assert!(c().cozumle("1923").iter().all(|a| a.kok == "1923"));
+    assert!(!c().cozumle("1923").is_empty());
+    assert!(c().cozumle("10:30da").is_empty());
+    assert!(c().cozumle("Q7Z").is_empty());
+}
+
+#[test]
+fn kok_lemma_birlikte_ayni() {
+    let k = ["Çocuk", "yüzünü", "yıkadı", "artışla", ".", "Xyzzy"];
+    let (a, b) = (c().cumle(&k), c().cumle_lemma(&k));
+    let ikisi = c().cumle_kok_lemma(&k);
+    assert_eq!(ikisi.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), a);
+    assert_eq!(ikisi.iter().map(|x| x.1.clone()).collect::<Vec<_>>(), b);
 }

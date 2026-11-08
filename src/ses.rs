@@ -17,6 +17,98 @@ pub fn sert_mi(c: char) -> bool {
     matches!(c, 'ç' | 'f' | 'h' | 'k' | 'p' | 's' | 'ş' | 't')
 }
 
+/// Rakamlı yazımın son okunan sözcüğü (1923 → üç, 100 → yüz, 5. → beşinci); Zemberek'in tanıdığı
+/// biçimlerden değilse `None`: tam sayı, sıra sayısı, 3,5 · 1.5, 1-2, 1/2, %50, 10:30, 12.05.2020.
+pub fn sayi_okunusu(s: &str) -> Option<String> {
+    let g = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let tum = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    let (g, sira) = match g.strip_suffix('.') {
+        Some(x) if tum(x) => (x, true),
+        _ => (g, false),
+    };
+    let yuzde = g.strip_prefix('%');
+    let parcalar: Vec<&str> = yuzde
+        .unwrap_or(g)
+        .split(['.', ',', ':', '/', '-'])
+        .collect();
+    let ayrac_say = parcalar.len() - 1;
+    let gecerli = parcalar.iter().all(|p| tum(p))
+        && match ayrac_say {
+            0 => true,
+            1 => {
+                let t = yuzde.unwrap_or(g);
+                !t.contains(':') || (parcalar[1].len() == 2 && parcalar[0].len() <= 2)
+            }
+            // Tarih: gg.aa.yyyy, gg/aa/yyyy.
+            2 => {
+                parcalar[2].len() == 4
+                    && parcalar[0].len() <= 2
+                    && parcalar[1].len() <= 2
+                    && !g.contains([',', ':', '-'])
+            }
+            _ => false,
+        };
+    if !gecerli {
+        return None;
+    }
+    let son = parcalar[ayrac_say];
+    const BIRLER: [&str; 10] = [
+        "sıfır", "bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz",
+    ];
+    const ONLAR: [&str; 10] = [
+        "", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan",
+    ];
+    let b = son.as_bytes();
+    let sifir = b.iter().rev().take_while(|&&c| c == b'0').count();
+    let ad = if sifir == b.len() {
+        "sıfır"
+    } else {
+        match sifir {
+            0 => BIRLER[(b[b.len() - 1] - b'0') as usize],
+            1 => ONLAR[(b[b.len() - 2] - b'0') as usize],
+            2 => "yüz",
+            3..=5 => "bin",
+            6..=8 => "milyon",
+            9..=11 => "milyar",
+            12..=14 => "trilyon",
+            _ => "katrilyon",
+        }
+    };
+    if !sira {
+        return Some(ad.to_string());
+    }
+    Some(
+        match ad {
+            "sıfır" => "sıfırıncı",
+            "bir" => "birinci",
+            "iki" => "ikinci",
+            "üç" => "üçüncü",
+            "dört" => "dördüncü",
+            "beş" => "beşinci",
+            "altı" => "altıncı",
+            "yedi" => "yedinci",
+            "sekiz" => "sekizinci",
+            "dokuz" => "dokuzuncu",
+            "on" => "onuncu",
+            "yirmi" => "yirminci",
+            "otuz" => "otuzuncu",
+            "kırk" => "kırkıncı",
+            "elli" => "ellinci",
+            "altmış" => "altmışıncı",
+            "yetmiş" => "yetmişinci",
+            "seksen" => "sekseninci",
+            "doksan" => "doksanıncı",
+            "yüz" => "yüzüncü",
+            "bin" => "bininci",
+            "milyon" => "milyonuncu",
+            "milyar" => "milyarıncı",
+            "trilyon" => "trilyonuncu",
+            _ => "katrilyonuncu",
+        }
+        .to_string(),
+    )
+}
+
 /// Türkçe küçük harfe çevirir (I → ı, İ → i); şapkaları korur. Harf sayısı değişmez.
 pub fn kucult(s: &str) -> String {
     s.chars()

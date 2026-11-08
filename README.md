@@ -27,7 +27,9 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
   `sonrasında`), soru eki (`mıydınız`, `mıdırlar`), bağlaç, ünlem, belirleyici, ikileme.
 - Belirsizlik giderme: `Cozumleyici::cumle` cümledeki her kelimenin en olası okumasını (derin kök)
   seçer; `cumle_lemma` UD tarzı lemmayı.
-- Yok: rakamla yazılmış sayılar (`1923'te`).
+- Rakamlı sözcükler (`1923'te`, `5.`, `3,5'i`, `%50'si`).
+- Bölütleme: `bolutleme::parcalar`, `bolutleme::cumleler` (kısaltma, URL, e-posta, sayı biçimleri).
+- Python: `python/` (PyO3, abi3 ≥ 3.10).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -39,6 +41,7 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 | Fiilden türetme (üretici, 200 kök) | 166.391 | 255.575 | 0 | 0 |
 | Kapalı sınıflar (sözlük kökü + ek kalıpları, `tools/kapali_aday.py`) | 88.515 | 11.350 | 0 | 7 (#111 şapka) |
 | TrMor2018'in tekil kelimeleri (gerçek metin) | 77.409 | 110.467 | 18 | 6 |
+| Rakamlı sözcükler (sayı × ek, `tools/sayi_aday.py`; derlem tokenları) | 23.315 | 5.700 | 5 | 16 |
 
 Gerçek metin kümesinde kalanlar: tek harf + kesme (`O'nu`, `Z'ye`; Zemberek'in bölütleyicisi
 bunları çözmüyor), sözlükte olmayan şapkalı özel ad (`Mevlânâ'nın`), #111.
@@ -172,3 +175,28 @@ kök/lemma doğruluğu; UD'de lemma, TrMor'da Oflazer kökü (08.11.2026):
 - Cümlede token/sn (paralel koşu, kabaca): VNLP ~8, Stanza ~30, spaCy ~225, Trankit ~130.
 - Kurulum notları: Trankit `transformers<4.40`, `huggingface_hub<0.26`, `numpy<2` ister, modeli
   `uonlp/trankit` yansısından alınır; VNLP AGPL, trnlp GPL (yalnız ölçüm, kod alınmadı).
+
+## Bölütleme
+
+`python3 kiyas/bolut_olc.py veri/ud/<ad>-test.conllu` (önce `cargo build --release --example bolut`):
+UD test bölümlerinde kelime sınırı ve cümle sonu F1 (08.11.2026).
+
+| F1 | BOUN kelime / cümle | IMST kelime / cümle | Kenet kelime / cümle | Penn kelime / cümle |
+|---|---|---|---|---|
+| **kokek** | %98,99 / %92,82 | %99,41 / %98,55 | %100 / %97,28 | %97,85 / %90,46 |
+| Zemberek 0.17.1 | %98,94 / %90,82 | %99,32 / %97,04 | %100 / %97,10 | %97,95 / %90,42 |
+| akana-core 0.10 | %98,38 / %89,51 | %97,07 / %96,01 | %100 / %97,10 | %97,14 / %88,23 |
+
+Kısaltma listesi Zemberek'in TDK kısaltmalarından. Kurallar UD test bölümleri görülerek değil,
+genel Türkçe yazım kurallarıyla yazıldı; kısaltma listesi ayarlanmadı. Cümlesi noktalamasız
+biten UD örneklerinde sınır kurtarılamadığı için duyarlılık her araçta sınırlı.
+
+## Python
+
+```bash
+cd python && uvx maturin build --release -o ../target/wheels
+```
+
+API için bkz. `python/README.md`. TrMor kelime listesinde, tek çekirdek, Python'dan (`kiyas/python_hiz.py`):
+tek kelime 95 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` 91 bin token/sn: bölütleme, kök ve
+lemma seçimi birlikte; akana `Disambiguator` ~75 bin token/sn (hazır bölünmüş cümle, tek seçim).

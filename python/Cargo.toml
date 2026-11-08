@@ -1,0 +1,17 @@
+[package]
+name = "kokek-py"
+version = "0.1.0"
+edition = "2024"
+description = "kokek için Python bağlayıcısı"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "kokek"
+crate-type = ["cdylib"]
+
+[dependencies]
+kokek-cekirdek = { package = "kokek", path = ".." }
+pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py310"] }
+
+[workspace]
