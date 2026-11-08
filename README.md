@@ -187,8 +187,9 @@ UD test bölümlerinde kelime sınırı ve cümle sonu F1 (08.11.2026).
 | Zemberek 0.17.1 | %98,94 / %90,82 | %99,32 / %97,04 | %100 / %97,10 | %97,95 / %90,42 |
 | akana-core 0.10 | %98,38 / %89,51 | %97,07 / %96,01 | %100 / %97,10 | %97,14 / %88,23 |
 
-Kısaltma listesi Zemberek'in TDK kısaltmalarından. Kurallar UD test bölümleri görülerek değil,
-genel Türkçe yazım kurallarıyla yazıldı; kısaltma listesi ayarlanmadı. Cümlesi noktalamasız
+Kısaltma listesi Zemberek'in TDK kısaltmalarından. Kurallar yazılırken UD test bölümlerindeki
+rakamlı ve tireli tokenlara bakıldı (`Prudential-Bache`, `P&G`, `Corp.`, `Inc.`, `Co.` bu yüzden
+kurala ve listeye girdi), yani kokek bu tabloda küçük bir avantaja sahip. Cümlesi noktalamasız
 biten UD örneklerinde sınır kurtarılamadığı için duyarlılık her araçta sınırlı.
 
 ## Python
