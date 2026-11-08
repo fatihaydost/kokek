@@ -1,3 +1,4 @@
 target/
 veri/
 demo/kokek_wasm.wasm
+__pycache__/
