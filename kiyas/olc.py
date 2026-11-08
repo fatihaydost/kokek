@@ -81,6 +81,7 @@ def oku_ud(yollar):
 
 ARACLAR = {
     "kokek": ["kiyas/target/release/kiyas", "{kip}", "kokek", "{girdi}"],
+    "kokek (lemma)": ["kiyas/target/release/kiyas", "{kip}", "kokek-lemma", "{girdi}"],
     "akana-core 0.10": ["kiyas/target/release/kiyas", "{kip}", "akana", "{girdi}"],
     "Zemberek 0.17.1 (Java)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/Zemberek.java", "{kip}", "{girdi}"],
     "zemberek-python": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "zemberek-python",

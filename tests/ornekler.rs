@@ -346,3 +346,19 @@ fn cumlede_secim() {
     assert_eq!(s[5].as_ref().unwrap().tur, kokek::sozluk::Tur::Fiil);
     assert!(c().cumle(&["Qwrtz", "."]).iter().all(Option::is_none));
 }
+
+#[test]
+fn cumlede_lemma() {
+    let k = ["Raporu", "bakanlık", "tarafından", "hazırlanan", "artışla", "önemli", "mıydı", "Xyzzy"];
+    let l: Vec<String> = c()
+        .cumle_lemma(&k)
+        .into_iter()
+        .map(|a| a.map_or_else(String::new, |a| a.kok))
+        .collect();
+    assert_eq!(l[0], "rapor");
+    assert_eq!(l[4], "artış");
+    assert_eq!(l[6], "mi");
+    assert_eq!(l[7], "xyzzy");
+    // Derin kök ayrı API'de kalır.
+    assert_eq!(c().cumle(&k)[2].as_ref().unwrap().kok, "taraf");
+}

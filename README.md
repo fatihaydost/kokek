@@ -25,7 +25,8 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 - Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI, ~980 KB, gzip ~300 KB), demo `demo/index.html`.
 - Kapalı sınıflar: sayı (`ikisi`, `kırklanamayıverebilmem`), zarf, edat (`gibiydi`, `gibime`,
   `sonrasında`), soru eki (`mıydınız`, `mıdırlar`), bağlaç, ünlem, belirleyici, ikileme.
-- Belirsizlik giderme: `Cozumleyici::cumle` cümledeki her kelimenin en olası okumasını seçer.
+- Belirsizlik giderme: `Cozumleyici::cumle` cümledeki her kelimenin en olası okumasını (derin kök)
+  seçer; `cumle_lemma` UD tarzı lemmayı.
 - Yok: rakamla yazılmış sayılar (`1923'te`).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
@@ -119,18 +120,22 @@ TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf to
   TrMor2018'in eğitim bölümünden eğitildi (`cargo run --release --example egit --
   veri/trmor/trmor2018.train`); akana ve Zemberek bu veriyle eğitilmedi, kendi verileriyle geliyor.
   Karşılaştırma aynı test cümlelerinde ama alan avantajı kokek'te.
-- Alan dışı (UD 2.x test bölümleri, LEMMA sütunu; `python3 kiyas/olc.py ud veri/ud/<ad>-test.conllu`,
-  model yine yalnız TrMor'dan eğitilmiş):
+- İki seçim modeli var: `cumle` en derin sözlük kökünü (Oflazer/Zemberek uzlaşımı, arama için),
+  `cumle_lemma` UD tarzı lemmayı verir (sözlükleşmiş biçim `tarafından`, türev öneki `artış`,
+  soru eki `mi`; bilinmeyen kelimede kelimenin kendisi). Lemma modeli `data/lemma.bin` UD BOUN,
+  Kenet ve Penn eğitim bölümlerinden eğitildi (CC BY-SA 4.0, bkz. NOTICE); IMST eğitime girmedi.
+- UD test bölümleri (LEMMA sütunu; `python3 kiyas/olc.py ud veri/ud/<ad>-test.conllu`):
 
-  | Seçilen kök doğru | BOUN | IMST | Kenet | Penn | Toplam (40.738 token) |
-  |---|---|---|---|---|---|
-  | kokek | %92,13 | %93,58 | %89,40 | %88,28 | %90,64 |
-  | akana-core 0.10 | %91,22 | %93,58 | %90,34 | %91,68 | %91,44 |
-  | Zemberek 0.17.1 | %91,92 | %93,10 | %89,84 | %88,05 | %90,61 |
+  | Seçilen lemma doğru | BOUN | IMST (eğitimde yok) | Kenet | Penn |
+  |---|---|---|---|---|
+  | **kokek (lemma)** | **%92,98** | **%94,36** | **%92,74** | **%94,12** |
+  | kokek (derin kök, TrMor modeli) | %92,13 | %93,58 | %89,40 | %88,28 |
+  | akana-core 0.10 | %91,22 | %93,58 | %90,34 | %91,68 |
+  | Zemberek 0.17.1 | %91,92 | %93,10 | %89,84 | %88,05 |
 
-  TrMor'daki fark alan avantajıydı; alan dışında Zemberek'le başa baş, akana 0,8 puan önde.
-  Hataların ~%94'ü lemma uzlaşımı: UD sözlükleşmiş biçimi lemma sayar (`tarafından`, `içinde`,
-  `yıllık` → `yıl`), model Oflazer'den en derin kökü öğrendi (`taraf`, `iç`).
+  Derin kök modeli UD'de Zemberek'le başa baş: fark lemma uzlaşımından (UD `tarafından`/`içinde`,
+  derin kök `taraf`/`iç`). Lemma modeli TrMor'da %90,29'a düşer (orada uzlaşım derin kök).
+  BOUN/Kenet/Penn için alan avantajı var; IMST bağımsız ağaç bankasıdır.
 - Tavan: doğru kök adaylar arasında %97,01 (test); kalan fark çoğunlukla adlandırma uzlaşımı
   (Oflazer `uygulama`, `yönetici`; Zemberek `uygula`, `yönet`).
 - Model yalnız kök doğruluğuyla eğitildi; aynı kökün okumaları arasında (`kısa` isim mi sıfat mı)

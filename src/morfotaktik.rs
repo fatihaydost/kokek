@@ -455,6 +455,14 @@ pub fn ek_biti(kimlik: &str) -> u32 {
 
 /// Grup başlatan (türetme) geçiş mi: yeni grubun yüzeyi boş başlar.
 pub fn turetme_mi(kimlik: &str, d: Durum, sonraki: Durum) -> bool {
+    turetme_eki(kimlik)
+        || (kimlik.is_empty()
+            && (((d == SKok || d == SayiKok) && sonraki == Kok)
+                || matches!(sonraki, NFiil | PFiil)))
+}
+
+/// Yeni türetme grubu başlatan ek kimliği (sıfır türetme hariç).
+pub fn turetme_eki(kimlik: &str) -> bool {
     matches!(
         kimlik,
         "Inf1"
@@ -499,8 +507,7 @@ pub fn turetme_mi(kimlik: &str, d: Durum, sonraki: Durum) -> bool {
             | "Able"
             | "Unable"
             | "While"
-    ) || (kimlik.is_empty()
-        && (((d == SKok || d == SayiKok) && sonraki == Kok) || matches!(sonraki, NFiil | PFiil)))
+    )
 }
 
 /// Yalın isimden türetmeler (Zemberek nom_ST). `bilesik_nom`: bileşik gövdenin nom_S'si.

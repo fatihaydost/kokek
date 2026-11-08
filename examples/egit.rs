@@ -4,10 +4,18 @@
 //! Cümleler sırasına göre bölünür: i % 10 == 8 geliştirme, == 9 test, gerisi eğitim. Altın kök
 //! Oflazer çözümlemesinin kökü (kiyas/olc.py ile aynı normalleştirme). Model `data/secim.bin`'e
 //! yazılır; ölçüt harf tokenlarında seçilen kökün doğruluğu.
+//!
+//! UD lemma modeli: `CIKTI=data/lemma.bin cargo run --release --example egit -- ud
+//! veri/ud/BOUN-train.conllu,… veri/ud/BOUN-dev.conllu,…` (altın UD LEMMA sütunu).
 
 use kokek::Analiz;
 use kokek::secim::{Cumle, Model, ozellikler};
 use std::collections::HashMap;
+
+thread_local! {
+    /// Lemma adaylarıyla çalış (UD lemma modeli); yoksa kök adayları.
+    static LEMMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 struct Ornek {
     kelimeler: Vec<String>,
@@ -136,12 +144,10 @@ fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
             let adaylar = k
                 .iter()
                 .zip(&a)
-                .map(|(w, g)| {
-                    if g.is_some() {
-                        c.cozumle(w)
-                    } else {
-                        Vec::new()
-                    }
+                .map(|(w, g)| match g {
+                    Some(_) if LEMMA.with(|l| l.get()) => c.lemma_adaylari(w),
+                    Some(_) => c.cozumle(w),
+                    None => Vec::new(),
                 })
                 .collect();
             v.push(Ornek {
@@ -175,22 +181,38 @@ fn olc(m: &Model, ornekler: &[&Ornek]) -> (f64, f64, f64) {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let turlar: usize = a.get(2).map_or(6, |s| s.parse().unwrap());
+    let turlar = 6;
     let c = kokek::Cozumleyici::new();
-    let ornekler = oku(&a[1], &c);
+    // UD lemma modeli: `egit ud egitim1,egitim2 gelistirme1,gelistirme2 [tur]` (test yok, UD ile ölç).
+    let ud_mod = a[1] == "ud";
+    LEMMA.with(|l| l.set(ud_mod));
+    let ud_oku =
+        |yollar: &str| -> Vec<Ornek> { yollar.split(',').flat_map(|y| oku_ud(y, &c)).collect() };
+    let (ornekler, ud_gelistirme) = if ud_mod {
+        (ud_oku(&a[2]), ud_oku(&a[3]))
+    } else {
+        (oku(&a[1], &c), Vec::new())
+    };
+    let turlar: usize = a
+        .get(if ud_mod { 4 } else { 2 })
+        .map_or(turlar, |s| s.parse().unwrap());
     let bol = |r: usize| -> Vec<&Ornek> {
         ornekler
             .iter()
             .enumerate()
-            .filter(|(i, _)| i % 10 == r)
+            .filter(|(i, _)| !ud_mod && i % 10 == r)
             .map(|(_, o)| o)
             .collect()
     };
-    let (gelistirme, test) = (bol(8), bol(9));
+    let (gelistirme, test) = if ud_mod {
+        (ud_gelistirme.iter().collect(), Vec::new())
+    } else {
+        (bol(8), bol(9))
+    };
     let mut egitim: Vec<&Ornek> = ornekler
         .iter()
         .enumerate()
-        .filter(|(i, _)| i % 10 < 8)
+        .filter(|(i, _)| ud_mod || i % 10 < 8)
         .map(|(_, o)| o)
         .collect();
     eprintln!(
@@ -281,7 +303,11 @@ fn main() {
         "eşik {esik}: {} özellik, geliştirme %{gm:.2}",
         m.agirlik.len()
     );
-    let (ilk, model, tavan) = olc(&m, &test);
+    let (ilk, model, tavan) = if test.is_empty() {
+        (0.0, 0.0, 0.0)
+    } else {
+        olc(&m, &test)
+    };
     println!("test: ilk aday %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2}");
     // Alan dışı: UD ağaç bankaları (UD=yol,yol…).
     if let Ok(ud) = std::env::var("UD") {
@@ -324,6 +350,7 @@ fn main() {
         }
         println!("UD toplam: model %{:.2}", top / n as f64);
     }
-    std::fs::write("data/secim.bin", m.bayt()).unwrap();
-    eprintln!("data/secim.bin: {} özellik", m.agirlik.len());
+    let cikti = std::env::var("CIKTI").unwrap_or_else(|_| "data/secim.bin".into());
+    std::fs::write(&cikti, m.bayt()).unwrap();
+    eprintln!("{cikti}: {} özellik", m.agirlik.len());
 }

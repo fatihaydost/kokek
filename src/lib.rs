@@ -47,6 +47,12 @@ fn secim_modeli() -> &'static secim::Model {
     MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/secim.bin")))
 }
 
+/// Gömülü UD lemma modeli.
+fn lemma_modeli() -> &'static secim::Model {
+    static MODEL: std::sync::OnceLock<secim::Model> = std::sync::OnceLock::new();
+    MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/lemma.bin")))
+}
+
 pub struct Cozumleyici {
     sozluk: Sozluk,
 }
@@ -75,6 +81,85 @@ impl Cozumleyici {
             .zip(secilen)
             .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
             .collect()
+    }
+
+    /// Cümledeki her kelimenin UD tarzı lemması (sözlükleşmiş biçim: `tarafından`, `artış`,
+    /// `gerçekleş`); seçilen adayın `kok` alanı lemmadır. Bilinmeyen kelimenin lemması kendisidir.
+    /// Model UD BOUN/Kenet/Penn eğitim bölümlerinden eğitilmiştir (`data/lemma.bin`, CC BY-SA 4.0).
+    pub fn cumle_lemma(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
+        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.lemma_adaylari(w)).collect();
+        let c = secim::Cumle::new(kelimeler);
+        let secilen = lemma_modeli().sec(&c, &adaylar);
+        adaylar
+            .into_iter()
+            .zip(secilen)
+            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
+            .collect()
+    }
+
+    /// Lemma adayları: her çözümlemenin kökü, her türev ekinde kalan önek (sözlük biçimiyle,
+    /// mezarlığ → mezarlık), soru ekinde `mi` ve harfli kelimenin kendisi.
+    pub fn lemma_adaylari(&self, kelime: &str) -> Vec<Analiz> {
+        let analizler = self.cozumle(kelime);
+        let duz: String = ses::sapkasiz(&ses::kucult(kelime))
+            .chars()
+            .filter(|&c| !kesme_mi(c))
+            .collect();
+        let mut v: Vec<Analiz> = Vec::new();
+        let ekle = |a: Analiz, v: &mut Vec<Analiz>| {
+            if !v.iter().any(|b| b.kok == a.kok && b.ekler == a.ekler) {
+                v.push(a);
+            }
+        };
+        for a in &analizler {
+            ekle(a.clone(), &mut v);
+            if a.tur == Tur::Soru {
+                ekle(
+                    Analiz {
+                        kok: "mi".into(),
+                        ..a.clone()
+                    },
+                    &mut v,
+                );
+            }
+            let ek_uz: usize = a.ekler.iter().map(|e| e.yuzey.len()).sum();
+            let Some(govde) = duz.get(..duz.len().saturating_sub(ek_uz)) else {
+                continue;
+            };
+            let mut onek = govde.to_string();
+            for (j, e) in a.ekler.iter().enumerate() {
+                onek.push_str(&e.yuzey);
+                if !morfotaktik::turetme_eki(e.kimlik) || e.yuzey.is_empty() {
+                    continue;
+                }
+                let mut l = onek.clone();
+                if l.ends_with('ğ') {
+                    l.pop();
+                    l.push('k');
+                }
+                ekle(
+                    Analiz {
+                        kok: l,
+                        ekler: a.ekler[j + 1..].to_vec(),
+                        ..a.clone()
+                    },
+                    &mut v,
+                );
+            }
+        }
+        if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
+            let tur = analizler.first().map_or(Tur::OzelIsim, |a| a.tur);
+            ekle(
+                Analiz {
+                    kok: duz.clone(),
+                    lemma: duz,
+                    tur,
+                    ekler: Vec::new(),
+                },
+                &mut v,
+            );
+        }
+        v
     }
 
     pub fn kok_sayisi(&self) -> usize {

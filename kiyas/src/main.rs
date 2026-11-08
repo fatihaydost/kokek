@@ -1,6 +1,6 @@
 //! `kiyas aday <arac> <kelimeler.txt>`: kelime başına aday köklerini yazar (kelime \t kök,kök…).
 //! `kiyas cumle <arac> <cumleler.txt>`: cümle başına (boşlukla ayrılmış) seçilen kökleri yazar.
-//! Araçlar: kokek, akana. Süreler stderr'e: `yukleme_ms`, `sure_s`, `kelime`.
+//! Araçlar: kokek (derin kök), kokek-lemma (UD tarzı lemma), akana. Süreler stderr'e: `yukleme_ms`, `sure_s`, `kelime`.
 
 use std::io::{BufWriter, Write};
 use std::time::Instant;
@@ -12,7 +12,8 @@ fn main() {
     let satirlar: Vec<&str> = metin.lines().collect();
     let mut cikti = BufWriter::new(std::io::stdout().lock());
     let t = Instant::now();
-    let kokek = (arac == "kokek").then(kokek::Cozumleyici::new);
+    let lemma = arac == "kokek-lemma";
+    let kokek = (arac == "kokek" || lemma).then(kokek::Cozumleyici::new);
     let akana = (arac == "akana").then(akana_core::TurkishMorphology::new);
     let akana_s = (arac == "akana" && kip == "cumle")
         .then(|| akana_core::MorphologicalDisambiguator::with_morphology(akana.clone().unwrap()));
@@ -22,7 +23,12 @@ fn main() {
     let yukleme = t.elapsed();
     let kokler = |w: &str| -> Vec<String> {
         if let Some(k) = &kokek {
-            k.cozumle(w).into_iter().map(|a| a.kok).collect()
+            let a = if lemma {
+                k.lemma_adaylari(w)
+            } else {
+                k.cozumle(w)
+            };
+            a.into_iter().map(|a| a.kok).collect()
         } else {
             akana
                 .as_ref()
@@ -52,13 +58,15 @@ fn main() {
                         .map(|p| p.root)
                         .collect()
                 } else {
-                    kokek
-                        .as_ref()
-                        .unwrap()
-                        .cumle(&toklar)
-                        .into_iter()
-                        .map(|a| a.map(|a| a.kok).unwrap_or_default())
-                        .collect()
+                    let k = kokek.as_ref().unwrap();
+                    if lemma {
+                        k.cumle_lemma(&toklar)
+                    } else {
+                        k.cumle(&toklar)
+                    }
+                    .into_iter()
+                    .map(|a| a.map(|a| a.kok).unwrap_or_default())
+                    .collect()
                 };
                 writeln!(cikti, "{}", secilen.join(" ")).unwrap();
             }

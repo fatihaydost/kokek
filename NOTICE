@@ -13,3 +13,11 @@ data/secim.bin: belirsizlik giderme modeli, TrMor2018 eğitim bölümünden
 (examples/egit.rs) eğitilmiştir.
   Copyright (c) 2018 Koç University AI Lab (ai-ku)
   MIT License, https://github.com/ai-ku/TrMor2018
+
+data/lemma.bin: UD tarzı lemma modeli, Universal Dependencies UD_Turkish-BOUN,
+UD_Turkish-Kenet ve UD_Turkish-Penn eğitim bölümlerinden (examples/egit.rs ud)
+eğitilmiştir. Bu ağaç bankaları CC BY-SA 4.0 lisanslıdır; model dosyası da
+CC BY-SA 4.0 koşullarıyla dağıtılır (kodun MIT/Apache-2.0 lisansından ayrı).
+  https://github.com/UniversalDependencies/UD_Turkish-BOUN
+  https://github.com/UniversalDependencies/UD_Turkish-Kenet
+  https://github.com/UniversalDependencies/UD_Turkish-Penn
