@@ -52,10 +52,12 @@ fn main() {
                         .map(|p| p.root)
                         .collect()
                 } else {
-                    // kokek belirsizlik gidermiyor: ilk aday (taban çizgisi).
-                    toklar
-                        .iter()
-                        .map(|w| kokler(w).into_iter().next().unwrap_or_default())
+                    kokek
+                        .as_ref()
+                        .unwrap()
+                        .cumle(&toklar)
+                        .into_iter()
+                        .map(|a| a.map(|a| a.kok).unwrap_or_default())
                         .collect()
                 };
                 writeln!(cikti, "{}", secilen.join(" ")).unwrap();

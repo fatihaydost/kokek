@@ -332,3 +332,17 @@ fn kesme_ve_ozel_govdeler() {
     // Ünlüsü düşmüş gövde yalnız -DA / -DAn ile biter.
     assert!(!c().cozumle("içerler").iter().any(|a| a.kok == "içeri"));
 }
+
+#[test]
+fn cumlede_secim() {
+    let k = ["Çocuk", "yüzünü", "yıkadı", "ve", "denizde", "yüzdü"];
+    let s = c().cumle(&k);
+    let kok: Vec<&str> = s
+        .iter()
+        .map(|a| a.as_ref().map_or("", |a| a.kok.as_str()))
+        .collect();
+    assert_eq!(kok, ["çocuk", "yüz", "yıka", "ve", "deniz", "yüz"]);
+    assert_eq!(s[1].as_ref().unwrap().tur, kokek::sozluk::Tur::Isim);
+    assert_eq!(s[5].as_ref().unwrap().tur, kokek::sozluk::Tur::Fiil);
+    assert!(c().cumle(&["Qwrtz", "."]).iter().all(Option::is_none));
+}

@@ -25,7 +25,8 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 - Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI, ~980 KB, gzip ~300 KB), demo `demo/index.html`.
 - Kapalı sınıflar: sayı (`ikisi`, `kırklanamayıverebilmem`), zarf, edat (`gibiydi`, `gibime`,
   `sonrasında`), soru eki (`mıydınız`, `mıdırlar`), bağlaç, ünlem, belirleyici, ikileme.
-- Yok: rakamla yazılmış sayılar (`1923'te`), belirsizlik giderme.
+- Belirsizlik giderme: `Cozumleyici::cumle` cümledeki her kelimenin en olası okumasını seçer.
+- Yok: rakamla yazılmış sayılar (`1923'te`).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -102,18 +103,26 @@ Bedeli: belirsiz kelime bütün köklerine eşleşir (`yüzü` hem `yüz` hem `y
 ## Rakip kıyası
 
 `python3 kiyas/olc.py` (önce `cd kiyas && cargo build --release`; Python araçları `uv` ile kurulur).
-TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri, elle seçilmiş doğru okuma): 34.673 cümle, 379.525 harf
-tokenı, 77.409 tekil kelime. Ölçütler token ağırlıklı; hız tekil kelime listesinde, tek çekirdek
-(`taskset`), yük ortalaması 2,7 (08.11.2026).
+TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf tokenı, 77.409 tekil kelime.
+Ölçütler token ağırlıklı. Kapsam ve aday bütün veride; seçim yalnız test bölümünde (cümle sırası
+% 10 == 9, 37.720 token). Hız tek çekirdekte (`taskset`), yük ortalaması ~3 (08.11.2026).
 
-| Araç | Kapsam | Doğru kök adaylar içinde | Seçilen kök doğru | Hız (kelime/sn) | Yükleme | Bellek |
-|---|---|---|---|---|---|---|
-| kokek | %98,89 | %97,09 | %79,90 (seçim yok: ilk aday) | 89.387 | 98 ms | 58 MB |
-| akana-core 0.10 | %98,88 | %96,92 | %92,97 | 56.297 | 70 ms | 54 MB |
-| Zemberek 0.17.1 (Java) | %98,89 | %97,09 | %93,97 | 51.435 | 1.330 ms | 248 MB |
-| zeyrek (5 bin kelimelik örneklem) | %98,45 | %97,07 | %86,71 | 654 | 1.917 ms | 149 MB |
-| zemberek-python (örneklem) | %99,79 | %99,48 | ölçülemedi (kendi bölütlemesi) | 953 | 8.203 ms | 198 MB |
+| Araç | Kapsam | Doğru kök adaylarda | Seçilen kök doğru (test) | Kelime/sn | Cümlede token/sn | Yükleme | Bellek |
+|---|---|---|---|---|---|---|---|
+| **kokek** | %98,89 | %97,09 | **%96,46** | **87.271** | **105.060** | 94 ms | 58 MB |
+| akana-core 0.10 | %98,88 | %96,92 | %92,89 | 59.775 | 76.503 | 69 ms | 54 MB |
+| Zemberek 0.17.1 (Java) | %98,89 | %97,09 | %93,96 | 47.345 | 21.267 | 1.313 ms | 251 MB |
+| zeyrek (örneklem) | %98,45 | %97,07 | %86,72 | 663 | 981 | 1.812 ms | 149 MB |
+| zemberek-python (örneklem) | %99,79 | %99,48 | ölçülemedi | 1.291 | 256 | 5.264 ms | 198 MB |
 
-Kelime başına işlemci komutu (aynı liste): kokek ~74 bin, akana ~83 bin. Altın kök Oflazer'in
-kök adlandırmasıdır; Zemberek tabanlı araçların hepsi aynı adlandırma farkını taşır (ör. ödeme/öde).
-Belirsizlik giderme kokek'te yok; "seçilen kök" sütunu bunu gösterir.
+- Seçim: kokek'in modeli (`data/secim.bin`, ortalamalı perceptron, 16,5 bin özellik, 198 KB)
+  TrMor2018'in eğitim bölümünden eğitildi (`cargo run --release --example egit --
+  veri/trmor/trmor2018.train`); akana ve Zemberek bu veriyle eğitilmedi, kendi verileriyle geliyor.
+  Karşılaştırma aynı test cümlelerinde ama alan avantajı kokek'te.
+- Tavan: doğru kök adaylar arasında %97,01 (test); kalan fark çoğunlukla adlandırma uzlaşımı
+  (Oflazer `uygulama`, `yönetici`; Zemberek `uygula`, `yönet`).
+- Model yalnız kök doğruluğuyla eğitildi; aynı kökün okumaları arasında (`kısa` isim mi sıfat mı)
+  seçim eğitilmedi.
+- Kelime başına işlemci komutu (aday kipi): kokek ~74 bin, akana ~83 bin.
+- Altın kök Oflazer'in adlandırmasıdır; Zemberek tabanlı bütün araçlar aynı farkı taşır.
+- zemberek-python cümle kipinde metni kendisi böldüğü için token eşleşmesi tutmadı.

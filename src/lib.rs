@@ -4,6 +4,7 @@
 //! (Apache-2.0) uyarlanmıştır; bkz. `NOTICE`.
 
 pub mod morfotaktik;
+pub mod secim;
 pub mod ses;
 pub mod sozluk;
 
@@ -40,6 +41,12 @@ impl Analiz {
     }
 }
 
+/// Gömülü seçim modeli, ilk kullanımda yüklenir.
+fn secim_modeli() -> &'static secim::Model {
+    static MODEL: std::sync::OnceLock<secim::Model> = std::sync::OnceLock::new();
+    MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/secim.bin")))
+}
+
 pub struct Cozumleyici {
     sozluk: Sozluk,
 }
@@ -55,6 +62,19 @@ impl Cozumleyici {
         Cozumleyici {
             sozluk: Sozluk::yukle(),
         }
+    }
+
+    /// Cümledeki her kelimenin en olası çözümlemesi (belirsizlik giderme; çözülemeyen kelime
+    /// `None`). Model TrMor2018'den eğitilmiş ortalamalı perceptrondur (`secim` modülü).
+    pub fn cumle(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
+        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
+        let c = secim::Cumle::new(kelimeler);
+        let secilen = secim_modeli().sec(&c, &adaylar);
+        adaylar
+            .into_iter()
+            .zip(secilen)
+            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
+            .collect()
     }
 
     pub fn kok_sayisi(&self) -> usize {

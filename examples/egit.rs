@@ -1,0 +1,231 @@
+//! Belirsizlik giderme modelini TrMor2018'den eğitir:
+//! `cargo run --release --example egit -- veri/trmor/trmor2018.train [tur]`
+//!
+//! Cümleler sırasına göre bölünür: i % 10 == 8 geliştirme, == 9 test, gerisi eğitim. Altın kök
+//! Oflazer çözümlemesinin kökü (kiyas/olc.py ile aynı normalleştirme). Model `data/secim.bin`'e
+//! yazılır; ölçüt harf tokenlarında seçilen kökün doğruluğu.
+
+use kokek::Analiz;
+use kokek::secim::{Cumle, Model, ozellikler};
+use std::collections::HashMap;
+
+struct Ornek {
+    kelimeler: Vec<String>,
+    altin: Vec<Option<String>>,
+    adaylar: Vec<Vec<Analiz>>,
+}
+
+fn norm(k: &str) -> String {
+    kokek::ses::sapkasiz(&kokek::ses::kucult(k))
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '’' | '-'))
+        .collect()
+}
+
+fn harf_mi(w: &str) -> bool {
+    let mut parcalar = w.split(['\'', '’']);
+    let ok = |p: &str| !p.is_empty() && p.chars().all(char::is_alphabetic);
+    parcalar.next().is_some_and(ok) && parcalar.next().is_none_or(ok) && parcalar.next().is_none()
+}
+
+fn dogru(a: &Analiz, altin: &str) -> bool {
+    let k = norm(&a.kok);
+    k == altin || (k.ends_with("mak") || k.ends_with("mek")) && k[..k.len() - 3] == *altin
+}
+
+fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
+    let metin = std::fs::read_to_string(yol).expect("trmor");
+    let mut v = Vec::new();
+    let (mut k, mut a) = (Vec::new(), Vec::new());
+    for s in metin.lines() {
+        if s.starts_with("<S ") {
+            k.clear();
+            a.clear();
+        } else if s.starts_with("</S>") {
+            if !k.is_empty() {
+                let adaylar = k
+                    .iter()
+                    .zip(&a)
+                    .map(|(w, g): (&String, &Option<String>)| {
+                        if g.is_some() {
+                            c.cozumle(w)
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                    .collect();
+                v.push(Ornek {
+                    kelimeler: k.clone(),
+                    altin: a.clone(),
+                    adaylar,
+                });
+            }
+        } else if !s.starts_with('<') {
+            let p: Vec<&str> = s.split('\t').collect();
+            k.push(p[0].to_string());
+            a.push((harf_mi(p[0]) && p.len() > 1).then(|| norm(p[1].split('+').next().unwrap())));
+        }
+    }
+    v
+}
+
+/// Ortalamalı perceptron: w ağırlık, u adım ağırlıklı toplam; ortalama = w - u / c.
+#[derive(Default)]
+struct Egitici {
+    w: HashMap<u64, f32>,
+    u: HashMap<u64, f32>,
+    c: f32,
+}
+
+impl Egitici {
+    fn guncelle(&mut self, f: &[u64], d: f32) {
+        for k in f {
+            *self.w.entry(*k).or_default() += d;
+            *self.u.entry(*k).or_default() += self.c * d;
+        }
+    }
+
+    fn model(&self) -> Model {
+        let mut m = Model::default();
+        for (k, w) in &self.w {
+            let a = w - self.u[k] / self.c.max(1.0);
+            if a != 0.0 {
+                m.agirlik.insert(*k, a);
+            }
+        }
+        m
+    }
+}
+
+fn olc(m: &Model, ornekler: &[&Ornek]) -> (f64, f64, f64) {
+    let (mut n, mut ilk, mut model, mut tavan) = (0usize, 0usize, 0usize, 0usize);
+    for o in ornekler {
+        let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
+        let c = Cumle::new(&ham);
+        let secim = m.sec(&c, &o.adaylar);
+        for (i, g) in o.altin.iter().enumerate() {
+            let Some(g) = g else { continue };
+            n += 1;
+            let ad = &o.adaylar[i];
+            ilk += ad.first().is_some_and(|a| dogru(a, g)) as usize;
+            model += secim[i].is_some_and(|s| dogru(&ad[s], g)) as usize;
+            tavan += ad.iter().any(|a| dogru(a, g)) as usize;
+        }
+    }
+    let y = |x: usize| 100.0 * x as f64 / n as f64;
+    (y(ilk), y(model), y(tavan))
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let turlar: usize = a.get(2).map_or(6, |s| s.parse().unwrap());
+    let c = kokek::Cozumleyici::new();
+    let ornekler = oku(&a[1], &c);
+    let bol = |r: usize| -> Vec<&Ornek> {
+        ornekler
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 10 == r)
+            .map(|(_, o)| o)
+            .collect()
+    };
+    let (gelistirme, test) = (bol(8), bol(9));
+    let mut egitim: Vec<&Ornek> = ornekler
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % 10 < 8)
+        .map(|(_, o)| o)
+        .collect();
+    eprintln!(
+        "eğitim {} · geliştirme {} · test {} cümle",
+        egitim.len(),
+        gelistirme.len(),
+        test.len()
+    );
+    let mut e = Egitici::default();
+    let mut f = Vec::new();
+    let mut g = Vec::new();
+    let mut tohum: u64 = 7;
+    let mut en_iyi: Option<(f64, Model)> = None;
+    for tur in 0..turlar {
+        // Deterministik karıştırma (LCG + Fisher-Yates).
+        for i in (1..egitim.len()).rev() {
+            tohum = tohum
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            egitim.swap(i, (tohum >> 33) as usize % (i + 1));
+        }
+        for o in &egitim {
+            let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
+            let cu = Cumle::new(&ham);
+            let mut onceki: Option<&Analiz> = None;
+            for (i, ad) in o.adaylar.iter().enumerate() {
+                e.c += 1.0;
+                if ad.is_empty() {
+                    onceki = None;
+                    continue;
+                }
+                let skor = |a: &Analiz, f: &mut Vec<u64>| {
+                    ozellikler(&cu, i, a, onceki, f);
+                    f.iter()
+                        .map(|k| e.w.get(k).copied().unwrap_or(0.0))
+                        .sum::<f32>()
+                };
+                let en = |ad: &[Analiz], filtre: &dyn Fn(&Analiz) -> bool, f: &mut Vec<u64>| {
+                    ad.iter()
+                        .enumerate()
+                        .filter(|(_, a)| filtre(a))
+                        .map(|(k, a)| (k, skor(a, f)))
+                        .max_by(|x, y| x.1.total_cmp(&y.1))
+                        .map(|(k, _)| k)
+                };
+                let tahmin = en(ad, &|_| true, &mut f).unwrap();
+                let altin = o.altin[i].as_deref();
+                let dogru_k = altin.and_then(|g| en(ad, &|a| dogru(a, g), &mut f));
+                match dogru_k {
+                    Some(d) if !dogru(&ad[tahmin], altin.unwrap()) => {
+                        ozellikler(&cu, i, &ad[d], onceki, &mut f);
+                        ozellikler(&cu, i, &ad[tahmin], onceki, &mut g);
+                        e.guncelle(&f, 1.0);
+                        e.guncelle(&g, -1.0);
+                        onceki = Some(&ad[d]);
+                    }
+                    Some(d) => {
+                        onceki = Some(
+                            &ad[if dogru(&ad[tahmin], altin.unwrap()) {
+                                tahmin
+                            } else {
+                                d
+                            }],
+                        )
+                    }
+                    None => onceki = Some(&ad[tahmin]),
+                }
+            }
+        }
+        let m = e.model();
+        let (ilk, model, tavan) = olc(&m, &gelistirme);
+        eprintln!(
+            "tur {tur}: geliştirme ilk aday %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2} · {} özellik",
+            m.agirlik.len()
+        );
+        if en_iyi.as_ref().is_none_or(|(b, _)| model > *b) {
+            en_iyi = Some((model, m));
+        }
+    }
+    let (_, mut m) = en_iyi.unwrap();
+    // Budama: küçük ağırlıklar modeli büyütür, doğruluğa katkısı yok denecek kadar az.
+    let esik: f32 = std::env::var("ESIK")
+        .ok()
+        .map_or(1.0, |s| s.parse().unwrap());
+    m.agirlik.retain(|_, w| w.abs() >= esik);
+    let (_, gm, _) = olc(&m, &gelistirme);
+    eprintln!(
+        "eşik {esik}: {} özellik, geliştirme %{gm:.2}",
+        m.agirlik.len()
+    );
+    let (ilk, model, tavan) = olc(&m, &test);
+    println!("test: ilk aday %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2}");
+    std::fs::write("data/secim.bin", m.bayt()).unwrap();
+    eprintln!("data/secim.bin: {} özellik", m.agirlik.len());
+}

@@ -8,3 +8,8 @@ data/zemberek/*.dict: Zemberek-NLP sözlük dosyaları, değiştirilmeden.
 
 Kök öznitelik çıkarımı (yumuşama vb.) ve ek kalıpları Zemberek'in
 TurkishDictionaryLoader ve TurkishMorphotactics sınıflarına dayanır.
+
+data/secim.bin: belirsizlik giderme modeli, TrMor2018 eğitim bölümünden
+(examples/egit.rs) eğitilmiştir.
+  Copyright (c) 2018 Koç University AI Lab (ai-ku)
+  MIT License, https://github.com/ai-ku/TrMor2018

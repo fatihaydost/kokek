@@ -3,7 +3,8 @@
 Ölçütler (yalnız harf tokenları, token ağırlıklı):
 - kapsam: en az bir çözümleme veren token oranı
 - aday: elle seçilmiş (altın) kök aracın aday kökleri arasında
-- seçim: aracın cümle içinde seçtiği kök altın kök (belirsizlik giderme; kokek'te ilk aday)
+- seçim: aracın cümle içinde seçtiği kök altın kök (belirsizlik giderme), yalnız test bölümünde
+  (cümle sırası % 10 == 9; kokek'in modeli kalan cümlelerden eğitildi, bkz. examples/egit.rs)
 - hız: tekil kelime listesi, kelime/sn (tek çekirdek, `taskset`), yükleme süresi, en yüksek bellek
 
 Altın kök Oflazer çözümlemesinin kökü; Zemberek sözlüğüyle kök adlandırması her yerde aynı değil
@@ -80,7 +81,8 @@ def main():
             if a:
                 sayac[(w, a)] = sayac.get((w, a), 0) + 1
     dosyalar = {}
-    for ad, kelimeler, cl in (("tam", tekil, cumleler), ("ornek", tekil[:ORNEK_KELIME], cumleler[:ORNEK_CUMLE])):
+    test = [c for i, c in enumerate(cumleler) if i % 10 == 9]
+    for ad, kelimeler, cl in (("tam", tekil, test), ("ornek", tekil[:ORNEK_KELIME], test[:ORNEK_CUMLE])):
         k = os.path.join(VERI, f"kelimeler_{ad}.txt")
         s = os.path.join(VERI, f"cumleler_{ad}.txt")
         open(k, "w", encoding="utf-8").write("\n".join(kelimeler) + "\n")
@@ -117,13 +119,13 @@ def main():
                 if a:
                     say += 1
                     dogru += a in varyant(k) if k else 0
-        satirlar.append((arac, ad, o, toplam, kapsam, aday, dogru, say, len(kelimeler)))
-    print("| Araç | Veri | Kapsam | Aday içinde | Seçim | Hız (kelime/sn) | Yükleme | Bellek |")
-    print("|---|---|---|---|---|---|---|---|")
-    for arac, ad, o, toplam, kapsam, aday, dogru, say, nk in satirlar:
+        satirlar.append((arac, ad, o, toplam, kapsam, aday, dogru, say, len(kelimeler), o_s))
+    print("| Araç | Veri | Kapsam | Aday içinde | Seçim (test) | Hız (kelime/sn) | Cümle hızı (token/sn) | Yükleme | Bellek |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for arac, ad, o, toplam, kapsam, aday, dogru, say, nk, o_s in satirlar:
         print(f"| {arac} | {'örneklem' if ad == 'ornek' else 'tam'} | %{100*kapsam/toplam:.2f} | "
               f"%{100*aday/toplam:.2f} | %{100*dogru/max(say,1):.2f} ({say} token) | "
-              f"{nk/o['sure_s']:,.0f} | {o['yukleme_ms']:,.0f} ms | {o['BELLEK_KB']/1024:,.0f} MB |")
+              f"{nk/o['sure_s']:,.0f} | {o_s['kelime']/o_s['sure_s']:,.0f} | {o['yukleme_ms']:,.0f} ms | {o['BELLEK_KB']/1024:,.0f} MB |")
 
 
 if __name__ == "__main__":
