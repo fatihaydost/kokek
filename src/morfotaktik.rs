@@ -141,6 +141,10 @@ pub enum Durum {
     FutPartAra,
     PresPartAra,
     FeelLikeAra,
+    /// Son ünlüsü düşmüş gövde (nounLastVowelDropRoot_S, a3sg/a3pl/pNonLastVowelDrop_S).
+    LvdKok,
+    LvdTekil,
+    LvdPnon,
     // Kapalı sınıflar
     /// Sayı kökü (numeralRoot_ST).
     SayiKok,
@@ -260,6 +264,9 @@ pub fn bitebilir(d: Durum) -> bool {
             | INarr
             | ICond
             | FDegil
+            | LvdKok
+            | LvdTekil
+            | LvdPnon
             | PoKok
             | PoA3sg
             | PoA3pl
@@ -286,6 +293,7 @@ pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool, fiil: FiilGo
         FiilGovde::DiYi => return FDiYi,
         FiilGovde::Imek => return IKok,
         FiilGovde::Degil => return FDegil,
+        FiilGovde::UnluDusmus => return LvdKok,
     }
     // Zemberek getRootState: özel isim önce gelir, sahte gövdesi de olağan özel isim gibi çekilir.
     if bilesik_govde {
@@ -949,6 +957,16 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste<'_>) {
             }
         }
         Eksiz | PoHal | QSon => {}
+        // ---- Son ünlüsü düşen gövde (connectLastVowelDropWords)
+        LvdKok => {
+            g.push(("A3sg", "", LvdTekil));
+            g.push(("A3pl", "lAr", LvdTekil));
+        }
+        LvdTekil => g.push(("Pnon", "", LvdPnon)),
+        LvdPnon => {
+            g.push(("Loc", "DA", HalLoc));
+            g.push(("Abl", "DAn", Hal));
+        }
         // ---- Zarf, edat (connectAdverbs, connectPostpositives)
         ZarfFiil if h.kuyruk => g.push(("", "", NFiil)),
         ZarfFiil => {}

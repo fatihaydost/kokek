@@ -1,0 +1,15 @@
+[package]
+name = "kiyas"
+version = "0.1.0"
+edition = "2024"
+description = "Rakip kıyas düzeneği: kokek ve akana-core aynı girdide (bkz. kiyas/olc.py)"
+publish = false
+
+[dependencies]
+kokek = { path = ".." }
+akana-core = "=0.10.0"
+
+[profile.release]
+debug = false
+
+[workspace]

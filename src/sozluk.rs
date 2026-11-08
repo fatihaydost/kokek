@@ -91,6 +91,9 @@ pub enum FiilGovde {
     Imek,
     /// değil: ek-fiil gibi çekilir.
     Degil,
+    /// Fiil değil: son ünlüsü düşmüş özel gövde (içer-de, bur-dan; Zemberek
+    /// nounLastVowelDropRoot_S), yalnız -lAr, -DA, -DAn.
+    UnluDusmus,
 }
 
 /// Zemberek'in zamir alt türleri; belirsiz olanlar (âlem, başkası) `Miktar` sayılır, Zemberek de öyle yapar.
@@ -207,6 +210,20 @@ fn hecelenir(k: &str) -> bool {
 }
 
 /// Satırı çözer; isim değilse `None`.
+/// Sözlükte olmayan kelime için geçici özel isim kökü (Zemberek `tryWordWithApostrophe`):
+/// okunuşunda ünlü yoksa harf harf okunur (FP → fepe).
+pub fn ozel_isim(on: &str) -> Option<Kok> {
+    let on: String = on.chars().filter(|&c| c != '.').collect();
+    // Zemberek yabancı harfli (é, á, ñ) gövdeyi tahmin etmez.
+    if !on
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || "çğıöşüâîû".contains(c))
+    {
+        return None;
+    }
+    satir(&format!("{on} [P:Noun,Prop]"))
+}
+
 fn satir(s: &str) -> Option<Kok> {
     let s = s.trim();
     if s.is_empty() || s.starts_with('#') {
@@ -305,7 +322,9 @@ fn satir(s: &str) -> Option<Kok> {
     if ad_sifat && unlu_sayisi > 1 && sert_durak(son) && !var("NoVoicing") && !oz.ters_uyum {
         oz.yumusama = true;
     }
-    if ad_sifat && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
+    // Zemberek: Noun (özel isim hariç; kısaltma dahil), Adjective, Duplicator.
+    let nk_og = matches!(tur, Tur::Isim | Tur::Sifat | Tur::Kisaltma | Tur::Ikileme);
+    if nk_og && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
         oz.yumusama = true;
     }
     if tur == Tur::Fiil {
@@ -350,7 +369,10 @@ fn kisaltma_okunusu(k: &str) -> String {
         return k.replace('w', "v").replace('q', "k").replace('x', "ks");
     }
     h.iter()
-        .map(|&c| match c {
+        .enumerate()
+        .map(|(i, &c)| match c {
+            // Zemberek: kısaltmaların çoğu sondaki k'yı "ka" okur (AK → aka, BJK → bejeka).
+            'k' if i == h.len() - 1 => "ka".to_string(),
             'b' => "be".to_string(),
             'c' => "ce".to_string(),
             'ç' => "çe".to_string(),
@@ -378,6 +400,18 @@ fn kisaltma_okunusu(k: &str) -> String {
             c => c.to_string(),
         })
         .collect()
+}
+
+/// Zemberek `specialRoots` içindeki son ünlüsü düşen kökler.
+fn son_unlu_duser(k: &Kok) -> bool {
+    matches!(
+        (k.kok.as_str(), k.tur),
+        ("içeri", Tur::Isim | Tur::Sifat)
+            | ("dışarı", Tur::Isim | Tur::Sifat | Tur::Edat)
+            | ("yukarı", Tur::Isim | Tur::Sifat)
+            | ("ileri", Tur::Isim)
+            | ("şura" | "bura" | "ora", Tur::Isim)
+    )
 }
 
 /// Fiilin gövdeleri: (yüzey, ünlü ister mi, başlangıç). Zemberek `handleSpecialRoots` ve
@@ -485,6 +519,18 @@ impl Sozluk {
                     });
                 }
                 continue;
+            }
+            // Zemberek handleSpecialRoots: içeri_Noun, bura_Noun… ikinci gövde, ünsüz ister.
+            if son_unlu_duser(k) {
+                let y: String = k.kok.chars().take(k.kok.chars().count() - 1).collect();
+                govdeler.entry(y.clone()).or_default().push(Govde {
+                    kok: i,
+                    yuzey: y,
+                    unlu_ister: Some(false),
+                    degisik_zamir: false,
+                    bilesik_govde: false,
+                    fiil: FiilGovde::UnluDusmus,
+                });
             }
             match degisik_govde(&k.kok, &k.oz) {
                 Some(d) => {

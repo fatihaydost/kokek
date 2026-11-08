@@ -310,3 +310,25 @@ fn kapali_siniflar() {
             .any(|a| a.tur == kokek::sozluk::Tur::Edat)
     );
 }
+
+#[test]
+fn kesme_ve_ozel_govdeler() {
+    for (k, b) in [
+        ("Mordasov'dakiler", "mordasov+da+ki+ler"),
+        ("Bankası'nın", "banka+sı+nın"),
+        ("BJK'nın", "bjk+nın"),
+        ("PKK'lı", "pkk+lı"),
+        ("içerdekiler", "içeri+de+ki+ler"),
+        ("burdan", "bura+dan"),
+        ("mahlûka", "mahluk+a"),
+        ("doğa", "dog+a"),
+    ] {
+        var(k, b);
+    }
+    // Gövde kesmeden önceki parça değilse ve 3. tekil iyelik yoksa kesme kabul edilmez.
+    assert!(c().cozumle("An'kara").is_empty());
+    // Yabancı harfli bilinmeyen gövde tahmin edilmez.
+    assert!(c().cozumle("Épreville'de").is_empty());
+    // Ünlüsü düşmüş gövde yalnız -DA / -DAn ile biter.
+    assert!(!c().cozumle("içerler").iter().any(|a| a.kok == "içeri"));
+}

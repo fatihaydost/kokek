@@ -9,7 +9,7 @@ pub mod sozluk;
 
 use morfotaktik::{Durum, Gecmis, I_ADJ, baslangic, bitebilir, ek_biti, gecisler, turetme_mi};
 use ses::{Baglam, eslestir, unlu_mu};
-use sozluk::{Kok, Sozluk, Tur};
+use sozluk::{Govde, Kok, Sozluk, Tur};
 
 /// Bir ekin kimliği (Zemberek adlarıyla) ve yüzeydeki biçimi.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,14 +64,48 @@ impl Cozumleyici {
     /// Kelimenin olası bütün çözümlemeleri; çözülemezse boş.
     pub fn cozumle(&self, kelime: &str) -> Vec<Analiz> {
         let ham = ses::kucult(kelime);
-        // Kesme işareti gövde sınırını işaretler (Ankara'ya); Zemberek'te olduğu gibi tek kesme.
-        let kesme_sayisi = ham.chars().filter(|&c| kesme_mi(c)).count();
-        if kesme_sayisi > 1 {
+        let Some(kesme) = ham.chars().position(kesme_mi) else {
+            return self.coz(&ham, None);
+        };
+        // Zemberek analyzeWordsWithApostrophe: kesmeler silinip çözümlenir; isim olup ya
+        // gövdesi kesmeden önceki parça olan ya da 3. tekil iyelik içeren okumalar kalır
+        // (Ankara'ya, kitab'a, Bankası'nın).
+        if kesme == 0 || kesme == ham.chars().count() - 1 {
             return Vec::new();
         }
-        let kesme = ham.chars().position(kesme_mi);
-        let ham: String = ham.chars().filter(|&c| !kesme_mi(c)).collect();
-        let kelime = ses::sapkasiz(&ham);
+        let duz: String = ham.chars().filter(|&c| !kesme_mi(c)).collect();
+        let duz_s = ses::sapkasiz(&duz);
+        let on: String = ham.chars().take(kesme).collect();
+        let on_s = ses::sapkasiz(&on);
+        let govde_tutar = |a: &Analiz| {
+            let ek: usize = a.ekler.iter().map(|e| e.yuzey.len()).sum();
+            duz_s[..duz_s.len() - ek] == on_s
+        };
+        let sonuc: Vec<Analiz> = self
+            .coz(&duz, None)
+            .into_iter()
+            .filter(|a| {
+                matches!(a.tur, Tur::Isim | Tur::OzelIsim | Tur::Kisaltma)
+                    && (govde_tutar(a) || a.ekler.iter().any(|e| e.kimlik == "P3sg"))
+            })
+            .collect();
+        if !sonuc.is_empty() {
+            return sonuc;
+        }
+        // Zemberek UnidentifiedTokenAnalyzer: sözlükte yoksa kesmeden öncesi geçici özel isim
+        // (Mordasov'dakiler → mordasov+da+ki+ler); gövdesi o parça olan okumalar kalır.
+        let Some(gecici) = sozluk::ozel_isim(&on) else {
+            return Vec::new();
+        };
+        self.coz(&duz, Some(&gecici))
+            .into_iter()
+            .filter(govde_tutar)
+            .collect()
+    }
+
+    /// Kesmesiz kelimeyi çözümler; `gecici` sözlüğe eklenmiş sayılan kök.
+    fn coz(&self, ham: &str, gecici: Option<&Kok>) -> Vec<Analiz> {
+        let kelime = ses::sapkasiz(ham);
         let ham_harfler: Vec<char> = ham.chars().collect();
         let sapkalar: Vec<usize> = ham_harfler
             .iter()
@@ -89,29 +123,27 @@ impl Cozumleyici {
         {
             let harf_sayisi = harf_sayisi + 1;
             let (bas, kalan) = kelime.split_at(i);
-            if let Some(k) = kesme
-                && (k != harf_sayisi || kalan.is_empty())
-            {
-                continue;
-            }
-            // #111: şapkalı harf ekte olamaz, kökte de aynı yerde şapka olmalı (hâlâ ≠ hal+a).
+            // #111: şapkalı harf ekte olamaz (hâlâ ≠ hal+a); kökte şapka sözlükte olmasa da olur (mahlûk).
             if sapkalar.iter().any(|&p| p >= harf_sayisi) {
                 continue;
             }
-            let Some(govdeler) = self.sozluk.govdeler.get(bas) else {
+            let gecici_govde = gecici.filter(|k| k.kok == bas).map(|k| Govde {
+                kok: usize::MAX,
+                yuzey: k.kok.clone(),
+                unlu_ister: None,
+                degisik_zamir: false,
+                bilesik_govde: false,
+                fiil: sozluk::FiilGovde::Yok,
+            });
+            let govdeler = self.sozluk.govdeler.get(bas).map_or(&[][..], Vec::as_slice);
+            if govdeler.is_empty() && gecici_govde.is_none() {
                 continue;
-            };
-            for g in govdeler {
-                let kok = &self.sozluk.kokler[g.kok];
-                if !sapkalar.is_empty() {
-                    let kok_ham: Vec<char> = kok.ham.chars().collect();
-                    if sapkalar
-                        .iter()
-                        .any(|&p| kok_ham.get(p) != Some(&ham_harfler[p]))
-                    {
-                        continue;
-                    }
-                }
+            }
+            for g in govdeler.iter().chain(gecici_govde.as_ref()) {
+                let kok = match gecici {
+                    Some(k) if g.kok == usize::MAX => k,
+                    _ => &self.sozluk.kokler[g.kok],
+                };
                 if let Some(ister) = g.unlu_ister {
                     let ilk_unlu = kalan.chars().next().map(unlu_mu);
                     let uygun = if ister {

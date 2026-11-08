@@ -10,7 +10,8 @@ import zemberek.morphology.analysis.*;
 // sıfat kökü ve isim/sıfat türetmeleri (-cIk, -lIk, -CI, -lI, -sIz, -msI, -sAl, -lAş, -lAn, -cA);
 // fiilden türetme (isim-fiil, sıfat-fiil, ulaç, birleşik fiil); kapalı sınıflar (sayı, zarf, edat,
 // bağlaç, ünlem, belirleyici, ikileme, soru eki). Kapsam izinli morfem listesiyle belirlenir;
-// noktalama ve çalışma anında üretilen kökler (rakam, e-posta) dışarıda.
+// noktalama ve çalışma anında üretilen kökler (rakam, e-posta) dışarıda; kesmeli bilinmeyen
+// kelimenin geçici özel isim kökü içeride.
 // Çıktı: kelime \t bölütleme ;; bölütleme ...  (kapsamda çözümleme yoksa ikinci sütun boş)
 public class Altin {
   static final Locale TR = Locale.forLanguageTag("tr");
@@ -37,7 +38,10 @@ public class Altin {
       TreeSet<String> segs = new TreeSet<>();
       for (SingleAnalysis s : m.analyze(w)) {
         if (s.isUnknown()) continue;
-        if (s.isRuntime()) continue;
+        // Çalışma anı kökü yalnız kesmeli bilinmeyen kelimede (Mordasov'dakiler): özel isim tahmini.
+        if (s.isRuntime() && !(w.indexOf('\'') > 0 && !w.matches(".*\\d.*")
+            && (s.getDictionaryItem().secondaryPos == zemberek.core.turkish.SecondaryPos.ProperNoun
+                || s.getDictionaryItem().secondaryPos == zemberek.core.turkish.SecondaryPos.RomanNumeral))) continue;
         PrimaryPos p = s.getDictionaryItem().primaryPos;
         if (p == PrimaryPos.Punctuation || p == PrimaryPos.Unknown) continue;
         boolean ok = true;
