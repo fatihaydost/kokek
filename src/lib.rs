@@ -206,6 +206,15 @@ fn ara(
         ..h
     };
     for (kimlik, kalip, sonraki) in gecisler(d, kok, h_simdi) {
+        // Önce yüzey: geçişlerin çoğu ilk harfte düşer, geçmişi boşuna kurmayalım.
+        let (bayt, b2) = if kalip.is_empty() {
+            (0, b)
+        } else {
+            match eslestir(kalip, b, kalan) {
+                Some(x) => x,
+                None => continue,
+            }
+        };
         let mut sonraki_h = Gecmis {
             sifatli: h.sifatli || sonraki == Durum::SKok,
             icerir: h.icerir
@@ -306,14 +315,6 @@ fn ara(
             ("Able", _) if sonraki == Durum::FKok => sonraki_h.son_turetme = "Able",
             _ => {}
         }
-        let (bayt, b2) = if kalip.is_empty() {
-            (0, b)
-        } else {
-            match eslestir(kalip, b, kalan) {
-                Some(x) => x,
-                None => continue,
-            }
-        };
         if bayt == 0 {
             ara(sonraki, kok, b, sonraki_h, kalan, yol, bulundu);
             continue;
