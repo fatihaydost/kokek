@@ -97,6 +97,63 @@ impl Egitici {
     }
 }
 
+/// UD CoNLL-U: çok sözcüklü token yüzeyiyle, ilk alt sözcüğün lemmasıyla (kiyas/olc.py gibi).
+fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
+    let metin = std::fs::read_to_string(yol).expect("ud");
+    let mut v = Vec::new();
+    for blok in metin.split("\n\n") {
+        let (mut k, mut a): (Vec<String>, Vec<Option<String>>) = (Vec::new(), Vec::new());
+        let mut atla_son = 0usize;
+        let mut bekleyen: Option<usize> = None;
+        for s in blok
+            .lines()
+            .filter(|s| !s.starts_with('#') && !s.is_empty())
+        {
+            let p: Vec<&str> = s.split('\t').collect();
+            if let Some((x, y)) = p[0].split_once('-') {
+                atla_son = y.parse().unwrap();
+                bekleyen = Some(x.parse().unwrap());
+                k.push(p[1].to_string());
+                a.push(None);
+                continue;
+            }
+            let Ok(no) = p[0].parse::<usize>() else {
+                continue;
+            };
+            if bekleyen == Some(no) {
+                let son = a.len() - 1;
+                a[son] = harf_mi(&k[son]).then(|| norm(p[2]));
+                bekleyen = None;
+                continue;
+            }
+            if no <= atla_son {
+                continue;
+            }
+            k.push(p[1].to_string());
+            a.push(harf_mi(p[1]).then(|| norm(p[2])));
+        }
+        if !k.is_empty() {
+            let adaylar = k
+                .iter()
+                .zip(&a)
+                .map(|(w, g)| {
+                    if g.is_some() {
+                        c.cozumle(w)
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect();
+            v.push(Ornek {
+                kelimeler: k,
+                altin: a,
+                adaylar,
+            });
+        }
+    }
+    v
+}
+
 fn olc(m: &Model, ornekler: &[&Ornek]) -> (f64, f64, f64) {
     let (mut n, mut ilk, mut model, mut tavan) = (0usize, 0usize, 0usize, 0usize);
     for o in ornekler {
@@ -226,6 +283,47 @@ fn main() {
     );
     let (ilk, model, tavan) = olc(&m, &test);
     println!("test: ilk aday %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2}");
+    // Alan dışı: UD ağaç bankaları (UD=yol,yol…).
+    if let Ok(ud) = std::env::var("UD") {
+        let (mut top, mut n) = (0.0, 0usize);
+        for yol in ud.split(',') {
+            let o = oku_ud(yol, &c);
+            let r: Vec<&Ornek> = o.iter().collect();
+            let say: usize = o.iter().map(|x| x.altin.iter().flatten().count()).sum();
+            let (ilk, model, tavan) = olc(&m, &r);
+            if std::env::var("HATA").is_ok() {
+                let mut h = String::new();
+                for x in &o {
+                    let ham: Vec<&str> = x.kelimeler.iter().map(String::as_str).collect();
+                    let sec = m.sec(&Cumle::new(&ham), &x.adaylar);
+                    for (i, g) in x.altin.iter().enumerate() {
+                        let (Some(g), Some(s)) = (g, sec[i]) else {
+                            continue;
+                        };
+                        if !dogru(&x.adaylar[i][s], g) && x.adaylar[i].iter().any(|a| dogru(a, g)) {
+                            let ad: Vec<String> = x.adaylar[i]
+                                .iter()
+                                .map(|a| {
+                                    format!("{}:{}", a.bolutleme(), kokek::secim::tur_adi(a.tur))
+                                })
+                                .collect();
+                            h.push_str(&format!(
+                                "{}\t{g}\t{}\t{}\n",
+                                x.kelimeler[i],
+                                x.adaylar[i][s].kok,
+                                ad.join(" ")
+                            ));
+                        }
+                    }
+                }
+                std::fs::write(format!("{yol}.hata"), h).unwrap();
+            }
+            println!("{yol}: ilk %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2} ({say} token)");
+            top += model * say as f64;
+            n += say;
+        }
+        println!("UD toplam: model %{:.2}", top / n as f64);
+    }
     std::fs::write("data/secim.bin", m.bayt()).unwrap();
     eprintln!("data/secim.bin: {} özellik", m.agirlik.len());
 }

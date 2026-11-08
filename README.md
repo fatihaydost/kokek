@@ -119,6 +119,18 @@ TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf to
   TrMor2018'in eğitim bölümünden eğitildi (`cargo run --release --example egit --
   veri/trmor/trmor2018.train`); akana ve Zemberek bu veriyle eğitilmedi, kendi verileriyle geliyor.
   Karşılaştırma aynı test cümlelerinde ama alan avantajı kokek'te.
+- Alan dışı (UD 2.x test bölümleri, LEMMA sütunu; `python3 kiyas/olc.py ud veri/ud/<ad>-test.conllu`,
+  model yine yalnız TrMor'dan eğitilmiş):
+
+  | Seçilen kök doğru | BOUN | IMST | Kenet | Penn | Toplam (40.738 token) |
+  |---|---|---|---|---|---|
+  | kokek | %92,13 | %93,58 | %89,40 | %88,28 | %90,64 |
+  | akana-core 0.10 | %91,22 | %93,58 | %90,34 | %91,68 | %91,44 |
+  | Zemberek 0.17.1 | %91,92 | %93,10 | %89,84 | %88,05 | %90,61 |
+
+  TrMor'daki fark alan avantajıydı; alan dışında Zemberek'le başa baş, akana 0,8 puan önde.
+  Hataların ~%94'ü lemma uzlaşımı: UD sözlükleşmiş biçimi lemma sayar (`tarafından`, `içinde`,
+  `yıllık` → `yıl`), model Oflazer'den en derin kökü öğrendi (`taraf`, `iç`).
 - Tavan: doğru kök adaylar arasında %97,01 (test); kalan fark çoğunlukla adlandırma uzlaşımı
   (Oflazer `uygulama`, `yönetici`; Zemberek `uygula`, `yönet`).
 - Model yalnız kök doğruluğuyla eğitildi; aynı kökün okumaları arasında (`kısa` isim mi sıfat mı)

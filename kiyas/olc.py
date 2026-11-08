@@ -9,6 +9,8 @@
 
 Altın kök Oflazer çözümlemesinin kökü; Zemberek sözlüğüyle kök adlandırması her yerde aynı değil
 (ör. ödeme/öde), bu fark Zemberek tabanlı bütün araçlara eşit yansır.
+Alan dışı: `python3 kiyas/olc.py ud veri/ud/BOUN-test.conllu [...]` UD ağaç bankalarının LEMMA
+sütunuyla ölçer (seçim bütün cümlelerde; çok sözcüklü token yüzeyiyle, ilk alt sözcüğün lemmasıyla).
 Kullanım: python3 kiyas/olc.py  (önce: cd kiyas && cargo build --release)"""
 import os, re, subprocess, sys, time
 
@@ -47,6 +49,36 @@ def oku():
     return cumleler
 
 
+def oku_ud(yollar):
+    cumleler = []
+    for yol in yollar:
+        cumle, atla = [], set()
+        for satir in open(yol, encoding="utf-8"):
+            satir = satir.rstrip("\n")
+            if not satir:
+                if cumle:
+                    cumleler.append(cumle)
+                cumle, atla = [], set()
+                continue
+            if satir.startswith("#"):
+                continue
+            p = satir.split("\t")
+            if "-" in p[0]:
+                a, b = map(int, p[0].split("-"))
+                atla.update(str(i) for i in range(a + 1, b + 1))
+                cumle.append([p[1], None, a])  # lemma ilk alt sözcükten
+                continue
+            if "." in p[0] or p[0] in atla:
+                continue
+            if cumle and cumle[-1][1] is None and cumle[-1][2] == int(p[0]):
+                cumle[-1][1] = p[2]
+                continue
+            cumle.append([p[1], p[2], None])
+        if cumle:
+            cumleler.append(cumle)
+    return [[(w, norm(l) if l and HARF.match(w) else None) for w, l, _ in c] for c in cumleler]
+
+
 ARACLAR = {
     "kokek": ["kiyas/target/release/kiyas", "{kip}", "kokek", "{girdi}"],
     "akana-core 0.10": ["kiyas/target/release/kiyas", "{kip}", "akana", "{girdi}"],
@@ -73,7 +105,8 @@ def calistir(arac, kip, girdi):
 
 def main():
     os.makedirs(VERI, exist_ok=True)
-    cumleler = oku()
+    ud = len(sys.argv) > 2 and sys.argv[1] == "ud"
+    cumleler = oku_ud(sys.argv[2:]) if ud else oku()
     tekil = list(dict.fromkeys(w for c in cumleler for w, a in c if a))
     sayac = {}
     for c in cumleler:
@@ -81,7 +114,7 @@ def main():
             if a:
                 sayac[(w, a)] = sayac.get((w, a), 0) + 1
     dosyalar = {}
-    test = [c for i, c in enumerate(cumleler) if i % 10 == 9]
+    test = cumleler if ud else [c for i, c in enumerate(cumleler) if i % 10 == 9]
     for ad, kelimeler, cl in (("tam", tekil, test), ("ornek", tekil[:ORNEK_KELIME], test[:ORNEK_CUMLE])):
         k = os.path.join(VERI, f"kelimeler_{ad}.txt")
         s = os.path.join(VERI, f"cumleler_{ad}.txt")
@@ -89,7 +122,7 @@ def main():
         open(s, "w", encoding="utf-8").write("\n".join(" ".join(w for w, _ in c) for c in cl) + "\n")
         dosyalar[ad] = (k, s, kelimeler, cl)
     yuk = os.getloadavg()[0]
-    print(f"TrMor2018: {len(cumleler)} cümle, {sum(sayac.values())} harf tokenı, {len(tekil)} tekil kelime; "
+    print(f"{'UD ' + ' '.join(os.path.basename(y) for y in sys.argv[2:]) if ud else 'TrMor2018'}: {len(cumleler)} cümle, {sum(sayac.values())} harf tokenı, {len(tekil)} tekil kelime; "
           f"yük ortalaması {yuk:.1f}\n", file=sys.stderr)
     satirlar = []
     for arac in ARACLAR:
