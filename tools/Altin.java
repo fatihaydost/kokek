@@ -8,13 +8,15 @@ import zemberek.morphology.analysis.*;
 // Kapsam: isim ya da zamir kökü; çekim ekleri, -ki (Rel) ve ek-fiil (sıfır → fiil: -ydI, -ymIş,
 // -ysA, kişi, -DIr, +yken, -cAsInA); fiil kökünde çekim (çatı, olumsuzluk, zaman, kip, kişi);
 // sıfat kökü ve isim/sıfat türetmeleri (-cIk, -lIk, -CI, -lI, -sIz, -msI, -sAl, -lAş, -lAn, -cA);
-// fiilden türetme (isim-fiil, sıfat-fiil, ulaç, birleşik fiil). Kapsam izinli morfem listesiyle
-// belirlenir; sayı, zarf, edat, bağlaç, soru kökleri dışarıda.
+// fiilden türetme (isim-fiil, sıfat-fiil, ulaç, birleşik fiil); kapalı sınıflar (sayı, zarf, edat,
+// bağlaç, ünlem, belirleyici, ikileme, soru eki). Kapsam izinli morfem listesiyle belirlenir;
+// noktalama ve çalışma anında üretilen kökler (rakam, e-posta) dışarıda.
 // Çıktı: kelime \t bölütleme ;; bölütleme ...  (kapsamda çözümleme yoksa ikinci sütun boş)
 public class Altin {
   static final Locale TR = Locale.forLanguageTag("tr");
   static final Set<String> IZINLI = new HashSet<>(Arrays.asList(
       "Noun", "Pron", "Adj", "Zero", "Rel",
+      "Num", "Conj", "Interj", "Det", "Dup", "Postp", "Ques",
       "A1sg", "A2sg", "A3sg", "A1pl", "A2pl", "A3pl",
       "Pnon", "P1sg", "P2sg", "P3sg", "P1pl", "P2pl", "P3pl",
       "Nom", "Dat", "Acc", "Loc", "Abl", "Gen", "Ins", "Equ",
@@ -35,9 +37,9 @@ public class Altin {
       TreeSet<String> segs = new TreeSet<>();
       for (SingleAnalysis s : m.analyze(w)) {
         if (s.isUnknown()) continue;
+        if (s.isRuntime()) continue;
         PrimaryPos p = s.getDictionaryItem().primaryPos;
-        if (p != PrimaryPos.Noun && p != PrimaryPos.Pronoun && p != PrimaryPos.Verb
-            && p != PrimaryPos.Adjective) continue;
+        if (p == PrimaryPos.Punctuation || p == PrimaryPos.Unknown) continue;
         boolean ok = true;
         for (var md : s.getMorphemeDataList()) if (!IZINLI.contains(md.morpheme.id)) { ok = false; break; }
         if (!ok) continue;

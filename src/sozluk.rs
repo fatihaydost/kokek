@@ -24,6 +24,16 @@ pub enum Tur {
     Zamir(ZamirTur),
     Fiil,
     Sifat,
+    // Kapalı sınıflar (Zemberek Numeral, Adverb, PostPositive, Question, Conjunction,
+    // Interjection, Determiner, Duplicator).
+    Sayi,
+    Zarf,
+    Edat,
+    Soru,
+    Baglac,
+    Unlem,
+    Belirleyici,
+    Ikileme,
 }
 
 /// Fiil gövdesinin başlangıç durumu (Zemberek kök durumları).
@@ -209,6 +219,14 @@ fn satir(s: &str) -> Option<Kok> {
         ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
         ("Noun", _) => Tur::Isim,
         ("Adj", _) => Tur::Sifat,
+        ("Num", _) => Tur::Sayi,
+        ("Adv", _) => Tur::Zarf,
+        ("Postp", _) => Tur::Edat,
+        ("Ques", _) => Tur::Soru,
+        ("Conj", _) => Tur::Baglac,
+        ("Interj", _) => Tur::Unlem,
+        ("Det", _) => Tur::Belirleyici,
+        ("Dup", _) => Tur::Ikileme,
         ("", _) if buyuk => Tur::OzelIsim,
         ("Verb", _) => Tur::Fiil,
         ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Tur::Fiil,

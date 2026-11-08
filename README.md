@@ -23,16 +23,19 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
   `okunabilirlik`), ulaç (`okuyunca`, `okuyarak`, `okudukça`), birleşik fiil (`okuyuverdi`).
 - Kesme işareti (`Ankara'ya`), kısaltma okunuşu (`ABD'ye`), şapka (#111, `hâlâ` ≠ `hal+a`).
 - Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI, ~980 KB, gzip ~300 KB), demo `demo/index.html`.
-- Yok: sayı, zarf, edat, bağlaç, ünlem, soru eki `mI` kökleri; belirsizlik giderme.
+- Kapalı sınıflar: sayı (`ikisi`, `kırklanamayıverebilmem`), zarf, edat (`gibiydi`, `gibime`,
+  `sonrasında`), soru eki (`mıydınız`, `mıdırlar`), bağlaç, ünlem, belirleyici, ikileme.
+- Yok: rakamla yazılmış sayılar (`1923'te`), belirsizlik giderme.
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
 | Küme | Kelime | Bölütleme | Fazla | Eksik |
 |---|---|---|---|---|
-| TrMorphTester (HF) | 163.112 | 269.755 | 0 | 0 |
-| Fiil çekimi (Zemberek üreticisi, 100 kök) | 757.193 | 1.020.226 | 0 | 0 |
-| İsim/sıfat türetme (üretici, 1000 kök) | 207.004 | 231.130 | 0 | 0 |
-| Fiilden türetme (üretici, 200 kök) | 166.391 | 255.571 | 0 | 0 |
+| TrMorphTester (HF) | 163.112 | 269.957 | 0 | 0 |
+| Fiil çekimi (Zemberek üreticisi, 100 kök) | 757.193 | 1.020.261 | 0 | 0 |
+| İsim/sıfat türetme (üretici, 1000 kök) | 207.004 | 231.154 | 0 | 0 |
+| Fiilden türetme (üretici, 200 kök) | 166.391 | 255.575 | 0 | 0 |
+| Kapalı sınıflar (sözlük kökü + ek kalıpları, `tools/kapali_aday.py`) | 88.515 | 11.350 | 0 | 18 (#111 şapka) |
 
 Daha büyük üretim kümelerinde (2,17M fiil, 620k isim, 482k fiil türetme) de %100; tek istisna
 Zemberek'in kendi üretici/çözümleyici tutarsızlığı (`âdemelma…`, 184 bölütleme: üretici üretiyor,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ölçüm verisini üretir: TrMorphTester (HF, CC BY-SA 4.0) + Zemberek 0.17.1 ile isim alt kümesi.
-# Veri depoya girmez (lisans); çıktı: veri/isim.tsv, veri/kume.tsv, veri/fiil_kume.tsv, veri/isim_tur_kume.tsv, veri/fiil_tur_kume.tsv. Gerekenler: java (21+), uv, curl.
+# Veri depoya girmez (lisans); çıktı: veri/isim.tsv, veri/kume.tsv, veri/fiil_kume.tsv, veri/isim_tur_kume.tsv, veri/fiil_tur_kume.tsv, veri/kapali_kume.tsv. Gerekenler: java (21+), uv, curl.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p veri/lib
@@ -33,3 +33,6 @@ java -cp "veri/lib/*" tools/UretIsim.java 1000 7 veri/isim_tur_kelimeler.txt
 java -Xmx4g -cp "veri/lib/*" tools/Altin.java veri/isim_tur_kelimeler.txt veri/isim_tur_kume.tsv
 java -cp "veri/lib/*" tools/Uret.java 200 11 veri/fiil_tur_kelimeler.txt tur
 java -Xmx4g -cp "veri/lib/*" tools/Altin.java veri/fiil_tur_kelimeler.txt veri/fiil_tur_kume.tsv
+# Kapalı sınıflar: sayı, zarf, edat, soru eki, bağlaç… kökleri ve ek kalıpları (adayların çoğu geçersiz).
+python3 tools/kapali_aday.py > veri/kapali_kelimeler.txt
+java -Xmx4g -cp "veri/lib/*" tools/Altin.java veri/kapali_kelimeler.txt veri/kapali_kume.tsv

@@ -71,8 +71,7 @@
 
   <footer>
     Ek adları Zemberek'in etiketleri (A3pl, P1pl, Abl…). Çözümlemeler Zemberek 0.17.1 ile birebir uyumlu ölçüldü;
-    belirsizlik giderme yok, olası bütün çözümlemeler listelenir. Sözlük Zemberek-NLP'den (Apache-2.0).
-    Henüz yok: sayı, zarf, edat, bağlaç, soru eki.
+    belirsizlik giderme yok, olası bütün çözümlemeler listelenir. Sözlük Zemberek-NLP'den (Apache-2.0). Rakamlar (1923'te) henüz çözülmez.
   </footer>
 </main>
 <script type="module">
@@ -87,7 +86,10 @@ const AD = {
   PastPart: "sıfat-fiil", FutPart: "sıfat-fiil", PresPart: "sıfat-fiil", Inf1: "isim-fiil", Inf2: "isim-fiil",
   Become: "-leş", Ness: "-lik", With: "-li", Without: "-siz", Dim: "küçültme", Cop: "ek-fiil", Zero: "sıfır",
 };
-const TUR = { Isim: "isim", OzelIsim: "özel isim", Kisaltma: "kısaltma", Fiil: "fiil", Sifat: "sıfat" };
+const TUR = {
+  Isim: "isim", OzelIsim: "özel isim", Kisaltma: "kısaltma", Fiil: "fiil", Sifat: "sıfat", Sayi: "sayı", Zarf: "zarf",
+  Edat: "edat", Soru: "soru eki", Baglac: "bağlaç", Unlem: "ünlem", Belirleyici: "belirleyici", Ikileme: "ikileme",
+};
 
 const $ = (s) => document.querySelector(s);
 const girdi = $("#girdi"), durum = $("#durum"), sonuc = $("#sonuc");

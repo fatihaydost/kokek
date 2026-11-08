@@ -141,6 +141,36 @@ pub enum Durum {
     FutPartAra,
     PresPartAra,
     FeelLikeAra,
+    // Kapalı sınıflar
+    /// Sayı kökü (numeralRoot_ST).
+    SayiKok,
+    /// Eksiz kök: bağlaç, ünlem, belirleyici, ikileme, zarf (…Root_ST).
+    Eksiz,
+    /// öyle/böyle/şöyle (advForVerbDeriv_ST): ek-fiil alır.
+    ZarfFiil,
+    /// Edat kökü (postpRoot_ST): ek-fiil alır; gibi/sonra isim gibi çekilir (po2n*).
+    EKok,
+    PoKok,
+    PoA3sg,
+    PoA3pl,
+    PoP3sg,
+    PoPnon,
+    /// gibi-m-e, gibi-n-e, gibi-miz-e, gibi-niz-e: yalnız yönelme.
+    PoP1,
+    PoHal,
+    /// Soru eki (questionRoot_S ve q*).
+    QKok,
+    QSimdiki,
+    QGecmis,
+    QRivayet,
+    /// 1./2. kişi, ardından -DIr gelebilir.
+    QKisi,
+    /// Geçmişten sonra kişi: -DIr yok (mı-ydı-m-dır olmaz).
+    QKisiG,
+    QA3sg,
+    QA3sgG,
+    QKopA3pl,
+    QSon,
 }
 
 use Durum::*;
@@ -252,6 +282,17 @@ pub fn bitebilir(d: Durum) -> bool {
             | INarr
             | ICond
             | FDegil
+            | PoKok
+            | PoA3sg
+            | PoA3pl
+            | PoP3sg
+            | PoPnon
+            | PoP1
+            | QKok
+            | QSimdiki
+            | QGecmis
+            | QRivayet
+            | QKopA3pl
     )
 }
 
@@ -286,6 +327,11 @@ pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool, fiil: FiilGo
         (Tur::Zamir(ZamirTur::Soru), false) => ZSoru,
         (Tur::Zamir(ZamirTur::Donus), false) => ZDonus,
         (Tur::Sifat, _) => SKok,
+        (Tur::Sayi, _) => SayiKok,
+        (Tur::Zarf, _) if matches!(k.kok.as_str(), "öyle" | "böyle" | "şöyle") => ZarfFiil,
+        (Tur::Edat, _) => EKok,
+        (Tur::Soru, _) => QKok,
+        (Tur::Zarf | Tur::Baglac | Tur::Unlem | Tur::Belirleyici | Tur::Ikileme, _) => Eksiz,
         _ => Kok,
     }
 }
@@ -467,7 +513,7 @@ pub fn turetme_mi(kimlik: &str, d: Durum, sonraki: Durum) -> bool {
             | "Able"
             | "Unable"
             | "While"
-    ) || (kimlik.is_empty() && ((d == SKok && sonraki == Kok) || matches!(sonraki, NFiil | PFiil)))
+    ) || (kimlik.is_empty() && (((d == SKok || d == SayiKok) && sonraki == Kok) || matches!(sonraki, NFiil | PFiil)))
 }
 
 /// Yalın isimden türetmeler (Zemberek nom_ST). `bilesik_nom`: bileşik gövdenin nom_S'si.
@@ -908,6 +954,104 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
         }
         FCopA3pl => g.push(("A3pl", "lAr", FA3pl)),
         FCop | FSon => {}
+        // ---- Sayı (Zemberek connectNumeralStates)
+        SayiKok => {
+            if h.kuyruk {
+                g.push(("", "", Kok));
+                g.push(("", "", NFiil));
+            }
+            g.push(("Ness", "lI~k", Kok));
+            g.push(("Ness", "lI!ğ", Kok));
+            if h.grup_bos && h.icerir & I_JUSTLIKE == 0 {
+                g.push(("JustLike", "+msI", SKok));
+                if !h.son_unlu {
+                    g.push(("JustLike", "ImsI", SKok));
+                }
+            }
+        }
+        Eksiz | PoHal | QSon => {}
+        // ---- Zarf, edat (connectAdverbs, connectPostpositives)
+        ZarfFiil if h.kuyruk => g.push(("", "", NFiil)),
+        ZarfFiil => {}
+        EKok => {
+            if h.kuyruk {
+                g.push(("", "", NFiil));
+                if matches!(k.kok.as_str(), "gibi" | "sonra") {
+                    g.push(("", "", PoKok));
+                }
+            }
+        }
+        PoKok => {
+            g.push(("A3sg", "", PoA3sg));
+            g.push(("A3pl", "lAr", PoA3pl));
+        }
+        PoA3sg => {
+            g.push(("P3sg", "+sI", PoP3sg));
+            if k.kok == "gibi" {
+                g.push(("P1sg", "m", PoP1));
+                g.push(("P2sg", "n", PoP1));
+                g.push(("P1pl", "miz", PoP1));
+                g.push(("P2pl", "niz", PoP1));
+            }
+        }
+        PoA3pl => {
+            g.push(("P3sg", "+sI", PoP3sg));
+            g.push(("Pnon", "", PoPnon));
+        }
+        PoP3sg => g.extend([
+            ("Nom", "", PoHal),
+            ("Dat", "nA", PoHal),
+            ("Loc", "ndA", PoHal),
+            ("Abl", "ndAn", PoHal),
+            ("Ins", "ylA", PoHal),
+            ("Gen", "nIn", PoHal),
+            ("Acc", "nI", PoHal),
+        ]),
+        PoPnon => g.extend([
+            ("Nom", "", PoHal),
+            ("Dat", "A", PoHal),
+            ("Loc", "dA", PoHal),
+            ("Abl", "dAn", PoHal),
+            ("Ins", "lA", PoHal),
+            ("Gen", "In", PoHal),
+            ("Equ", "cA", PoHal),
+            ("Acc", "I", PoHal),
+        ]),
+        PoP1 => g.push(("Dat", "e", PoHal)),
+        // ---- Soru eki (connectQuestion)
+        QKok => {
+            g.push(("Pres", "", QSimdiki));
+            g.push(("Past", "ydI", QGecmis));
+            g.push(("Narr", "ymIş", QRivayet));
+        }
+        QSimdiki => g.extend([
+            ("A1sg", "yIm", QKisi),
+            ("A2sg", "sIn", QKisi),
+            ("A3sg", "", QA3sg),
+            ("A1pl", "+yIz", QKisi),
+            ("A2pl", "sInIz", QKisi),
+            ("Cop", "dIr", QKopA3pl),
+        ]),
+        QGecmis => g.extend([
+            ("A1sg", "m", QKisiG),
+            ("A2sg", "n", QKisiG),
+            ("A1pl", "k", QKisiG),
+            ("A2pl", "InIz", QKisiG),
+            ("A3pl", "lAr", QSon),
+            ("A3sg", "", QA3sgG),
+        ]),
+        QRivayet => g.extend([
+            ("A1sg", "Im", QKisi),
+            ("A2sg", "sIn", QKisi),
+            ("A1pl", "Iz", QKisi),
+            ("A2pl", "sInIz", QKisi),
+            ("A3pl", "lAr", QSon),
+            ("A3sg", "", QA3sg),
+        ]),
+        QKisi => g.push(("Cop", "dIr", QSon)),
+        QA3sg => g.push(("Cop", "DIr", QSon)),
+        QKisiG | QA3sgG => {}
+        QKopA3pl => g.push(("A3pl", "lAr", QSon)),
         // ---- imek
         IKok => {
             g.push(("Past", "di", IPast));

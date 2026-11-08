@@ -59,7 +59,12 @@ fn zemberek_issuelari() {
         c().cozumle("An'kara").is_empty(),
         "kesme gövde sınırında olmalı"
     );
-    assert!(c().cozumle("hâlâ").is_empty(), "şapkalı harf ekte olamaz");
+    // Şapkalı harf ekte olamaz: hâlâ yalnız zarf kökü, hal+a değil.
+    var("hâlâ", "hala");
+    assert!(
+        c().cozumle("hâlâ").iter().all(|a| a.ekler.is_empty()),
+        "şapkalı harf ekte olamaz"
+    );
     // #123: isim okumasında arap+a+lar yok. Ek-fiille (Arap'a-lar) Zemberek 0.17.1 de veriyor.
     assert!(
         c().cozumle("arabalar")
@@ -278,4 +283,30 @@ fn fiilden_turetme() {
     var("yapabildiğince", "yap+abil+diğ+in+ce");
     var("sucusundan", "su+cu+su+ndan"); // su yalnız kökte özel
     var("suyun", "su+yun");
+}
+
+#[test]
+fn kapali_siniflar() {
+    for (k, b) in [
+        ("ve", "ve"),
+        ("ikisi", "iki+si"),
+        ("ikinci", "ikinci"),
+        ("kırklanamayıverebilmem", "kırk+lan+ama+yıver+ebil+me+m"),
+        ("gibiydi", "gibi+ydi"),
+        ("gibime", "gibi+m+e"),
+        ("sonrasında", "sonra+sı+nda"),
+        ("mıydınız", "mı+ydı+nız"),
+        ("mıymıştır", "mı+ymış+tır"),
+        ("mıdırlar", "mı+dır+lar"),
+        ("öyleydi", "öyle+ydi"),
+    ] {
+        var(k, b);
+    }
+    // Geçmişten sonra -DIr yok; gibi dışındaki edat iyelik almaz.
+    assert!(c().cozumle("mıydımdır").is_empty());
+    assert!(
+        !c().cozumle("sonram")
+            .iter()
+            .any(|a| a.tur == kokek::sozluk::Tur::Edat)
+    );
 }
