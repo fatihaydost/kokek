@@ -104,7 +104,10 @@ mod testler {
     #[test]
     fn json_cikti() {
         let j = json(&cozumleyici().cozumle("kitaplarımızdan"));
-        assert!(j.starts_with("[{\"bolutleme\":\"kitap+lar+ımız+dan\""), "{j}");
+        assert!(
+            j.starts_with("[{\"bolutleme\":\"kitap+lar+ımız+dan\""),
+            "{j}"
+        );
         let mut s = String::new();
         dize(&mut s, "a\"b\\\n");
         assert_eq!(s, "\"a\\\"b\\\\\\u000a\"");

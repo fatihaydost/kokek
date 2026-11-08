@@ -8,14 +8,18 @@
 
 use std::collections::HashMap;
 
-use tantivy::tokenizer::{Language, LowerCaser, SimpleTokenizer, Stemmer, TextAnalyzer, TokenStream};
+use tantivy::tokenizer::{
+    Language, LowerCaser, SimpleTokenizer, Stemmer, TextAnalyzer, TokenStream,
+};
 
 fn ciftler(n: usize) -> u64 {
     (n as u64) * (n as u64).saturating_sub(1) / 2
 }
 
 fn main() {
-    let yol = std::env::args().nth(1).expect("kullanım: kume_kiyas <kume.tsv>");
+    let yol = std::env::args()
+        .nth(1)
+        .expect("kullanım: kume_kiyas <kume.tsv>");
     let metin = std::fs::read_to_string(yol).expect("dosya okunamadı");
     let mut snowball = TextAnalyzer::builder(SimpleTokenizer::default())
         .filter(LowerCaser)
@@ -25,8 +29,13 @@ fn main() {
     let mut kok_terim: HashMap<(String, String), usize> = HashMap::new();
     let mut ornek: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for satir in metin.lines() {
-        let Some((kelime, alt)) = satir.split_once('\t') else { continue };
-        let mut kokler = alt.split(" ;; ").filter(|s| !s.is_empty()).map(|b| b.split('+').next().unwrap_or(b));
+        let Some((kelime, alt)) = satir.split_once('\t') else {
+            continue;
+        };
+        let mut kokler = alt
+            .split(" ;; ")
+            .filter(|s| !s.is_empty())
+            .map(|b| b.split('+').next().unwrap_or(b));
         let Some(kok) = kokler.next() else { continue };
         if kokler.any(|k| k != kok) {
             continue;
@@ -54,9 +63,16 @@ fn main() {
     let ayni_kok: u64 = kok_say.values().map(|&n| ciftler(n)).sum();
     let ayni_terim: u64 = terim_say.values().map(|&n| ciftler(n)).sum();
     let kelime: usize = kok_say.values().sum();
-    let tam: usize = kok_terim.iter().filter(|((k, t), _)| k == t).map(|(_, n)| n).sum();
+    let tam: usize = kok_terim
+        .iter()
+        .filter(|((k, t), _)| k == t)
+        .map(|(_, n)| n)
+        .sum();
     println!("tek köklü kelime: {kelime}, kök: {}", kok_say.len());
-    println!("Snowball terimi kökün kendisi: {tam} ({:.1}%)", 100.0 * tam as f64 / kelime as f64);
+    println!(
+        "Snowball terimi kökün kendisi: {tam} ({:.1}%)",
+        100.0 * tam as f64 / kelime as f64
+    );
     println!(
         "aynı kökteki çiftlerden aynı terime inen: {:.1}% (eksik eşleşme {:.1}%)",
         100.0 * ayni_ikisi as f64 / ayni_kok as f64,
@@ -77,6 +93,14 @@ fn main() {
         let mut kokler: Vec<&str> = ornek[*t].iter().map(|(_, k)| k.as_str()).collect();
         kokler.sort();
         kokler.dedup();
-        println!("  {t:>10} ← {n} kelime, kökler: {}", kokler.iter().take(6).cloned().collect::<Vec<_>>().join(", "));
+        println!(
+            "  {t:>10} ← {n} kelime, kökler: {}",
+            kokler
+                .iter()
+                .take(6)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
 }

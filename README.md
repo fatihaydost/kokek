@@ -39,7 +39,10 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 
 Daha büyük üretim kümelerinde (2,17M fiil, 620k isim, 482k fiil türetme) de %100; tek istisna
 Zemberek'in kendi üretici/çözümleyici tutarsızlığı (`âdemelma…`, 184 bölütleme: üretici üretiyor,
-çözümleyici çözemiyor). Hız ~42 bin kelime/sn (tek çekirdek, release).
+çözümleyici çözemiyor). Hız: TrMorphTester'ın 163 bin kelimesinde kelime başına ~137 bin işlemci komutu (`perf stat -e
+instructions:u`, sözlük yükleme hariç); akana-core 0.10'un `TurkishMorphology::analyze`'ı aynı kümede
+~151 bin. Komut sayısı makine yükünden bağımsız olduğu için kıyas onunla yapıldı; duvar saati
+yüklü makinede ölçüldü ve aynı turda kokek 1,2-1,7 kat önde çıktı (tek çekirdek, release).
 
 Bu ölçüm Zemberek uyumluluğudur, bağımsız doğruluk değildir. Zemberek'ten bilerek ayrıldığımız tek
 yer #111 (şapka); tartışmalı ama 0.17.1'in verdiği çözümlemeler korunur (#123 `arap+a+lar`,

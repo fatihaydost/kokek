@@ -94,14 +94,25 @@ fn main() -> tantivy::Result<()> {
             toplam[k].2 += ilgili.len() - dogru;
             satirlar[s][k] = bulunan
                 .iter()
-                .map(|b| if ilgili.contains(b) { b.to_string() } else { format!("~~{b}~~") })
+                .map(|b| {
+                    if ilgili.contains(b) {
+                        b.to_string()
+                    } else {
+                        format!("~~{b}~~")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(" ");
         }
     }
     for (s, (sorgu, ilgili)) in SORGULAR.iter().enumerate() {
         let i: Vec<String> = ilgili.iter().map(u64::to_string).collect();
-        println!("| {sorgu} | {} | {} | {} |", i.join(" "), satirlar[s][0], satirlar[s][1]);
+        println!(
+            "| {sorgu} | {} | {} | {} |",
+            i.join(" "),
+            satirlar[s][0],
+            satirlar[s][1]
+        );
     }
     let ilgili: usize = SORGULAR.iter().map(|(_, i)| i.len()).sum();
     for (ad, (d, f, _)) in ["Snowball", "kokek"].iter().zip(toplam) {

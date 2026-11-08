@@ -80,6 +80,7 @@ impl Cozumleyici {
             .map(|(i, _)| i)
             .collect();
         let mut sonuc: Vec<Analiz> = Vec::new();
+        let mut havuz = Vec::new();
         for (harf_sayisi, (i, _)) in kelime
             .char_indices()
             .skip(1)
@@ -151,12 +152,18 @@ impl Cozumleyici {
                     bilesik_govde: g.bilesik_govde,
                     ..Gecmis::default()
                 };
-                ara(d0, kok, b, h, kalan, &mut yol, &mut |ekler| {
+                ara(d0, kok, b, h, kalan, &mut yol, &mut havuz, &mut |ekler| {
                     let a = Analiz {
                         kok: kok.kok.clone(),
                         lemma: kok.ham.clone(),
                         tur: kok.tur,
-                        ekler,
+                        ekler: ekler
+                            .iter()
+                            .map(|&(kimlik, yuzey)| Ek {
+                                kimlik,
+                                yuzey: yuzey.to_string(),
+                            })
+                            .collect(),
                     };
                     if !sonuc.contains(&a) {
                         sonuc.push(a);
@@ -172,19 +179,24 @@ fn kesme_mi(c: char) -> bool {
     matches!(c, '\'' | '’')
 }
 
-fn ara(
+/// Aramadaki ek: kimlik ve kelimeden dilim (her ek için dize ayırmamak için).
+type Parca<'w> = (&'static str, &'w str);
+
+#[allow(clippy::too_many_arguments)]
+fn ara<'w>(
     d: Durum,
     kok: &Kok,
     b: Baglam,
     h: Gecmis,
-    kalan: &str,
-    yol: &mut Vec<Ek>,
-    bulundu: &mut dyn FnMut(Vec<Ek>),
+    kalan: &'w str,
+    yol: &mut Vec<Parca<'w>>,
+    havuz: &mut Vec<Vec<morfotaktik::Gecis>>,
+    bulundu: &mut dyn FnMut(&[Parca<'w>]),
 ) {
     if kalan.is_empty() && bitebilir(d) {
-        bulundu(yol.clone());
+        bulundu(yol);
     }
-    let son_ek = yol.last().map_or("", |e| e.kimlik);
+    let son_ek = yol.last().map_or("", |e| e.0);
     let fiil = if h.fiilde {
         &yol[h.fiil_bas..]
     } else {
@@ -195,20 +207,23 @@ fn ara(
         son_unlu: unlu_mu(b.son),
         son_ek,
         kuyruk: !kalan.is_empty(),
-        kopula_yasak: fiil
-            .iter()
-            .any(|e| matches!(e.kimlik, "Past" | "Cond" | "Cop")),
+        kopula_yasak: fiil.iter().any(|e| matches!(e.0, "Past" | "Cond" | "Cop")),
         rivayet: fiil
             .iter()
             .rev()
-            .find(|e| matches!(e.kimlik, "Past" | "Narr" | "Cond"))
-            .is_some_and(|e| e.kimlik == "Narr"),
+            .find(|e| matches!(e.0, "Past" | "Narr" | "Cond"))
+            .is_some_and(|e| e.0 == "Narr"),
         ..h
     };
-    for (kimlik, kalip, sonraki) in gecisler(d, kok, h_simdi) {
+    let mut gs = havuz.pop().unwrap_or_default();
+    gecisler(d, kok, h_simdi, &mut gs);
+    let k0 = kalan.as_bytes().first().copied();
+    for &(kimlik, kalip, sonraki) in &gs {
         // Önce yüzey: geçişlerin çoğu ilk harfte düşer, geçmişi boşuna kurmayalım.
         let (bayt, b2) = if kalip.is_empty() {
             (0, b)
+        } else if !ses::olabilir(kalip, b, k0) {
+            continue;
         } else {
             match eslestir(kalip, b, kalan) {
                 Some(x) => x,
@@ -316,19 +331,26 @@ fn ara(
             _ => {}
         }
         if bayt == 0 {
-            ara(sonraki, kok, b, sonraki_h, kalan, yol, bulundu);
+            ara(sonraki, kok, b, sonraki_h, kalan, yol, havuz, bulundu);
             continue;
         }
-        yol.push(Ek {
-            kimlik,
-            yuzey: kalan[..bayt].to_string(),
-        });
+        yol.push((kimlik, &kalan[..bayt]));
         let sonraki_h = Gecmis {
             bos: false,
             grup_bos: turetme,
             ..sonraki_h
         };
-        ara(sonraki, kok, b2, sonraki_h, &kalan[bayt..], yol, bulundu);
+        ara(
+            sonraki,
+            kok,
+            b2,
+            sonraki_h,
+            &kalan[bayt..],
+            yol,
+            havuz,
+            bulundu,
+        );
         yol.pop();
     }
+    havuz.push(gs);
 }

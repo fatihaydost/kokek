@@ -5,6 +5,40 @@
 
 use crate::ses::{kucult, sapkasiz, unlu_mu};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Kısa anahtarlar için hızlı, kriptografik olmayan hash (rustc'nin FxHash'i). Sözlük
+/// anahtarları dışarıdan seçilmediği için SipHash'in saldırı direncine gerek yok.
+#[derive(Default)]
+pub struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (parcalar, artan) = bytes.as_chunks::<8>();
+        for p in parcalar {
+            self.ekle(u64::from_le_bytes(*p));
+        }
+        for &b in artan {
+            self.ekle(b as u64);
+        }
+    }
+
+    fn write_u8(&mut self, b: u8) {
+        self.ekle(b as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+impl FxHasher {
+    fn ekle(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+pub type HizliMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 // Zemberek `TurkishDictionaryLoader.DEFAULT_DICTIONARY_RESOURCES` ile aynı liste.
 const DOSYALAR: [&str; 6] = [
@@ -126,7 +160,7 @@ pub struct Govde {
 
 pub struct Sozluk {
     pub kokler: Vec<Kok>,
-    pub govdeler: HashMap<String, Vec<Govde>>,
+    pub govdeler: HizliMap<String, Vec<Govde>>,
 }
 
 /// Zemberek `TurkishAlphabet.stopConsonants`: kendiliğinden yumuşayan son harfler.
@@ -437,7 +471,7 @@ impl Sozluk {
                 }
             }
         }
-        let mut govdeler: HashMap<String, Vec<Govde>> = HashMap::new();
+        let mut govdeler: HizliMap<String, Vec<Govde>> = HizliMap::default();
         for (i, k) in kokler.iter().enumerate() {
             if k.tur == Tur::Fiil {
                 for (yuzey, unlu_ister, fiil) in fiil_govdeleri(k) {

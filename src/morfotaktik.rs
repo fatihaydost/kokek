@@ -177,39 +177,17 @@ use Durum::*;
 
 pub type Gecis = (&'static str, &'static str, Durum);
 
-/// Bir durumun geçişleri; yığında durur (aramanın her adımında yığın ayırmamak için).
-pub struct Liste {
-    a: [Gecis; 64],
-    n: usize,
-}
+/// Bir durumun geçişleri; aramanın her derinliği kendi `Vec`ini yeniden kullanır
+/// (her adımda dizi kurup kopyalamamak için).
+pub struct Liste<'a>(&'a mut Vec<Gecis>);
 
-impl Liste {
-    fn new() -> Self {
-        Liste {
-            a: [("", "", Hal); 64],
-            n: 0,
-        }
-    }
-
+impl Liste<'_> {
     fn push(&mut self, g: Gecis) {
-        // En kalabalık durum (fiil kökü) ~55 geçiş; taşarsa bu bir programlama hatasıdır.
-        self.a[self.n] = g;
-        self.n += 1;
+        self.0.push(g);
     }
 
     fn extend(&mut self, gs: impl IntoIterator<Item = Gecis>) {
-        for g in gs {
-            self.push(g);
-        }
-    }
-}
-
-impl IntoIterator for Liste {
-    type Item = Gecis;
-    type IntoIter = std::iter::Take<std::array::IntoIter<Gecis, 64>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.a.into_iter().take(self.n)
+        self.0.extend(gs);
     }
 }
 
@@ -513,12 +491,13 @@ pub fn turetme_mi(kimlik: &str, d: Durum, sonraki: Durum) -> bool {
             | "Able"
             | "Unable"
             | "While"
-    ) || (kimlik.is_empty() && (((d == SKok || d == SayiKok) && sonraki == Kok) || matches!(sonraki, NFiil | PFiil)))
+    ) || (kimlik.is_empty()
+        && (((d == SKok || d == SayiKok) && sonraki == Kok) || matches!(sonraki, NFiil | PFiil)))
 }
 
 /// Yalın isimden türetmeler (Zemberek nom_ST). `bilesik_nom`: bileşik gövdenin nom_S'si.
 /// `pnon`: iyeliksiz yalın (Zemberek pnon_S → nom_ST); `emptyAdjNounSeq` yalnız orada tutar.
-fn isim_turetmeleri(k: &Kok, h: Gecmis, g: &mut Liste, bilesik_nom: bool, pnon: bool) {
+fn isim_turetmeleri(k: &Kok, h: Gecmis, g: &mut Liste<'_>, bilesik_nom: bool, pnon: bool) {
     let kis = k.tur == Tur::Kisaltma;
     let var = |b: u32| h.icerir & b != 0;
     if bilesik_nom {
@@ -590,9 +569,9 @@ fn isim_turetmeleri(k: &Kok, h: Gecmis, g: &mut Liste, bilesik_nom: bool, pnon: 
 }
 
 /// Fiil çekimi geçişleri (Zemberek `connectVerbs`, `connectImek`).
-fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste) {
+fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste<'_>) {
     // Kişi ekleri: (A1sg, A2sg, A1pl, A2pl, A3pl) kalıpları, A3sg boş.
-    let kisiler = |g: &mut Liste,
+    let kisiler = |g: &mut Liste<'_>,
                    k1: &'static str,
                    k2: &'static str,
                    c1: &'static str,
@@ -1161,11 +1140,13 @@ fn kisi_olur(k: &Kok, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
     }
 }
 
-pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
+/// `d` durumunun geçişlerini `cikti`ya yazar (önce temizler).
+pub fn gecisler(d: Durum, k: &Kok, h: Gecmis, cikti: &mut Vec<Gecis>) {
     let ad = kok_adi(k);
     let bilesik = k.oz.bilesik && !h.bilesik_govde;
     let bir = |liste: &[&str]| liste.contains(&ad);
-    let mut g = Liste::new();
+    cikti.clear();
+    let mut g = Liste(cikti);
     match d {
         // ---- İsim (Zemberek connectNounStates)
         // Zemberek nounSuRoot_S: su, akarsu (suyu, suyun, sular).
@@ -1784,5 +1765,4 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis) -> Liste {
             g.push(("", "", PFiil));
         }
     }
-    g
 }

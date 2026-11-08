@@ -97,6 +97,28 @@ pub fn dok(kalip: &str, b: Baglam) -> String {
     cikti
 }
 
+/// Ön eleme: kalıbın ilk yazılan harfi `kalan`ın ilk baytıyla (`k0`) tutabilir mi. Yanlış
+/// `true` zararsız (tam eşleştirme karar verir), `false` kesin. Geçişlerin çoğu burada düşer.
+#[inline(always)]
+pub fn olabilir(kalip: &str, b: Baglam, k0: Option<u8>) -> bool {
+    let ilk = kalip.as_bytes()[0];
+    match ilk {
+        // Düz ünsüz koşulsuz yazılır.
+        b'b'..=b'z' if !matches!(ilk, b'e' | b'i' | b'o' | b'u') => k0 == Some(ilk),
+        b'D' => matches!(k0, Some(b'd' | b't')),
+        // Ünsüzden sonra ilk A/I yazılır: uyumlu ünlü olmalı.
+        b'A' if !unlu_mu(b.son) => k0 == Some(if kalin_mi(b.unlu) { b'a' } else { b'e' }),
+        b'I' if !unlu_mu(b.son) => match (kalin_mi(b.unlu), yuvarlak_mi(b.unlu)) {
+            // ı, ü iki baytlı: ilk baytları 0xC4 / 0xC3.
+            (true, false) => k0 == Some(0xC4),
+            (false, false) => k0 == Some(b'i'),
+            (true, true) => k0 == Some(b'u'),
+            (false, true) => k0 == Some(0xC3),
+        },
+        _ => true,
+    }
+}
+
 /// Kalıbı dökerken `kalan`ın başıyla karşılaştırır, dize ayırmaz. Eşleşirse tüketilen bayt
 /// sayısını ve ekten sonraki bağlamı verir (0 bayt: yüzeysiz ek).
 pub fn eslestir(kalip: &str, b: Baglam, kalan: &str) -> Option<(usize, Baglam)> {
