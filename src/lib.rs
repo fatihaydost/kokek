@@ -89,8 +89,9 @@ impl Cozumleyici {
     /// Model UD BOUN/Kenet/Penn eğitim bölümlerinden eğitilmiştir (`data/lemma.bin`, CC BY-SA 4.0).
     pub fn cumle_lemma(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.lemma_adaylari(w)).collect();
-        let c = secim::Cumle::new(kelimeler);
-        let secilen = lemma_modeli().sec(&c, &adaylar);
+        let mut c = secim::Cumle::new(kelimeler);
+        c.turleri_kur(&adaylar);
+        let secilen = lemma_modeli().sec_ile(&c, &adaylar, secim::ozellikler_lemma);
         adaylar
             .into_iter()
             .zip(secilen)
@@ -112,11 +113,10 @@ impl Cozumleyici {
             .zip(&adaylar)
             .map(|(w, a)| lemma_adaylari(w, a))
             .collect();
-        let c = secim::Cumle::new(kelimeler);
-        let (ks, ls) = (
-            secim_modeli().sec(&c, &adaylar),
-            lemma_modeli().sec(&c, &lemma),
-        );
+        let mut c = secim::Cumle::new(kelimeler);
+        c.turleri_kur(&lemma); // aday türleri lemma modelinin girdisi; kök modeli kullanmaz
+        let ks = secim_modeli().sec(&c, &adaylar);
+        let ls = lemma_modeli().sec_ile(&c, &lemma, secim::ozellikler_lemma);
         adaylar
             .into_iter()
             .zip(ks)

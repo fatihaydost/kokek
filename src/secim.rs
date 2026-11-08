@@ -20,6 +20,8 @@ pub struct Cumle<'a> {
     pub kucuk: Vec<String>,
     pub buyuk: Vec<bool>,
     pub ham: &'a [&'a str],
+    /// Kelimenin aday türleri, sıralı ("Fiil|Isim"); lemma özellikleri kullanır.
+    pub turler: Vec<String>,
 }
 
 impl<'a> Cumle<'a> {
@@ -31,7 +33,21 @@ impl<'a> Cumle<'a> {
                 .map(|w| w.chars().next().is_some_and(char::is_uppercase))
                 .collect(),
             ham,
+            turler: Vec::new(),
         }
+    }
+
+    /// Komşu kelimelerin aday türlerini hazırlar (`ozellikler_lemma` için).
+    pub fn turleri_kur(&mut self, adaylar: &[Vec<Analiz>]) {
+        self.turler = adaylar
+            .iter()
+            .map(|a| {
+                let mut t: Vec<&str> = a.iter().map(|x| tur_adi(x.tur)).collect();
+                t.sort_unstable();
+                t.dedup();
+                t.join("|")
+            })
+            .collect();
     }
 }
 
@@ -121,6 +137,73 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
     ]);
 }
 
+/// Lemma adayının türü: kelimenin kendisi, sözlük kökü ya da türev öneki.
+fn aday_turu(w: &str, a: &Analiz) -> &'static str {
+    let w: String = crate::ses::sapkasiz(w)
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '’'))
+        .collect();
+    if a.kok == w {
+        if a.ekler.is_empty() { "K" } else { "KE" }
+    } else if a.kok == crate::ses::sapkasiz(&a.lemma) {
+        "R"
+    } else {
+        "T"
+    }
+}
+
+/// Lemma modeli: kök özellikleri + aday türü ve komşu türleri.
+pub fn ozellikler_lemma(
+    c: &Cumle,
+    i: usize,
+    a: &Analiz,
+    onceki: Option<&Analiz>,
+    f: &mut Vec<u64>,
+) {
+    ozellikler(c, i, a, onceki, f);
+    let w = c.kucuk[i].as_str();
+    let k = aday_turu(w, a);
+    let t = tur_adi(a.tur);
+    let son = a.ekler.last().map_or("-", |e| e.kimlik);
+    let bos = "";
+    let nt = c.turler.get(i + 1).map_or("</s>", String::as_str);
+    let pt = if i > 0 {
+        c.turler.get(i - 1).map_or(bos, String::as_str)
+    } else {
+        "<s>"
+    };
+    let bt = c.turler.get(i).map_or(bos, String::as_str);
+    let pson = onceki.map_or("<s>", |o| o.ekler.last().map_or("-", |e| e.kimlik));
+    let p = if i > 0 {
+        c.kucuk[i - 1].as_str()
+    } else {
+        "<s>"
+    };
+    let n = c.kucuk.get(i + 1).map_or("</s>", String::as_str);
+    let uz = (w.chars().count().saturating_sub(a.kok.chars().count()))
+        .min(8)
+        .to_string();
+    f.extend([
+        h(&["k", k]),
+        h(&["kt", k, t]),
+        h(&["kson", k, son]),
+        h(&["kuz", k, &uz]),
+        h(&["kr", k, &a.kok]),
+        h(&["kw", k, w]),
+        h(&["kb", k, bt]),
+        h(&["knt", k, nt]),
+        h(&["kpt", k, pt]),
+        h(&["kps", k, pson]),
+        h(&["kp", k, p]),
+        h(&["kn", k, n]),
+        h(&["ks2", k, son_harfler(w, 2)]),
+        h(&["ks4", k, son_harfler(w, 4), t]),
+    ]);
+}
+
+/// Özellik çıkarıcı imzası.
+pub type OzellikFn = fn(&Cumle, usize, &Analiz, Option<&Analiz>, &mut Vec<u64>);
+
 impl Model {
     pub fn skor(&self, f: &[u64]) -> f32 {
         f.iter()
@@ -130,6 +213,16 @@ impl Model {
 
     /// Her kelime için seçilen adayın sırası (adayı yoksa `None`).
     pub fn sec(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+        self.sec_ile(c, adaylar, ozellikler)
+    }
+
+    /// Verilen özellik çıkarıcıyla soldan sağa açgözlü seçim.
+    pub fn sec_ile(
+        &self,
+        c: &Cumle,
+        adaylar: &[Vec<Analiz>],
+        ozellik: OzellikFn,
+    ) -> Vec<Option<usize>> {
         let mut secim: Vec<Option<usize>> = Vec::with_capacity(adaylar.len());
         let mut f = Vec::new();
         for (i, aday) in adaylar.iter().enumerate() {
@@ -138,7 +231,7 @@ impl Model {
                 .and_then(|j| secim[j].map(|s| &adaylar[j][s]));
             let mut en: Option<(usize, f32)> = None;
             for (k, a) in aday.iter().enumerate() {
-                ozellikler(c, i, a, onceki, &mut f);
+                ozellik(c, i, a, onceki, &mut f);
                 let s = self.skor(&f);
                 if en.is_none_or(|(_, e)| s > e) {
                     en = Some((k, s));

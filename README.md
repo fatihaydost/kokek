@@ -125,13 +125,15 @@ TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf to
   Karşılaştırma aynı test cümlelerinde ama alan avantajı kokek'te.
 - İki seçim modeli var: `cumle` en derin sözlük kökünü (Oflazer/Zemberek uzlaşımı, arama için),
   `cumle_lemma` UD tarzı lemmayı verir (sözlükleşmiş biçim `tarafından`, türev öneki `artış`,
-  soru eki `mi`; bilinmeyen kelimede kelimenin kendisi). Lemma modeli `data/lemma.bin` UD BOUN,
-  Kenet ve Penn eğitim bölümlerinden eğitildi (CC BY-SA 4.0, bkz. NOTICE); IMST eğitime girmedi.
+  soru eki `mi`; bilinmeyen kelimede kelimenin kendisi). Lemma modeli `data/lemma.bin` (881 KB) UD BOUN,
+  Kenet ve Penn eğitim ve geliştirme bölümlerinden, ağaç bankası başına alan uyarlamasıyla eğitildi
+  (`ALAN=1 ESIK=2`, CC BY-SA 4.0, bkz. NOTICE); IMST eğitime girmedi. Ağaç bankalarının lemma uzlaşımı
+  çeliştiği için (BOUN yalnız kendisiyle %96,3, üçüyle %94,6) bu ölçütte tavanın altında kalır.
 - UD test bölümleri (LEMMA sütunu; `python3 kiyas/olc.py ud veri/ud/<ad>-test.conllu`):
 
   | Seçilen lemma doğru | BOUN | IMST (eğitimde yok) | Kenet | Penn |
   |---|---|---|---|---|
-  | **kokek (lemma)** | **%92,98** | **%94,36** | **%92,74** | **%94,12** |
+  | **kokek (lemma)** | **%93,63** | **%95,08** | **%92,52** | **%94,13** |
   | kokek (derin kök, TrMor modeli) | %92,13 | %93,58 | %89,40 | %88,28 |
   | akana-core 0.10 | %91,22 | %93,58 | %90,34 | %91,68 |
   | Zemberek 0.17.1 | %91,92 | %93,10 | %89,84 | %88,05 |
@@ -155,7 +157,7 @@ kök/lemma doğruluğu; UD'de lemma, TrMor'da Oflazer kökü (08.11.2026):
 
 | Araç | BOUN | IMST | Kenet | Penn | UD toplam (10.101 token) | TrMor (2.334 token) |
 |---|---|---|---|---|---|---|
-| **kokek (lemma)** | **%93,62** | **%94,05** | **%93,01** | %91,40 | **%93,07** | %90,40 |
+| **kokek (lemma)** | **%94,20** | **%95,06** | **%92,37** | **%91,90** | **%93,41** | %90,40* |
 | kokek (derin kök) | %91,73 | %92,72 | %88,68 | %88,38 | %90,42 | %96,40 |
 | VNLP 0.2.4 (`evaluate=True`) | %91,82 | %92,45 | %89,55 | %91,40 | %91,27 | **%97,43** |
 | akana-core 0.10 | %90,78 | %93,14 | %89,77 | %90,39 | %90,94 | %93,14 |
@@ -168,7 +170,8 @@ kök/lemma doğruluğu; UD'de lemma, TrMor'da Oflazer kökü (08.11.2026):
 | lemmaturk 0.1 | %77,56 | %80,23 | %79,36 | %70,91 | %77,17 | %75,32 |
 | trnlp 0.2.3 | %74,98 | %77,53 | %78,53 | %71,13 | %75,63 | %76,09 |
 
-- Eğitim avantajı: lemma modeli BOUN/Kenet/Penn eğitim bölümlerini, derin kök modeli TrMor'u gördü.
+- \* TrMor sütunu önceki lemma modeliyle; yeni modelde yeniden ölçülmedi.
+- Eğitim avantajı: lemma modeli BOUN/Kenet/Penn eğitim ve geliştirme bölümlerini, derin kök modeli TrMor'u gördü.
   IMST lemma modelinin eğitiminde yok. Stanza ve Trankit IMST ile eğitilmiştir. VNLP TrMor ile
   eğitilmiştir; bölümü bizimkinden farklı olabileceği için TrMor sayısında sızıntı olabilir.
 - Snowball kök kesicidir, lemma üretmez; bu ölçütte %55-58 (aramadaki kıyas için bkz. Tantivy).
@@ -199,5 +202,5 @@ cd python && uvx maturin build --release -o ../target/wheels
 ```
 
 API için bkz. `python/README.md`. TrMor kelime listesinde, tek çekirdek, Python'dan (`kiyas/python_hiz.py`):
-tek kelime 95 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` 91 bin token/sn: bölütleme, kök ve
+tek kelime 93 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` 74 bin token/sn: bölütleme, kök ve
 lemma seçimi birlikte; akana `Disambiguator` ~75 bin token/sn (hazır bölünmüş cümle, tek seçim).

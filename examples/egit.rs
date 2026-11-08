@@ -5,11 +5,11 @@
 //! Oflazer çözümlemesinin kökü (kiyas/olc.py ile aynı normalleştirme). Model `data/secim.bin`'e
 //! yazılır; ölçüt harf tokenlarında seçilen kökün doğruluğu.
 //!
-//! UD lemma modeli: `CIKTI=data/lemma.bin cargo run --release --example egit -- ud
-//! veri/ud/BOUN-train.conllu,… veri/ud/BOUN-dev.conllu,…` (altın UD LEMMA sütunu).
+//! UD lemma modeli: `ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release --example egit -- ud
+//! <train,dev dosyaları> <dev dosyaları> 10` (altın UD LEMMA sütunu).
 
 use kokek::Analiz;
-use kokek::secim::{Cumle, Model, ozellikler};
+use kokek::secim::{Cumle, Model, OzellikFn, ozellikler, ozellikler_lemma};
 use std::collections::HashMap;
 
 thread_local! {
@@ -17,10 +17,20 @@ thread_local! {
     static LEMMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+fn ozellik_fn() -> OzellikFn {
+    if LEMMA.with(|l| l.get()) {
+        ozellikler_lemma
+    } else {
+        ozellikler
+    }
+}
+
 struct Ornek {
     kelimeler: Vec<String>,
     altin: Vec<Option<String>>,
     adaylar: Vec<Vec<Analiz>>,
+    /// Kaynak ağaç bankası (alan uyarlaması için).
+    alan: usize,
 }
 
 fn norm(k: &str) -> String {
@@ -54,18 +64,17 @@ fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
                 let adaylar = k
                     .iter()
                     .zip(&a)
-                    .map(|(w, g): (&String, &Option<String>)| {
-                        if g.is_some() {
-                            c.cozumle(w)
-                        } else {
-                            Vec::new()
-                        }
+                    .map(|(w, g): (&String, &Option<String>)| match g {
+                        Some(_) if LEMMA.with(|l| l.get()) => c.lemma_adaylari(w),
+                        Some(_) => c.cozumle(w),
+                        None => Vec::new(),
                     })
                     .collect();
                 v.push(Ornek {
                     kelimeler: k.clone(),
                     altin: a.clone(),
                     adaylar,
+                    alan: 0,
                 });
             }
         } else if !s.starts_with('<') {
@@ -154,6 +163,7 @@ fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
                 kelimeler: k,
                 altin: a,
                 adaylar,
+                alan: 0,
             });
         }
     }
@@ -164,8 +174,9 @@ fn olc(m: &Model, ornekler: &[&Ornek]) -> (f64, f64, f64) {
     let (mut n, mut ilk, mut model, mut tavan) = (0usize, 0usize, 0usize, 0usize);
     for o in ornekler {
         let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
-        let c = Cumle::new(&ham);
-        let secim = m.sec(&c, &o.adaylar);
+        let mut c = Cumle::new(&ham);
+        c.turleri_kur(&o.adaylar);
+        let secim = m.sec_ile(&c, &o.adaylar, ozellik_fn());
         for (i, g) in o.altin.iter().enumerate() {
             let Some(g) = g else { continue };
             n += 1;
@@ -186,8 +197,17 @@ fn main() {
     // UD lemma modeli: `egit ud egitim1,egitim2 gelistirme1,gelistirme2 [tur]` (test yok, UD ile ölç).
     let ud_mod = a[1] == "ud";
     LEMMA.with(|l| l.set(ud_mod));
-    let ud_oku =
-        |yollar: &str| -> Vec<Ornek> { yollar.split(',').flat_map(|y| oku_ud(y, &c)).collect() };
+    let ud_oku = |yollar: &str| -> Vec<Ornek> {
+        yollar
+            .split(',')
+            .enumerate()
+            .flat_map(|(alan, y)| {
+                let mut v = oku_ud(y, &c);
+                v.iter_mut().for_each(|o| o.alan = alan);
+                v
+            })
+            .collect()
+    };
     let (ornekler, ud_gelistirme) = if ud_mod {
         (ud_oku(&a[2]), ud_oku(&a[3]))
     } else {
@@ -222,6 +242,10 @@ fn main() {
         test.len()
     );
     let mut e = Egitici::default();
+    // Alan uyarlaması (ALAN=1): ağaç bankası başına ek ağırlıklar çelişen uzlaşımı emer; modele
+    // yalnız ortak ağırlıklar yazılır (Daumé 2007).
+    let alan_ac = std::env::var("ALAN").is_ok();
+    let mut alanlar: Vec<HashMap<u64, f32>> = vec![HashMap::new(); 8];
     let mut f = Vec::new();
     let mut g = Vec::new();
     let mut tohum: u64 = 7;
@@ -236,7 +260,9 @@ fn main() {
         }
         for o in &egitim {
             let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
-            let cu = Cumle::new(&ham);
+            let mut cu = Cumle::new(&ham);
+            cu.turleri_kur(&o.adaylar);
+            let oz = ozellik_fn();
             let mut onceki: Option<&Analiz> = None;
             for (i, ad) in o.adaylar.iter().enumerate() {
                 e.c += 1.0;
@@ -245,9 +271,12 @@ fn main() {
                     continue;
                 }
                 let skor = |a: &Analiz, f: &mut Vec<u64>| {
-                    ozellikler(&cu, i, a, onceki, f);
+                    oz(&cu, i, a, onceki, f);
                     f.iter()
-                        .map(|k| e.w.get(k).copied().unwrap_or(0.0))
+                        .map(|k| {
+                            e.w.get(k).copied().unwrap_or(0.0)
+                                + alanlar[o.alan].get(k).copied().unwrap_or(0.0)
+                        })
                         .sum::<f32>()
                 };
                 let en = |ad: &[Analiz], filtre: &dyn Fn(&Analiz) -> bool, f: &mut Vec<u64>| {
@@ -263,10 +292,18 @@ fn main() {
                 let dogru_k = altin.and_then(|g| en(ad, &|a| dogru(a, g), &mut f));
                 match dogru_k {
                     Some(d) if !dogru(&ad[tahmin], altin.unwrap()) => {
-                        ozellikler(&cu, i, &ad[d], onceki, &mut f);
-                        ozellikler(&cu, i, &ad[tahmin], onceki, &mut g);
+                        oz(&cu, i, &ad[d], onceki, &mut f);
+                        oz(&cu, i, &ad[tahmin], onceki, &mut g);
                         e.guncelle(&f, 1.0);
                         e.guncelle(&g, -1.0);
+                        if alan_ac {
+                            for k in &f {
+                                *alanlar[o.alan].entry(*k).or_default() += 1.0;
+                            }
+                            for k in &g {
+                                *alanlar[o.alan].entry(*k).or_default() -= 1.0;
+                            }
+                        }
                         onceki = Some(&ad[d]);
                     }
                     Some(d) => {
@@ -321,7 +358,9 @@ fn main() {
                 let mut h = String::new();
                 for x in &o {
                     let ham: Vec<&str> = x.kelimeler.iter().map(String::as_str).collect();
-                    let sec = m.sec(&Cumle::new(&ham), &x.adaylar);
+                    let mut cu = Cumle::new(&ham);
+                    cu.turleri_kur(&x.adaylar);
+                    let sec = m.sec_ile(&cu, &x.adaylar, ozellik_fn());
                     for (i, g) in x.altin.iter().enumerate() {
                         let (Some(g), Some(s)) = (g, sec[i]) else {
                             continue;
