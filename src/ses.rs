@@ -126,14 +126,16 @@ pub fn sapkali_mi(c: char) -> bool {
 
 /// Küçük harfli metnin şapkalarını atar (â → a). Harf sayısı değişmez.
 pub fn sapkasiz(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'â' => 'a',
-            'î' => 'i',
-            'û' => 'u',
-            c => c,
-        })
-        .collect()
+    s.chars().map(sapkasiz_harf).collect()
+}
+
+pub fn sapkasiz_harf(c: char) -> char {
+    match c {
+        'â' => 'a',
+        'î' => 'i',
+        'û' => 'u',
+        c => c,
+    }
 }
 
 /// Ekin yüzeye dökülmesi için önceki metnin durumu.
@@ -189,25 +191,53 @@ pub fn dok(kalip: &str, b: Baglam) -> String {
     cikti
 }
 
-/// Ön eleme: kalıbın ilk yazılan harfi `kalan`ın ilk baytıyla (`k0`) tutabilir mi. Yanlış
-/// `true` zararsız (tam eşleştirme karar verir), `false` kesin. Geçişlerin çoğu burada düşer.
-#[inline(always)]
-pub fn olabilir(kalip: &str, b: Baglam, k0: Option<u8>) -> bool {
-    let ilk = kalip.as_bytes()[0];
-    match ilk {
-        // Düz ünsüz koşulsuz yazılır.
-        b'b'..=b'z' if !matches!(ilk, b'e' | b'i' | b'o' | b'u') => k0 == Some(ilk),
-        b'D' => matches!(k0, Some(b'd' | b't')),
-        // Ünsüzden sonra ilk A/I yazılır: uyumlu ünlü olmalı.
-        b'A' if !unlu_mu(b.son) => k0 == Some(if kalin_mi(b.unlu) { b'a' } else { b'e' }),
-        b'I' if !unlu_mu(b.son) => match (kalin_mi(b.unlu), yuvarlak_mi(b.unlu)) {
-            // ı, ü iki baytlı: ilk baytları 0xC4 / 0xC3.
-            (true, false) => k0 == Some(0xC4),
-            (false, false) => k0 == Some(b'i'),
-            (true, true) => k0 == Some(b'u'),
-            (false, true) => k0 == Some(0xC3),
-        },
-        _ => true,
+/// Ön eleme: kalıbın ilk yazılan harfi `kalan`ın ilk baytıyla tutabilir mi. Yanlış `true`
+/// zararsız (tam eşleştirme karar verir), `false` kesin. Geçişlerin çoğu burada düşer; bağlama
+/// bağlı beklenen baytlar arama adımı başına bir kez hesaplanır.
+#[derive(Clone, Copy)]
+pub struct OnEleme {
+    k0: Option<u8>,
+    /// Ünsüzden sonra ilk `A` / `I` yazılır: beklenen ilk bayt.
+    a: Option<u8>,
+    i: Option<u8>,
+}
+
+impl OnEleme {
+    pub fn new(b: Baglam, kalan: &str) -> Self {
+        let (a, i) = if unlu_mu(b.son) {
+            (None, None)
+        } else {
+            (
+                Some(if kalin_mi(b.unlu) { b'a' } else { b'e' }),
+                // ı, ü iki baytlı: ilk baytları 0xC4 / 0xC3.
+                Some(match (kalin_mi(b.unlu), yuvarlak_mi(b.unlu)) {
+                    (true, false) => 0xC4,
+                    (false, false) => b'i',
+                    (true, true) => b'u',
+                    (false, true) => 0xC3,
+                }),
+            )
+        };
+        OnEleme {
+            k0: kalan.as_bytes().first().copied(),
+            a,
+            i,
+        }
+    }
+
+    #[inline(always)]
+    pub fn olabilir(self, kalip: &str) -> bool {
+        let ilk = kalip.as_bytes()[0];
+        match ilk {
+            // Düz ünsüz koşulsuz yazılır.
+            b'b'..=b'd' | b'f'..=b'h' | b'j'..=b'n' | b'p'..=b't' | b'v'..=b'z' => {
+                self.k0 == Some(ilk)
+            }
+            b'D' => matches!(self.k0, Some(b'd' | b't')),
+            b'A' => self.a.is_none() || self.k0 == self.a,
+            b'I' => self.i.is_none() || self.k0 == self.i,
+            _ => true,
+        }
     }
 }
 

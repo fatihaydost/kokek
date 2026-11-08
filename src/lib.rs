@@ -425,12 +425,12 @@ fn ara<'w>(
     };
     let mut gs = havuz.pop().unwrap_or_default();
     gecisler(d, kok, h_simdi, &mut gs);
-    let k0 = kalan.as_bytes().first().copied();
+    let eleme = ses::OnEleme::new(b, kalan);
     for &(kimlik, kalip, sonraki) in &gs {
         // Önce yüzey: geçişlerin çoğu ilk harfte düşer, geçmişi boşuna kurmayalım.
         let (bayt, b2) = if kalip.is_empty() {
             (0, b)
-        } else if !ses::olabilir(kalip, b, k0) {
+        } else if !eleme.olabilir(kalip) {
             continue;
         } else {
             match eslestir(kalip, b, kalan) {
