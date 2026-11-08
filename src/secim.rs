@@ -242,6 +242,168 @@ pub fn ozellikler_lemma(
     ]);
 }
 
+/// UD evrensel sözcük türleri.
+pub const UPOS: [&str; 17] = [
+    "ADJ", "ADP", "ADV", "AUX", "CCONJ", "DET", "INTJ", "NOUN", "NUM", "PART", "PRON", "PROPN",
+    "PUNCT", "SCONJ", "SYM", "VERB", "X",
+];
+
+/// Kelimenin biçimi: rakam, noktalama, büyük harf, küçük harf.
+fn sekil(w: &str) -> u64 {
+    let mut h = w.chars();
+    match h.next() {
+        Some(c) if c.is_ascii_digit() => 1,
+        Some(c) if !c.is_alphanumeric() => 2,
+        Some(c) if c.is_uppercase() => {
+            if h.all(|x| !x.is_lowercase()) {
+                3
+            } else {
+                4
+            }
+        }
+        _ => 5,
+    }
+}
+
+/// UPOS etiketleyici özellikleri (etiketten bağımsız; `upos_anahtar` etiketle birleştirir).
+/// `kok`: kök modelinin seçtiği çözümleme; `t1`, `t2`: soldaki iki etiket.
+pub fn upos_ozellikleri(
+    c: &Cumle,
+    i: usize,
+    kok: Option<&Analiz>,
+    t1: u64,
+    t2: u64,
+    f: &mut Vec<u64>,
+) {
+    f.clear();
+    let [w, w2, w3, w4] = c.parca[i];
+    let bi = sekil(c.ham[i]);
+    let m = c.turler[i];
+    let ilk = u64::from(i == 0);
+    let (p, p3, pm) = i.checked_sub(1).map_or((BAS, BAS, BAS), |j| {
+        (c.parca[j][0], c.parca[j][2], c.turler[j])
+    });
+    let (n, n3, nm) = c
+        .parca
+        .get(i + 1)
+        .map_or((SON, SON, SON), |x| (x[0], x[2], c.turler[i + 1]));
+    let (kt, kson, kr, kd, ks) = kok.map_or((0, 0, 0, 0, 7), |a| {
+        let d = a.ekler.iter().fold(0u64, |s, e| {
+            (s.rotate_left(5) ^ fx(e.kimlik)).wrapping_mul(CARPAN)
+        });
+        (
+            tur_no(a.tur),
+            son_ek(a),
+            fx(&a.kok),
+            d,
+            a.ekler.len().min(6) as u64,
+        )
+    });
+    let uz = c.kucuk[i].chars().count().min(12) as u64;
+    f.extend([
+        h(100, &[]),
+        h(101, &[w]),
+        h(102, &[w2]),
+        h(103, &[w3]),
+        h(104, &[w4]),
+        h(105, &[bi]),
+        h(106, &[bi, ilk]),
+        h(107, &[uz]),
+        h(108, &[m]),
+        h(109, &[kt]),
+        h(110, &[kson]),
+        h(111, &[kr]),
+        h(112, &[kd]),
+        h(113, &[ks, kt]),
+        h(114, &[kt, kson]),
+        h(115, &[m, kson]),
+        h(116, &[m, w3]),
+        h(117, &[p]),
+        h(118, &[p3]),
+        h(119, &[pm]),
+        h(120, &[n]),
+        h(121, &[n3]),
+        h(122, &[nm]),
+        h(123, &[t1]),
+        h(124, &[t1, t2]),
+        h(125, &[t1, w]),
+        h(126, &[t1, w3]),
+        h(127, &[t1, m]),
+        h(128, &[t1, kson]),
+        h(129, &[m, nm]),
+        h(130, &[w, n]),
+        h(131, &[p, w]),
+    ]);
+}
+
+/// Özellik + etiket → ağırlık anahtarı: alt 5 bit etiket, üst bitler özellik.
+#[inline]
+pub fn upos_anahtar(f: u64, etiket: usize) -> u64 {
+    (f & !31) | etiket as u64
+}
+
+/// UPOS modeli: özellik başına (etiket, ağırlık) listesi; her özellik tek aramayla okunur.
+#[derive(Default)]
+pub struct UposModel(HizliMap<u64, Vec<(u8, f32)>>);
+
+impl UposModel {
+    pub fn modelden(m: &Model) -> Self {
+        let mut v = HizliMap::<u64, Vec<(u8, f32)>>::default();
+        for (&k, &w) in &m.agirlik {
+            v.entry(k & !31).or_default().push(((k & 31) as u8, w));
+        }
+        UposModel(v)
+    }
+
+    /// Soldan sağa UPOS seçimi; `kok` kök modelinin seçimleri, `c.turler` hazır olmalı.
+    pub fn sec(&self, c: &Cumle, kok: &[Option<Analiz>]) -> Vec<usize> {
+        let (mut t1, mut t2) = (BAS, BAS);
+        let mut f = Vec::new();
+        let mut v = Vec::with_capacity(kok.len());
+        for (i, a) in kok.iter().enumerate() {
+            upos_ozellikleri(c, i, a.as_ref(), t1, t2, &mut f);
+            let mut s = [0f32; UPOS.len()];
+            for k in &f {
+                for &(y, w) in self.0.get(&(k & !31)).map_or(&[][..], Vec::as_slice) {
+                    s[y as usize] += w;
+                }
+            }
+            let en = (0..UPOS.len()).fold(0, |e, y| if s[y] > s[e] { y } else { e });
+            v.push(en);
+            (t1, t2) = (en as u64 + 1, t1);
+        }
+        v
+    }
+}
+
+/// Ortalamalı perceptron eğiticisi: w ağırlık, u adım ağırlıklı toplam; ortalama = w - u / c.
+#[derive(Default)]
+pub struct Egitici {
+    pub w: HizliMap<u64, f32>,
+    pub u: HizliMap<u64, f32>,
+    pub c: f32,
+}
+
+impl Egitici {
+    pub fn guncelle(&mut self, f: impl IntoIterator<Item = u64>, d: f32) {
+        for k in f {
+            *self.w.entry(k).or_default() += d;
+            *self.u.entry(k).or_default() += self.c * d;
+        }
+    }
+
+    pub fn model(&self) -> Model {
+        let mut m = Model::default();
+        for (k, w) in &self.w {
+            let a = w - self.u[k] / self.c.max(1.0);
+            if a != 0.0 {
+                m.agirlik.insert(*k, a);
+            }
+        }
+        m
+    }
+}
+
 /// Özellik çıkarıcı imzası.
 pub type OzellikFn = fn(&Cumle, usize, &Analiz, Option<&Analiz>, &mut Vec<u64>);
 

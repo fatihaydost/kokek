@@ -48,10 +48,30 @@ fn secim_modeli() -> &'static secim::Model {
     MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/secim.bin")))
 }
 
+/// Gömülü UPOS modeli.
+fn upos_modeli() -> &'static secim::UposModel {
+    static MODEL: std::sync::OnceLock<secim::UposModel> = std::sync::OnceLock::new();
+    MODEL.get_or_init(|| {
+        secim::UposModel::modelden(&secim::Model::baytlardan(include_bytes!(
+            "../data/upos.bin"
+        )))
+    })
+}
+
 /// Gömülü UD lemma modeli.
 fn lemma_modeli() -> &'static secim::Model {
     static MODEL: std::sync::OnceLock<secim::Model> = std::sync::OnceLock::new();
     MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/lemma.bin")))
+}
+
+/// `Cozumleyici::cumle_tam` sonucu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Okuma {
+    /// UPOS'la uyumlu çözümleme (kök en derin sözlük kökü); çözülemeyen kelimede `None`.
+    pub analiz: Option<Analiz>,
+    /// UD tarzı lemma adayı (`kok` alanı lemmadır).
+    pub lemma: Option<Analiz>,
+    pub upos: &'static str,
 }
 
 pub struct Cozumleyici {
@@ -105,8 +125,9 @@ impl Cozumleyici {
         lemma_adaylari(kelime, &self.cozumle(kelime))
     }
 
-    /// `cumle` ve `cumle_lemma` birlikte; kelimeler bir kez çözümlenir.
-    pub fn cumle_kok_lemma(&self, kelimeler: &[&str]) -> Vec<(Option<Analiz>, Option<Analiz>)> {
+    /// Kök, lemma ve UPOS birlikte; kelimeler bir kez çözümlenir. `analiz`, kök modelinin seçtiği
+    /// kökün UPOS'la uyumlu okumasıdır (`kısa`: ADJ ise sıfat).
+    pub fn cumle_tam(&self, kelimeler: &[&str]) -> Vec<Okuma> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
         let lemma: Vec<Vec<Analiz>> = kelimeler
             .iter()
@@ -114,16 +135,40 @@ impl Cozumleyici {
             .map(|(w, a)| lemma_adaylari(w, a))
             .collect();
         let mut c = secim::Cumle::new(kelimeler);
-        c.turleri_kur(&lemma); // aday türleri lemma modelinin girdisi; kök modeli kullanmaz
+        c.turleri_kur(&lemma); // aday türleri lemma ve UPOS modellerinin girdisi
         let ks = secim_modeli().sec(&c, &adaylar);
         let ls = lemma_modeli().sec_ile(&c, &lemma, secim::ozellikler_lemma);
-        adaylar
-            .into_iter()
-            .zip(ks)
+        let kok: Vec<Option<Analiz>> = adaylar
+            .iter()
+            .zip(&ks)
+            .map(|(a, k)| k.map(|k| a[k].clone()))
+            .collect();
+        let up = upos_modeli().sec(&c, &kok);
+        kok.into_iter()
+            .zip(adaylar)
             .zip(lemma.into_iter().zip(ls))
-            .map(|((mut a, k), (mut l, s))| {
-                (k.map(|k| a.swap_remove(k)), s.map(|s| l.swap_remove(s)))
+            .zip(up)
+            .map(|(((k, ad), (mut l, s)), y)| {
+                let upos = secim::UPOS[y];
+                let analiz = k.map(|k| {
+                    ad.into_iter()
+                        .find(|a| a.kok == k.kok && tur_uyumlu(a.tur, upos))
+                        .unwrap_or(k)
+                });
+                Okuma {
+                    analiz,
+                    lemma: s.map(|s| l.swap_remove(s)),
+                    upos,
+                }
             })
+            .collect()
+    }
+
+    /// Cümledeki her token'ın UD evrensel sözcük türü (`secim::UPOS`).
+    pub fn cumle_upos(&self, kelimeler: &[&str]) -> Vec<&'static str> {
+        self.cumle_tam(kelimeler)
+            .into_iter()
+            .map(|o| o.upos)
             .collect()
     }
 
@@ -381,6 +426,25 @@ fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> {
         );
     }
     v
+}
+
+/// Sözlük türü UPOS etiketiyle uyumlu mu.
+pub fn tur_uyumlu(t: Tur, upos: &str) -> bool {
+    match upos {
+        "NOUN" => t == Tur::Isim,
+        "PROPN" => t == Tur::OzelIsim,
+        "ADJ" => t == Tur::Sifat,
+        "VERB" | "AUX" => t == Tur::Fiil,
+        "ADV" => t == Tur::Zarf,
+        "PRON" => matches!(t, Tur::Zamir(_)),
+        "NUM" => t == Tur::Sayi,
+        "ADP" => t == Tur::Edat,
+        "CCONJ" | "SCONJ" => t == Tur::Baglac,
+        "DET" => t == Tur::Belirleyici,
+        "INTJ" => t == Tur::Unlem,
+        "PART" => t == Tur::Soru,
+        _ => false,
+    }
 }
 
 fn kesme_mi(c: char) -> bool {

@@ -393,10 +393,20 @@ fn rakamli_sozcukler() {
 }
 
 #[test]
-fn kok_lemma_birlikte_ayni() {
+fn cumle_tam_tutarli() {
     let k = ["Çocuk", "yüzünü", "yıkadı", "artışla", ".", "Xyzzy"];
     let (a, b) = (c().cumle(&k), c().cumle_lemma(&k));
-    let ikisi = c().cumle_kok_lemma(&k);
-    assert_eq!(ikisi.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), a);
-    assert_eq!(ikisi.iter().map(|x| x.1.clone()).collect::<Vec<_>>(), b);
+    let t = c().cumle_tam(&k);
+    let kok = |x: &Option<kokek::Analiz>| x.as_ref().map(|a| a.kok.clone());
+    assert_eq!(
+        t.iter().map(|x| kok(&x.analiz)).collect::<Vec<_>>(),
+        a.iter().map(kok).collect::<Vec<_>>()
+    );
+    assert_eq!(t.iter().map(|x| x.lemma.clone()).collect::<Vec<_>>(), b);
+    assert_eq!(t[2].upos, "VERB");
+    assert_eq!(t[4].upos, "PUNCT");
+    // Okuma UPOS'la uyumlu seçilir: "kısa yol"daki kısa sıfat.
+    let s = c().cumle_tam(&["kısa", "bir", "yol", "seçti", "."]);
+    assert_eq!(s[0].upos, "ADJ");
+    assert_eq!(s[0].analiz.as_ref().unwrap().tur, kokek::sozluk::Tur::Sifat);
 }

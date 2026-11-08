@@ -24,3 +24,6 @@ CC BY-SA 4.0 koşullarıyla dağıtılır (kodun MIT/Apache-2.0 lisansından ayr
   https://github.com/UniversalDependencies/UD_Turkish-BOUN
   https://github.com/UniversalDependencies/UD_Turkish-Kenet
   https://github.com/UniversalDependencies/UD_Turkish-Penn
+
+data/upos.bin: UPOS etiketleyici modeli, aynı ağaç bankalarının (UD_Turkish-BOUN, Kenet, Penn)
+eğitim ve geliştirme bölümlerinden (examples/egit_upos.rs) eğitilmiştir; CC BY-SA 4.0.

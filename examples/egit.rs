@@ -9,7 +9,7 @@
 //! <train,dev dosyaları> <dev dosyaları> 10` (altın UD LEMMA sütunu).
 
 use kokek::Analiz;
-use kokek::secim::{Cumle, Model, OzellikFn, ozellikler, ozellikler_lemma};
+use kokek::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler, ozellikler_lemma};
 use std::collections::HashMap;
 
 thread_local! {
@@ -84,34 +84,6 @@ fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
         }
     }
     v
-}
-
-/// Ortalamalı perceptron: w ağırlık, u adım ağırlıklı toplam; ortalama = w - u / c.
-#[derive(Default)]
-struct Egitici {
-    w: HashMap<u64, f32>,
-    u: HashMap<u64, f32>,
-    c: f32,
-}
-
-impl Egitici {
-    fn guncelle(&mut self, f: &[u64], d: f32) {
-        for k in f {
-            *self.w.entry(*k).or_default() += d;
-            *self.u.entry(*k).or_default() += self.c * d;
-        }
-    }
-
-    fn model(&self) -> Model {
-        let mut m = Model::default();
-        for (k, w) in &self.w {
-            let a = w - self.u[k] / self.c.max(1.0);
-            if a != 0.0 {
-                m.agirlik.insert(*k, a);
-            }
-        }
-        m
-    }
 }
 
 /// UD CoNLL-U: çok sözcüklü token yüzeyiyle, ilk alt sözcüğün lemmasıyla (kiyas/olc.py gibi).
@@ -294,8 +266,8 @@ fn main() {
                     Some(d) if !dogru(&ad[tahmin], altin.unwrap()) => {
                         oz(&cu, i, &ad[d], onceki, &mut f);
                         oz(&cu, i, &ad[tahmin], onceki, &mut g);
-                        e.guncelle(&f, 1.0);
-                        e.guncelle(&g, -1.0);
+                        e.guncelle(f.iter().copied(), 1.0);
+                        e.guncelle(g.iter().copied(), -1.0);
                         if alan_ac {
                             for k in &f {
                                 *alanlar[o.alan].entry(*k).or_default() += 1.0;

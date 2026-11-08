@@ -29,6 +29,7 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
   seçer; `cumle_lemma` UD tarzı lemmayı.
 - Rakamlı sözcükler (`1923'te`, `5.`, `3,5'i`, `%50'si`).
 - Bölütleme: `bolutleme::parcalar`, `bolutleme::cumleler` (kısaltma, URL, e-posta, sayı biçimleri).
+- UPOS etiketleme ve okuma seçimi: `Cozumleyici::cumle_tam` kök, lemma, UPOS ve UPOS'la uyumlu okumayı birlikte verir.
 - Python: `python/` (PyO3, abi3 ≥ 3.10).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
@@ -204,3 +205,33 @@ API için bkz. `python/README.md`. TrMor kelime listesinde, tek çekirdek, Pytho
 tek kelime ~93 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` için ölçüm `cargo run --release --example
 hiz`: token başına ~63 bin işlemci komutu (bölütleme, kök ve lemma seçimi birlikte); akana `Disambiguator`
 sakin makinede ~75 bin token/sn (hazır bölünmüş cümle, tek seçim).
+
+## UPOS
+
+`python3 kiyas/upos_olc.py veri/ud/<ad>-test.conllu` (önce `cargo build --release --examples` ve
+`cd kiyas && cargo build --release`). Her ağaç bankasının test bölümünün ilk 300 cümlesi, noktalama
+dahil bütün tokenlar, tek çekirdek (08.11.2026).
+
+| Araç | BOUN | IMST | Kenet | Penn | Toplam (12.296 token) | Token/sn |
+|---|---|---|---|---|---|---|
+| **kokek** | **%89,72** | %89,68 | **%91,71** | **%92,55** | **%90,84** | ~55-68 bin |
+| Stanza 1.15 | %87,09 | %92,51 | %85,47 | %85,73 | %87,56 | ~50-80 |
+| Trankit 1.1 | %85,06 | **%94,67** | %82,97 | %83,06 | %86,18 | ~50-70 |
+| VNLP 0.2.4 | %85,17 | %90,94 | %84,43 | %82,88 | %85,74 | ~5 |
+| spaCy tr_core_news_md | %85,94 | %90,09 | %83,57 | %82,21 | %85,42 | ~230-310 |
+| akana-core 0.10 | %78,65 | %81,10 | %83,00 | %78,54 | %80,28 | ~55-70 bin |
+| Zemberek 0.17.1 | %79,02 | %80,25 | %82,46 | %76,43 | %79,60 | ~5-7 bin |
+
+Tam test bölümünde kokek: BOUN %89,86, IMST %89,31, Kenet %91,63, Penn %93,33.
+
+- **Eğitim avantajı belirleyici:** kokek BOUN, Kenet ve Penn'in eğitim/geliştirme bölümlerini gördü,
+  IMST'yi görmedi. Stanza ve Trankit IMST modeli; spaCy'nin kaynağı BOUN; VNLP dört ağaç bankasının
+  eğitim bölümlerinden eğitildi. Herkes kendi eğitim ağaç bankasında güçlü. kokek'in IMST satırı
+  bağımsızdır; Stanza ve Trankit'te bağımsız satırlar BOUN, Kenet ve Penn'dir.
+- Zemberek ve akana UD etiketi üretmiyor; satırları kendi türlerinden yaklaşık eşlemedir (SCONJ, SYM
+  ve çoğu AUX hiç üretilmez), gerçek kaliteleri bu sayılardan yüksek olabilir.
+- Trankit `posdep` bağımlılık ayrıştırmayı da yapar; hızı buna göre okunmalı.
+- `cumle_tam`'in seçtiği okumanın türü UPOS altınıyla uyumu: BOUN %75,80 → %85,70, IMST %77,79 →
+  %86,29, Kenet %77,83 → %88,62, Penn %77,55 → %88,32 (`cumle`'nin ilk okumasına karşı).
+- Model `data/upos.bin` (874 KB, CC BY-SA 4.0): `ALAN=1 ESIK=3 CIKTI=data/upos.bin cargo run --release
+  --example egit_upos -- <train,dev> <dev> 10`.

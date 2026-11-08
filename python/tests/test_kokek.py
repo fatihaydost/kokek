@@ -35,6 +35,8 @@ def test_metin_konumlar_ve_secim():
     assert w["Xyzzy"].kok is None and w["Xyzzy"].lemma == "xyzzy"
     assert w[","].kok is None and w[","].lemma is None
     assert c.metin("") == []
+    assert [k.upos for k in s[0]][-2:] == ["VERB", "PUNCT"]
+    assert w[","].upos == "PUNCT"
 
 
 def test_is_parcaciklari():

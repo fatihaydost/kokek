@@ -66,6 +66,9 @@ struct Kelime {
     kok: Option<String>,
     /// UD tarzı lemma; bilinmeyen kelimede kelimenin kendisi, noktalamada `None`.
     lemma: Option<String>,
+    /// UD evrensel sözcük türü.
+    upos: &'static str,
+    /// UPOS'la uyumlu çözümleme.
     analiz: Option<Analiz>,
 }
 
@@ -161,15 +164,16 @@ impl Cozumleyici {
                     let p = bolutleme::parcalar(cumle);
                     let k: Vec<&str> = p.iter().map(|x| x.metin).collect();
                     p.iter()
-                        .zip(self.0.cumle_kok_lemma(&k))
-                        .map(|(x, (a, l))| Kelime {
+                        .zip(self.0.cumle_tam(&k))
+                        .map(|(x, o)| Kelime {
                             metin: x.metin.to_string(),
                             bas: t[taban + x.bas],
                             son: t[taban + x.son],
                             tur: tur_yazi(x.tur),
-                            kok: a.as_ref().map(|a| a.kok.clone()),
-                            lemma: l.map(|l| l.kok),
-                            analiz: a.map(Analiz::from),
+                            kok: o.analiz.as_ref().map(|a| a.kok.clone()),
+                            lemma: o.lemma.map(|l| l.kok),
+                            upos: o.upos,
+                            analiz: o.analiz.map(Analiz::from),
                         })
                         .collect()
                 })

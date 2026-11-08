@@ -1,4 +1,4 @@
-//! Ham metin yolu ölçümü: `hiz dosya [dok]`. Her satır bölünür, `cumle_kok_lemma` çalışır; süre
+//! Ham metin yolu ölçümü: `hiz dosya [dok]`. Her satır bölünür, `cumle_tam` çalışır; süre
 //! stderr'e. `dok`: sonuçları stdout'a yazar (değişiklik öncesi/sonrası karşılaştırma için).
 use std::io::Write;
 
@@ -15,14 +15,15 @@ fn main() {
             let p = kokek::bolutleme::parcalar(cumle);
             let k: Vec<&str> = p.iter().map(|x| x.metin).collect();
             n += k.len();
-            let r = c.cumle_kok_lemma(&k);
+            let r = c.cumle_tam(&k);
             if dok {
-                for (w, (a, l)) in k.iter().zip(r) {
+                for (w, x) in k.iter().zip(r) {
                     writeln!(
                         o,
-                        "{w}\t{:?}\t{:?}",
-                        a.map(|a| a.bolutleme()),
-                        l.map(|l| l.bolutleme())
+                        "{w}\t{:?}\t{:?}\t{}",
+                        x.analiz.map(|a| a.bolutleme()),
+                        x.lemma.map(|l| l.bolutleme()),
+                        x.upos
                     )
                     .unwrap();
                 }
