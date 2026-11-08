@@ -15,9 +15,9 @@ Kullanım: python3 kiyas/olc.py  (önce: cd kiyas && cargo build --release)"""
 import os, re, subprocess, sys, time
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-VERI = os.path.join(KOK, "veri", "kiyas")
+VERI = os.path.join(KOK, "veri", "kiyas", os.environ.get("KOSU", ""))  # paralel koşu başına ayrı
 TRMOR = os.path.join(KOK, "veri", "trmor", "trmor2018.train")
-ORNEK_KELIME, ORNEK_CUMLE = 5000, 300
+ORNEK_KELIME, ORNEK_CUMLE = 2000, 300
 HARF = re.compile(r"^[^\W\d_]+(?:['’][^\W\d_]+)?$")
 
 
@@ -89,18 +89,37 @@ ARACLAR = {
                         "{kip}", "{girdi}"],
     "zeyrek": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "zeyrek", "python", "-I",
                "kiyas/python_arac.py", "zeyrek", "{kip}", "{girdi}"],
+    "Stanza 1.15 (UD IMST)": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "stanza", "python", "-I",
+                              "kiyas/python_arac.py", "stanza", "{kip}", "{girdi}"],
+    "spaCy tr_core_news_md": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "spacy>=3.8,<3.9",
+                              "--with", "https://huggingface.co/turkish-nlp-suite/tr_core_news_md/resolve/main/"
+                              "tr_core_news_md-1.0-py3-none-any.whl", "python", "-I", "kiyas/python_arac.py",
+                              "spacy", "{kip}", "{girdi}"],
+    "Snowball (kök kesici)": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "snowballstemmer",
+                              "python", "-I", "kiyas/python_arac.py", "snowball", "{kip}", "{girdi}"],
+    "VNLP 0.2.4 (evaluate)": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "vngrs-nlp",
+                              "python", "-I", "kiyas/python_arac.py", "vnlp", "{kip}", "{girdi}"],
+    "Trankit 1.1 (UD IMST)": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "trankit", "--with", "transformers<4.40", "--with", "huggingface_hub<0.26", "--with", "numpy<2",
+                              "python", "-I", "kiyas/python_arac.py", "trankit", "{kip}", "{girdi}"],
+    "trnlp 0.2.3": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "trnlp", "python", "-I",
+                    "kiyas/python_arac.py", "trnlp", "{kip}", "{girdi}"],
+    "lemmaturk 0.1": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "lemmaturk", "python", "-I",
+                      "kiyas/python_arac.py", "lemmaturk", "{kip}", "{girdi}"],
 }
-PYTHON = {"zemberek-python", "zeyrek"}
+PYTHON = {"VNLP 0.2.4 (evaluate)", "Trankit 1.1 (UD IMST)", "trnlp 0.2.3", "lemmaturk 0.1","zemberek-python", "zeyrek", "Stanza 1.15 (UD IMST)", "spaCy tr_core_news_md"}
 
 
 def calistir(arac, kip, girdi):
-    komut = ["/usr/bin/time", "-f", "BELLEK_KB=%M", "taskset", "-c", "3"]
+    cekirdek = os.environ.get("CEKIRDEK", "3")  # paralel koşularda her veri seti ayrı çekirdekte
+    komut = ["/usr/bin/time", "-f", "BELLEK_KB=%M", "taskset", "-c", cekirdek]
     komut += [x.format(kip=kip, girdi=girdi) for x in ARACLAR[arac]]
-    env = dict(os.environ, NLTK_DATA=os.path.join(KOK, "veri", "nltk"))
+    # spaCy model tekerleğinin adı (1.0) içindeki sürümle (3.4.2) tutmuyor.
+    env = dict(os.environ, NLTK_DATA=os.path.join(KOK, "veri", "nltk"), UV_SKIP_WHEEL_FILENAME_CHECK="1")
     r = subprocess.run(komut, cwd=KOK, capture_output=True, text=True, env=env)
     olcu = dict(re.findall(r"(\w+)=([\d.]+)", r.stderr))
     if "sure_s" not in olcu:
-        sys.exit(f"{arac} {kip} başarısız:\n{r.stderr[-2000:]}")
+        print(f"{arac} {kip} başarısız:\n{r.stderr[-2000:]}", file=sys.stderr)
+        return None, None
     return r.stdout.splitlines(), {k: float(v) for k, v in olcu.items()}
 
 
@@ -126,11 +145,17 @@ def main():
     print(f"{'UD ' + ' '.join(os.path.basename(y) for y in sys.argv[2:]) if ud else 'TrMor2018'}: {len(cumleler)} cümle, {sum(sayac.values())} harf tokenı, {len(tekil)} tekil kelime; "
           f"yük ortalaması {yuk:.1f}\n", file=sys.stderr)
     satirlar = []
+    secili = os.environ.get("ARAC")  # virgülle ayrılmış araç adları; yoksa hepsi
     for arac in ARACLAR:
-        ad = "ornek" if arac in PYTHON else "tam"
+        if secili and arac not in secili.split(","):
+            continue
+        # HEPSI_ORNEK=1: hızlı araçlar da Python araçlarıyla aynı cümlelerde ölçülür.
+        ad = "ornek" if arac in PYTHON or os.environ.get("HEPSI_ORNEK") else "tam"
         kf, sf, kelimeler, cl = dosyalar[ad]
         print(f"... {arac}", file=sys.stderr)
         cikti, o = calistir(arac, "aday", kf)
+        if cikti is None:
+            continue
         adaylar = {}
         for satir in cikti:
             w, _, r = satir.partition("\t")
@@ -144,6 +169,8 @@ def main():
                 kapsam += n * bool(adaylar.get(w))
                 aday += n * (a in adaylar.get(w, ()))
         cikti_s, o_s = calistir(arac, "cumle", sf)
+        if cikti_s is None:
+            continue
         dogru = say = 0
         for c, secim in zip(cl, cikti_s):
             secim = secim.split(" ")

@@ -143,3 +143,32 @@ TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf to
 - Kelime başına işlemci komutu (aday kipi): kokek ~74 bin, akana ~83 bin.
 - Altın kök Oflazer'in adlandırmasıdır; Zemberek tabanlı bütün araçlar aynı farkı taşır.
 - zemberek-python cümle kipinde metni kendisi böldüğü için token eşleşmesi tutmadı.
+
+### Bütün araçlar, aynı cümleler
+
+Sinirsel ve Python araçları yavaş olduğu için her veri setinin test bölümünden ilk 300 cümlede
+ölçüldü; hızlı araçlar da aynı cümlelerde (`HEPSI_ORNEK=1 python3 kiyas/olc.py ...`). Seçilen
+kök/lemma doğruluğu; UD'de lemma, TrMor'da Oflazer kökü (08.11.2026):
+
+| Araç | BOUN | IMST | Kenet | Penn | UD toplam (10.101 token) | TrMor (2.334 token) |
+|---|---|---|---|---|---|---|
+| **kokek (lemma)** | **%93,62** | **%94,05** | **%93,01** | %91,40 | **%93,07** | %90,40 |
+| kokek (derin kök) | %91,73 | %92,72 | %88,68 | %88,38 | %90,42 | %96,40 |
+| VNLP 0.2.4 (`evaluate=True`) | %91,82 | %92,45 | %89,55 | %91,40 | %91,27 | **%97,43** |
+| akana-core 0.10 | %90,78 | %93,14 | %89,77 | %90,39 | %90,94 | %93,14 |
+| Zemberek 0.17.1 | %91,43 | %92,77 | %89,44 | %87,88 | %90,43 | %94,56 |
+| zemberek-python | %91,40 | %92,72 | %89,44 | %87,88 | %90,41 | %94,52 |
+| Stanza 1.15 (IMST modeli) | %90,81 | %92,77 | %87,07 | %85,41 | %89,08 | %88,39 |
+| zeyrek | %83,65 | %87,41 | %83,72 | %80,97 | %83,90 | %87,15 |
+| Trankit 1.1 (IMST modeli) | %79,22 | %90,85 | %75,94 | %76,40 | %80,26 | %77,55 |
+| spaCy tr_core_news_md | %81,82 | %77,30 | %77,33 | %80,24 | %79,32 | %78,45 |
+| lemmaturk 0.1 | %77,56 | %80,23 | %79,36 | %70,91 | %77,17 | %75,32 |
+| trnlp 0.2.3 | %74,98 | %77,53 | %78,53 | %71,13 | %75,63 | %76,09 |
+
+- Eğitim avantajı: lemma modeli BOUN/Kenet/Penn eğitim bölümlerini, derin kök modeli TrMor'u gördü.
+  IMST lemma modelinin eğitiminde yok. Stanza ve Trankit IMST ile eğitilmiştir. VNLP TrMor ile
+  eğitilmiştir; bölümü bizimkinden farklı olabileceği için TrMor sayısında sızıntı olabilir.
+- Snowball kök kesicidir, lemma üretmez; bu ölçütte %55-58 (aramadaki kıyas için bkz. Tantivy).
+- Cümlede token/sn (paralel koşu, kabaca): VNLP ~8, Stanza ~30, spaCy ~225, Trankit ~130.
+- Kurulum notları: Trankit `transformers<4.40`, `huggingface_hub<0.26`, `numpy<2` ister, modeli
+  `uonlp/trankit` yansısından alınır; VNLP AGPL, trnlp GPL (yalnız ölçüm, kod alınmadı).
