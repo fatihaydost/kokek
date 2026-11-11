@@ -1,0 +1,39 @@
+{
+  "name": "kokek-wasm",
+  "version": "0.1.0",
+  "description": "Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal belirsizlik giderici (bağımlılıksız WebAssembly ES modülü)",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./kokek.js",
+  "module": "./kokek.js",
+  "types": "./kokek.d.ts",
+  "exports": {
+    ".": {
+      "types": "./kokek.d.ts",
+      "default": "./kokek.js"
+    },
+    "./kokek_wasm.wasm": "./kokek_wasm.wasm"
+  },
+  "files": [
+    "kokek.js",
+    "kokek.d.ts",
+    "kokek_wasm.wasm"
+  ],
+  "scripts": {
+    "test": "node --test test_kokek.mjs"
+  },
+  "sideEffects": false,
+  "keywords": [
+    "turkish",
+    "turkce",
+    "morphology",
+    "morfoloji",
+    "stemmer",
+    "nlp",
+    "search",
+    "wasm"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

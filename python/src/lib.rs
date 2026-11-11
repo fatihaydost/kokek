@@ -168,6 +168,46 @@ fn cumleler(py: Python<'_>, metin: &str) -> Vec<String> {
 #[pyclass(frozen)]
 struct Cozumleyici(kokek_cekirdek::Cozumleyici);
 
+impl Cozumleyici {
+    fn kelime_cozumle(&self, kelime: &str) -> Vec<Analiz> {
+        self.0
+            .cozumle(kelime)
+            .into_iter()
+            .map(Analiz::from)
+            .collect()
+    }
+
+    fn metin_cozumle(&self, metin: &str) -> Vec<Vec<Kelime>> {
+        let mut imlec = BaytKarakterImleci::yeni(metin);
+        bolutleme::cumleler(metin)
+            .into_iter()
+            .map(|cumle| {
+                let cumle_bas = dilim_bayt_konumu(metin, cumle);
+                let parca_listesi = bolutleme::parcalar(cumle);
+                let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.metin).collect();
+                parca_listesi
+                    .into_iter()
+                    .zip(self.0.cumle_tam(&yuzeyler))
+                    .map(|(x, o)| {
+                        let bas = imlec.cevir(cumle_bas + x.bas);
+                        let son = imlec.cevir(cumle_bas + x.son);
+                        Kelime {
+                            metin: x.metin.to_string(),
+                            bas,
+                            son,
+                            tur: tur_yazi(x.tur),
+                            kok: o.analiz.as_ref().map(|a| a.kok.clone()),
+                            lemma: o.lemma.map(|l| l.kok),
+                            upos: o.upos,
+                            analiz: o.analiz.map(Analiz::from),
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
 #[pymethods]
 impl Cozumleyici {
     #[new]
@@ -177,46 +217,22 @@ impl Cozumleyici {
 
     /// Kelimenin olası bütün çözümlemeleri.
     fn cozumle(&self, py: Python<'_>, kelime: &str) -> Vec<Analiz> {
-        py.detach(|| {
-            self.0
-                .cozumle(kelime)
-                .into_iter()
-                .map(Analiz::from)
-                .collect()
-        })
+        py.detach(|| self.kelime_cozumle(kelime))
+    }
+
+    /// Kelime listesini tek GIL bırakma geçişiyle topluca çözümler.
+    fn cozumle_toplu(&self, py: Python<'_>, kelimeler: Vec<String>) -> Vec<Vec<Analiz>> {
+        py.detach(|| kelimeler.iter().map(|k| self.kelime_cozumle(k)).collect())
     }
 
     /// Ham metni çözümler: cümle listesi, her cümle `Kelime` listesi (belirsizlik giderilmiş).
     fn metin(&self, py: Python<'_>, metin: &str) -> Vec<Vec<Kelime>> {
-        py.detach(|| {
-            let mut imlec = BaytKarakterImleci::yeni(metin);
-            bolutleme::cumleler(metin)
-                .into_iter()
-                .map(|cumle| {
-                    let cumle_bas = dilim_bayt_konumu(metin, cumle);
-                    let parca_listesi = bolutleme::parcalar(cumle);
-                    let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.metin).collect();
-                    parca_listesi
-                        .into_iter()
-                        .zip(self.0.cumle_tam(&yuzeyler))
-                        .map(|(x, o)| {
-                            let bas = imlec.cevir(cumle_bas + x.bas);
-                            let son = imlec.cevir(cumle_bas + x.son);
-                            Kelime {
-                                metin: x.metin.to_string(),
-                                bas,
-                                son,
-                                tur: tur_yazi(x.tur),
-                                kok: o.analiz.as_ref().map(|a| a.kok.clone()),
-                                lemma: o.lemma.map(|l| l.kok),
-                                upos: o.upos,
-                                analiz: o.analiz.map(Analiz::from),
-                            }
-                        })
-                        .collect()
-                })
-                .collect()
-        })
+        py.detach(|| self.metin_cozumle(metin))
+    }
+
+    /// Metin listesini tek GIL bırakma geçişiyle topluca çözümler.
+    fn metin_toplu(&self, py: Python<'_>, metinler: Vec<String>) -> Vec<Vec<Vec<Kelime>>> {
+        py.detach(|| metinler.iter().map(|m| self.metin_cozumle(m)).collect())
     }
 }
 

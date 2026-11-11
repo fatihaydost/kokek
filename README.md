@@ -208,25 +208,36 @@ biten UD örneklerinde sınır kurtarılamadığı için duyarlılık her araçt
 cd python && uvx maturin build --release -o ../target/wheels
 ```
 
-API ve lisans ayrıntıları için bkz. `python/README.md`. Karakter konumları (`bas`, `son`)
-`BaytKarakterImleci` ile tek geçişte ve `O(1)` ek bellekle hesaplanır (`metin[k.bas:k.son] == k.metin`);
-pakete gömülü `lemma.bin` ve `upos.bin` ağırlıkları CC BY-SA 4.0 lisanslıdır (`NOTICE`).
+API ve lisans ayrıntıları için bkz. `python/README.md`. Tekerlek PEP 561 tip bildirimlerini
+(`__init__.pyi`, `py.typed`) ve tek GIL bırakma geçişli toplu metotları (`cozumle_toplu`,
+`metin_toplu`) içerir; karakter konumları (`bas`, `son`) `BaytKarakterImleci` ile `O(1)` ek
+bellekle hesaplanır (`metin[k.bas:k.son] == k.metin`). Pakete gömülü `lemma.bin` ve `upos.bin`
+ağırlıkları CC BY-SA 4.0 lisanslıdır (`NOTICE`).
 TrMor kelime listesinde, tek çekirdek, Python'dan (`kiyas/python_hiz.py`):
 tek kelime ~93 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` için ölçüm `cargo run --release --example
 hiz`: token başına ~63 bin işlemci komutu (bölütleme, kök ve lemma seçimi birlikte); akana `Disambiguator`
 sakin makinede ~75 bin token/sn (hazır bölünmüş cümle, tek seçim).
 
-## Tarayıcı (WASM C ABI)
+## Tarayıcı ve Node.js (WASM)
 
 ```bash
 ./tools/wasm.sh
 python3 -m http.server -d demo 8080
 ```
 
-`kokek-wasm` (`wasm/`), `wasm-bindgen` kullanmadan düz C ABI sunar: `ayir(n)` ile ayrılan UTF-8
-belleği `kokek_metin(ptr, len)` (cümle/parça bölütleme, bağlamsal `secim` ve tüm `adaylar`) veya
-`kokek_cozumle(ptr, len)` (tek kelime aday dizisi) ile işler, JSON çıktısının uzunluğunu
-`sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
+```js
+import { yukle } from "./wasm/kokek.js";
+
+const c = await yukle();
+console.log(c.metin("Doğadan ilham alan bakanlık, 1923'te kuruldu."));
+console.log(c.kokler("Doğadan ilham alan bakanlık, 1923'te kuruldu."));
+```
+
+`kokek-wasm` (`wasm/`), `wasm-bindgen` kullanmadan düz C ABI ve sıfır bağımlılıklı ES modül
+sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — MIT OR Apache-2.0) sunar:
+`ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin(ptr, len)` (cümle/parça bölütleme, bağlamsal `secim`
+ve tüm `adaylar`) veya `kokek_cozumle(ptr, len)` (tek kelime aday dizisi) ile işler, JSON çıktısının
+uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
 
 ## UPOS
 

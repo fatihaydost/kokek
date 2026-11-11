@@ -1,3 +1,5 @@
+import ast
+import pathlib
 import threading
 
 import kokek
@@ -93,9 +95,68 @@ def test_sayi_adres_ve_noktalama_turleri():
         assert sozluk[isaret].upos == "PUNCT"
 
 
+def test_toplu_cozumleme_ve_metin():
+    kelimeler = ["kitaplarımızdan", "evlerinde", "1923'te", "qwrtz"]
+    toplu_k = c.cozumle_toplu(kelimeler=kelimeler)
+    tekil_k = [c.cozumle(k) for k in kelimeler]
+    assert len(toplu_k) == len(kelimeler)
+    for top, tek in zip(toplu_k, tekil_k):
+        assert [(a.bolutleme, a.kok, a.tur, a.ekler) for a in top] == [
+            (a.bolutleme, a.kok, a.tur, a.ekler) for a in tek
+        ]
+    assert c.cozumle_toplu([]) == []
+
+    metinler = [
+        "Doğadan ilham alan bakanlık, 1923'te kuruldu.",
+        "İstanbul'dan İzmir'e 3,5 saatte gittik. Geri döndük!",
+        "",
+    ]
+    toplu_m = c.metin_toplu(metinler=metinler)
+    tekil_m = [c.metin(m) for m in metinler]
+    assert len(toplu_m) == len(metinler)
+    for m, top_belge, tek_belge in zip(metinler, toplu_m, tekil_m):
+        assert len(top_belge) == len(tek_belge)
+        for top_c, tek_c in zip(top_belge, tek_belge):
+            assert [
+                (k.metin, k.bas, k.son, k.tur, k.kok, k.lemma, k.upos) for k in top_c
+            ] == [(k.metin, k.bas, k.son, k.tur, k.kok, k.lemma, k.upos) for k in tek_c]
+            for k in top_c:
+                assert m[k.bas:k.son] == k.metin
+    assert c.metin_toplu([]) == []
+
+
+def test_pep561_tip_bildirimleri():
+    paket_dizini = pathlib.Path(kokek.__file__).resolve().parent
+    py_typed = paket_dizini / "py.typed"
+    pyi_dosya = paket_dizini / "__init__.pyi"
+    assert py_typed.is_file()
+    assert pyi_dosya.is_file()
+
+    agac = ast.parse(pyi_dosya.read_text(encoding="utf-8"))
+    ust_adlar = {
+        dugum.name
+        for dugum in agac.body
+        if isinstance(dugum, (ast.ClassDef, ast.FunctionDef))
+    }
+    assert {"Analiz", "Parca", "Kelime", "Cozumleyici", "parcalar", "cumleler"} <= ust_adlar
+
+    coz_sinif = next(
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Cozumleyici"
+    )
+    metotlar = {d.name for d in coz_sinif.body if isinstance(d, ast.FunctionDef)}
+    assert {"__init__", "cozumle", "cozumle_toplu", "metin", "metin_toplu"} <= metotlar
+
+
 def test_is_parcaciklari():
     sonuc = []
-    t = [threading.Thread(target=lambda: sonuc.append(c.cozumle("evlerinde")[0].kok)) for _ in range(8)]
+    t = [
+        threading.Thread(
+            target=lambda: sonuc.append(
+                c.metin_toplu(["Evlerinde kaldılar.", "Kitaplarımızdan okuduk."])[0][0][0].kok
+            )
+        )
+        for _ in range(8)
+    ]
     [x.start() for x in t]
     [x.join() for x in t]
     assert sonuc == ["ev"] * 8
