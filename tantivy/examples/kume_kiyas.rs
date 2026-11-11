@@ -109,7 +109,9 @@ fn indeksleme_hizi_olc(
         .writer_with_num_threads(1, 50_000_000)
         .expect("indeks yazıcısı");
     for b in belgeler {
-        yazar.add_document(doc!(metin_alani => b.as_str())).expect("belge ekleme");
+        yazar
+            .add_document(doc!(metin_alani => b.as_str()))
+            .expect("belge ekleme");
     }
     yazar.commit().expect("indeks kaydı");
     let saniye = baslangic.elapsed().as_secs_f64();
@@ -216,7 +218,9 @@ fn main() {
         "=== 1. Tek Köklü Kelimelerde Çift Eşleşmesi ({tek_koklu_kelime} kelime, {} kök) ===",
         tekil_kokler.len()
     );
-    println!("| Yöntem | Terim = Kök | Çift Duyarlılığı | Eksik Eşleşme | Çift Kesinliği | Farklı Kök |");
+    println!(
+        "| Yöntem | Terim = Kök | Çift Duyarlılığı | Eksik Eşleşme | Çift Kesinliği | Farklı Kök |"
+    );
     println!("|---|---|---|---|---|---|");
     for (ad, s) in [
         ("Snowball", &sb_sonuc),
@@ -291,7 +295,9 @@ fn main() {
     println!(
         "\n=== 2. Tüm Küme ({tum_kelime_sayisi} kelime, {cok_koklu_kelime} çok köklü) ve Tantivy İndeksleme Hızı ==="
     );
-    println!("| Yöntem | Altın Kök Kapsama | Ortalama Terim/Kelime | Tantivy İndeksleme (kelime/sn) | Süre (ms) |");
+    println!(
+        "| Yöntem | Altın Kök Kapsama | Ortalama Terim/Kelime | Tantivy İndeksleme (kelime/sn) | Süre (ms) |"
+    );
     println!("|---|---|---|---|---|");
     for (i, (ad, hiz, ms)) in [
         ("Snowball", sb_hiz, sb_ms),
