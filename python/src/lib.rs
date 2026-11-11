@@ -91,30 +91,63 @@ fn tur_yazi(t: ParcaTuru) -> &'static str {
     }
 }
 
-/// Bayt konumu → karakter konumu.
-fn karakter_tablosu(metin: &str) -> Vec<usize> {
-    let mut t = vec![0; metin.len() + 1];
-    let mut n = 0;
-    for (i, c) in metin.char_indices() {
-        t[i..i + c.len_utf8()].fill(n);
-        n += 1;
+/// Artan bayt konumlarını tek geçişte karakter konumuna çeviren hafif imleç (`O(1)` ek bellek).
+struct BaytKarakterImleci<'a> {
+    metin: &'a str,
+    bayt: usize,
+    karakter: usize,
+}
+
+impl<'a> BaytKarakterImleci<'a> {
+    fn yeni(metin: &'a str) -> Self {
+        Self {
+            metin,
+            bayt: 0,
+            karakter: 0,
+        }
     }
-    t[metin.len()] = n;
-    t
+
+    fn cevir(&mut self, hedef_bayt: usize) -> usize {
+        debug_assert!(hedef_bayt >= self.bayt && hedef_bayt <= self.metin.len());
+        if hedef_bayt < self.bayt {
+            self.bayt = 0;
+            self.karakter = 0;
+        }
+        if hedef_bayt > self.bayt {
+            self.karakter += self.metin[self.bayt..hedef_bayt].chars().count();
+            self.bayt = hedef_bayt;
+        }
+        self.karakter
+    }
+}
+
+/// `ust` dizgesinden alınan `alt` diliminin başlangıç bayt konumunu hesaplar.
+fn dilim_bayt_konumu(ust: &str, alt: &str) -> usize {
+    let ust_bas = ust.as_ptr() as usize;
+    let alt_bas = alt.as_ptr() as usize;
+    let fark = alt_bas
+        .checked_sub(ust_bas)
+        .expect("alt dilim üst metnin içinde olmalı");
+    debug_assert!(fark + alt.len() <= ust.len());
+    fark
 }
 
 /// Sözcük ve noktalama parçaları (karakter konumlarıyla).
 #[pyfunction]
 fn parcalar(py: Python<'_>, metin: &str) -> Vec<Parca> {
     py.detach(|| {
-        let t = karakter_tablosu(metin);
+        let mut imlec = BaytKarakterImleci::yeni(metin);
         bolutleme::parcalar(metin)
             .into_iter()
-            .map(|p| Parca {
-                metin: p.metin.to_string(),
-                bas: t[p.bas],
-                son: t[p.son],
-                tur: tur_yazi(p.tur),
+            .map(|p| {
+                let bas = imlec.cevir(p.bas);
+                let son = imlec.cevir(p.son);
+                Parca {
+                    metin: p.metin.to_string(),
+                    bas,
+                    son,
+                    tur: tur_yazi(p.tur),
+                }
             })
             .collect()
     })
@@ -156,24 +189,29 @@ impl Cozumleyici {
     /// Ham metni çözümler: cümle listesi, her cümle `Kelime` listesi (belirsizlik giderilmiş).
     fn metin(&self, py: Python<'_>, metin: &str) -> Vec<Vec<Kelime>> {
         py.detach(|| {
-            let t = karakter_tablosu(metin);
+            let mut imlec = BaytKarakterImleci::yeni(metin);
             bolutleme::cumleler(metin)
                 .into_iter()
                 .map(|cumle| {
-                    let taban = cumle.as_ptr() as usize - metin.as_ptr() as usize;
-                    let p = bolutleme::parcalar(cumle);
-                    let k: Vec<&str> = p.iter().map(|x| x.metin).collect();
-                    p.iter()
-                        .zip(self.0.cumle_tam(&k))
-                        .map(|(x, o)| Kelime {
-                            metin: x.metin.to_string(),
-                            bas: t[taban + x.bas],
-                            son: t[taban + x.son],
-                            tur: tur_yazi(x.tur),
-                            kok: o.analiz.as_ref().map(|a| a.kok.clone()),
-                            lemma: o.lemma.map(|l| l.kok),
-                            upos: o.upos,
-                            analiz: o.analiz.map(Analiz::from),
+                    let cumle_bas = dilim_bayt_konumu(metin, cumle);
+                    let parca_listesi = bolutleme::parcalar(cumle);
+                    let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.metin).collect();
+                    parca_listesi
+                        .into_iter()
+                        .zip(self.0.cumle_tam(&yuzeyler))
+                        .map(|(x, o)| {
+                            let bas = imlec.cevir(cumle_bas + x.bas);
+                            let son = imlec.cevir(cumle_bas + x.son);
+                            Kelime {
+                                metin: x.metin.to_string(),
+                                bas,
+                                son,
+                                tur: tur_yazi(x.tur),
+                                kok: o.analiz.as_ref().map(|a| a.kok.clone()),
+                                lemma: o.lemma.map(|l| l.kok),
+                                upos: o.upos,
+                                analiz: o.analiz.map(Analiz::from),
+                            }
                         })
                         .collect()
                 })

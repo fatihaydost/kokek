@@ -39,6 +39,60 @@ def test_metin_konumlar_ve_secim():
     assert w[","].upos == "PUNCT"
 
 
+def test_cok_baytli_turkce_harf_konum_degismezi():
+    m = (
+        "  İstanbul'un ılık rüzgârı çağlayanlardan geçti…\n\n"
+        "\"Öğrenciler şiirlerini ğ, ş, ü, ö, ç, ı, İ harfleriyle yazdı!\" dedi Dr. Çağrı.\t"
+        "Son cümle kâğıt üstünde kaldı   "
+    )
+    parcalar = kokek.parcalar(m)
+    assert len(parcalar) > 20
+    onceki_son = 0
+    for p in parcalar:
+        assert p.bas >= onceki_son
+        assert m[p.bas:p.son] == p.metin
+        onceki_son = p.son
+
+    cumle_sonuclari = c.metin(m)
+    assert len(cumle_sonuclari) == 3
+    onceki_kelime_son = 0
+    for cumle in cumle_sonuclari:
+        for k in cumle:
+            assert k.bas >= onceki_kelime_son
+            assert m[k.bas:k.son] == k.metin
+            onceki_kelime_son = k.son
+
+
+def test_sayi_adres_ve_noktalama_turleri():
+    m = (
+        "Cumhuriyet 1923'te kuruldu; 3,5 milyon kişi 5. yılda toplandı... "
+        "Ayrıntılar https://ornek.gov.tr/rapor?yil=1923 adresinde, "
+        "iletisim@kurum.org.tr ve #Cumhuriyet @arsiv kanallarında paylaşıldı!"
+    )
+    cumleler = c.metin(m)
+    assert len(cumleler) == 2
+    hepsi = [k for cumle in cumleler for k in cumle]
+    for k in hepsi:
+        assert m[k.bas:k.son] == k.metin
+
+    sozluk = {k.metin: k for k in hepsi}
+    assert sozluk["1923'te"].tur == "sayi"
+    assert sozluk["1923'te"].kok == "1923"
+    assert sozluk["3,5"].tur == "sayi"
+    assert sozluk["5."].tur == "sayi"
+
+    assert sozluk["https://ornek.gov.tr/rapor?yil=1923"].tur == "adres"
+    assert sozluk["iletisim@kurum.org.tr"].tur == "adres"
+    assert sozluk["#Cumhuriyet"].tur == "adres"
+    assert sozluk["@arsiv"].tur == "adres"
+
+    for isaret in [";", "...", ",", "!"]:
+        assert sozluk[isaret].tur == "noktalama"
+        assert sozluk[isaret].kok is None
+        assert sozluk[isaret].lemma is None
+        assert sozluk[isaret].upos == "PUNCT"
+
+
 def test_is_parcaciklari():
     sonuc = []
     t = [threading.Thread(target=lambda: sonuc.append(c.cozumle("evlerinde")[0].kok)) for _ in range(8)]

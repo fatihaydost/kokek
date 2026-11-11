@@ -22,7 +22,9 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 - Fiilden türetme: isim-fiil (`okumaktan`, `okuyuş`), sıfat-fiil (`okuduğum`, `okuyanlar`,
   `okunabilirlik`), ulaç (`okuyunca`, `okuyarak`, `okudukça`), birleşik fiil (`okuyuverdi`).
 - Kesme işareti (`Ankara'ya`), kısaltma okunuşu (`ABD'ye`), şapka (#111, `hâlâ` ≠ `hal+a`).
-- Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI, ~980 KB, gzip ~300 KB), demo `demo/index.html`.
+- Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI: `kokek_metin` ve `kokek_cozumle`, ~1,25 MB,
+  gzip ~520 KB), canlı vitrin `demo/index.html` (cümle/parça görünümü, aday çözümlemeler paneli ve
+  arama indeksi terimleri).
 - Kapalı sınıflar: sayı (`ikisi`, `kırklanamayıverebilmem`), zarf, edat (`gibiydi`, `gibime`,
   `sonrasında`), soru eki (`mıydınız`, `mıdırlar`), bağlaç, ünlem, belirleyici, ikileme.
 - Belirsizlik giderme: `Cozumleyici::cumle` cümledeki her kelimenin en olası okumasını (derin kök)
@@ -80,8 +82,13 @@ cargo run --release --example olc_kume -- veri/fiil_tur_kume.tsv
 
 ## Lisans
 
-Kod MIT veya Apache-2.0. Sözlük Zemberek-NLP'den, Apache-2.0 (`NOTICE`).
-Ölçüm verisi (TrMorphTester, CC BY-SA 4.0) depoya girmez, betikle indirilir.
+- **Kod:** MIT veya Apache-2.0.
+- **Sözlük ve kısaltmalar (`data/zemberek/*`):** Zemberek-NLP'den, Apache-2.0 (`NOTICE`).
+- **Derin kök seçim modeli (`data/secim.bin`):** TrMor2018 eğitim kümesinden, MIT (`NOTICE`).
+- **UD modelleri (`data/lemma.bin`, `data/upos.bin`):** UD_Turkish-BOUN, Kenet ve Penn ağaç
+  bankalarından eğitilmiştir; **CC BY-SA 4.0** koşullarıyla dağıtılır (`NOTICE`). WASM ikilisi yalnız
+  `secim.bin` modelini gömer; Python paketi UD modellerini de içerir.
+- Ölçüm verisi (TrMorphTester, CC BY-SA 4.0) depoya girmez, betikle indirilir.
 
 ## Tantivy
 
@@ -201,10 +208,25 @@ biten UD örneklerinde sınır kurtarılamadığı için duyarlılık her araçt
 cd python && uvx maturin build --release -o ../target/wheels
 ```
 
-API için bkz. `python/README.md`. TrMor kelime listesinde, tek çekirdek, Python'dan (`kiyas/python_hiz.py`):
+API ve lisans ayrıntıları için bkz. `python/README.md`. Karakter konumları (`bas`, `son`)
+`BaytKarakterImleci` ile tek geçişte ve `O(1)` ek bellekle hesaplanır (`metin[k.bas:k.son] == k.metin`);
+pakete gömülü `lemma.bin` ve `upos.bin` ağırlıkları CC BY-SA 4.0 lisanslıdır (`NOTICE`).
+TrMor kelime listesinde, tek çekirdek, Python'dan (`kiyas/python_hiz.py`):
 tek kelime ~93 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` için ölçüm `cargo run --release --example
 hiz`: token başına ~63 bin işlemci komutu (bölütleme, kök ve lemma seçimi birlikte); akana `Disambiguator`
 sakin makinede ~75 bin token/sn (hazır bölünmüş cümle, tek seçim).
+
+## Tarayıcı (WASM C ABI)
+
+```bash
+./tools/wasm.sh
+python3 -m http.server -d demo 8080
+```
+
+`kokek-wasm` (`wasm/`), `wasm-bindgen` kullanmadan düz C ABI sunar: `ayir(n)` ile ayrılan UTF-8
+belleği `kokek_metin(ptr, len)` (cümle/parça bölütleme, bağlamsal `secim` ve tüm `adaylar`) veya
+`kokek_cozumle(ptr, len)` (tek kelime aday dizisi) ile işler, JSON çıktısının uzunluğunu
+`sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
 
 ## UPOS
 
