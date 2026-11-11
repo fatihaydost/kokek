@@ -4,7 +4,7 @@
 - kapsam: en az bir çözümleme veren token oranı
 - aday: elle seçilmiş (altın) kök aracın aday kökleri arasında
 - seçim: aracın cümle içinde seçtiği kök altın kök (belirsizlik giderme), yalnız test bölümünde
-  (cümle sırası % 10 == 9; kokek'in modeli kalan cümlelerden eğitildi, bkz. examples/egit.rs)
+  (`<DOC` belge sırası % 10 == 9, `BOLME=cumle` ile cümle sırası % 10 == 9; bkz. examples/egit.rs)
 - hız: tekil kelime listesi, kelime/sn (tek çekirdek, `taskset`), yükleme süresi, en yüksek bellek
 
 Altın kök Oflazer çözümlemesinin kökü; Zemberek sözlüğüyle kök adlandırması her yerde aynı değil
@@ -34,14 +34,18 @@ def varyant(k):
 
 
 def oku():
-    cumleler, cumle = [], []
+    cumleler, cumle, belge = [], [], -1
     for satir in open(TRMOR, encoding="utf-8"):
         satir = satir.rstrip("\n")
-        if satir.startswith("<S "):
+        if satir.startswith(("<CORPUS", "<DOC")):
+            assert "handtagged" not in satir.lower(), f"yasaklı veri: {satir}"
+            if satir.startswith("<DOC"):
+                belge += 1
+        elif satir.startswith("<S "):
             cumle = []
         elif satir.startswith("</S>"):
             if cumle:
-                cumleler.append(cumle)
+                cumleler.append((max(belge, 0), cumle))
         elif not satir.startswith("<"):
             p = satir.split("\t")
             altin = norm(p[1].split("+")[0]) if HARF.match(p[0]) and len(p) > 1 else None
@@ -126,7 +130,16 @@ def calistir(arac, kip, girdi):
 def main():
     os.makedirs(VERI, exist_ok=True)
     ud = len(sys.argv) > 2 and sys.argv[1] == "ud"
-    cumleler = oku_ud(sys.argv[2:]) if ud else oku()
+    if ud:
+        cumleler = oku_ud(sys.argv[2:])
+        test = cumleler
+    else:
+        belgeli = oku()
+        cumleler = [c for _, c in belgeli]
+        if os.environ.get("BOLME") == "cumle":
+            test = [c for i, (_, c) in enumerate(belgeli) if i % 10 == 9]
+        else:
+            test = [c for b, c in belgeli if b % 10 == 9]
     tekil = list(dict.fromkeys(w for c in cumleler for w, a in c if a))
     sayac = {}
     for c in cumleler:
@@ -134,7 +147,6 @@ def main():
             if a:
                 sayac[(w, a)] = sayac.get((w, a), 0) + 1
     dosyalar = {}
-    test = cumleler if ud else [c for i, c in enumerate(cumleler) if i % 10 == 9]
     for ad, kelimeler, cl in (("tam", tekil, test), ("ornek", tekil[:ORNEK_KELIME], test[:ORNEK_CUMLE])):
         k = os.path.join(VERI, f"kelimeler_{ad}.txt")
         s = os.path.join(VERI, f"cumleler_{ad}.txt")

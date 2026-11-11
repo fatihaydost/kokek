@@ -85,7 +85,23 @@ fn main() {
     let oku_hep = |s: &str| -> Vec<Ornek> {
         s.split(',')
             .enumerate()
-            .flat_map(|(i, y)| oku(y, i, &c))
+            .flat_map(|(i, y)| {
+                let k = y.to_ascii_lowercase();
+                assert!(
+                    !k.contains("imst") && !k.contains("handtagged"),
+                    "yasaklı veri kümesi eğitime veya geliştirmeye giremez: {y}"
+                );
+                let alan = if k.contains("boun") {
+                    0
+                } else if k.contains("kenet") {
+                    1
+                } else if k.contains("penn") {
+                    2
+                } else {
+                    (i + 3).min(7)
+                };
+                oku(y, alan, &c)
+            })
             .collect()
     };
     let (ornekler, gel) = (oku_hep(&a[1]), oku_hep(&a[2]));

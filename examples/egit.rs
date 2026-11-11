@@ -1,19 +1,21 @@
 //! Belirsizlik giderme modelini TrMor2018'den eğitir:
 //! `cargo run --release --example egit -- veri/trmor/trmor2018.train [tur]`
 //!
-//! Cümleler sırasına göre bölünür: i % 10 == 8 geliştirme, == 9 test, gerisi eğitim. Altın kök
-//! Oflazer çözümlemesinin kökü (kiyas/olc.py ile aynı normalleştirme). Model `data/secim.bin`'e
-//! yazılır; ölçüt harf tokenlarında seçilen kökün doğruluğu.
+//! Cümleler `<DOC` belge sınırına göre deterministik bölünür (`BOLME=cumle` verilirse cümle sırasına
+//! göre): `b % 10 == 8` geliştirme, `== 9` test, `< 8` eğitim. Altın çözümleme Oflazer etiket
+//! dizisinin tamamıdır (kök + sözcük türü + ek kimlikleri); hem kök doğruluğu hem tam morfolojik
+//! çözümleme doğruluğu ölçülür. Model `data/secim.bin`'e yazılır.
 //!
 //! UD lemma modeli: `ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release --example egit -- ud
-//! <train,dev dosyaları> <dev dosyaları> 10` (altın UD LEMMA sütunu).
+//! <train,dev dosyaları> <dev dosyaları> 10` (altın UD LEMMA sütunu; IMST eğitime giremez).
 
 use kokek::Analiz;
 use kokek::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler, ozellikler_lemma};
+use kokek::sozluk::{Tur, ZamirTur};
 use std::collections::HashMap;
 
 thread_local! {
-    /// Lemma adaylarıyla çalış (UD lemma modeli); yoksa kök adayları.
+    /// Lemma adaylarıyla çalış (UD lemma modeli); yoksa kök/çözümleme adayları.
     static LEMMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -25,12 +27,29 @@ fn ozellik_fn() -> OzellikFn {
     }
 }
 
+struct Altin {
+    kok: String,
+    tur: Option<Tur>,
+    ekler: Vec<&'static str>,
+}
+
 struct Ornek {
+    belge: usize,
     kelimeler: Vec<String>,
-    altin: Vec<Option<String>>,
+    altin: Vec<Option<Altin>>,
     adaylar: Vec<Vec<Analiz>>,
+    kok_uyum: Vec<Vec<bool>>,
+    tam_uyum: Vec<Vec<bool>>,
     /// Kaynak ağaç bankası (alan uyarlaması için).
     alan: usize,
+}
+
+fn yasak_denetle(yol: &str) {
+    let k = yol.to_ascii_lowercase();
+    assert!(
+        !k.contains("imst") && !k.contains("handtagged"),
+        "yasaklı veri kümesi eğitime veya geliştirmeye giremez: {yol}"
+    );
 }
 
 fn norm(k: &str) -> String {
@@ -46,41 +65,610 @@ fn harf_mi(w: &str) -> bool {
     parcalar.next().is_some_and(ok) && parcalar.next().is_none_or(ok) && parcalar.next().is_none()
 }
 
-fn dogru(a: &Analiz, altin: &str) -> bool {
+fn dogru_kok(a: &Analiz, altin: &str) -> bool {
     let k = norm(&a.kok);
     k == altin || (k.ends_with("mak") || k.ends_with("mek")) && k[..k.len() - 3] == *altin
 }
 
+fn pos_tur(pos: &str, prop: bool, parcalar: &[&str]) -> Option<Tur> {
+    match pos {
+        "Noun" if prop => Some(Tur::OzelIsim),
+        "Noun" => Some(Tur::Isim),
+        "Verb" => Some(Tur::Fiil),
+        "Adj" => Some(Tur::Sifat),
+        "Adverb" => Some(Tur::Zarf),
+        "Det" => Some(Tur::Belirleyici),
+        "Conj" => Some(Tur::Baglac),
+        "Postp" => Some(Tur::Edat),
+        "Num" => Some(Tur::Sayi),
+        "Ques" => Some(Tur::Soru),
+        "Interj" => Some(Tur::Unlem),
+        "Dup" => Some(Tur::Ikileme),
+        "Pron" => {
+            if parcalar.contains(&"Pers") {
+                Some(Tur::Zamir(ZamirTur::Kisi))
+            } else if parcalar.contains(&"Demons") {
+                Some(Tur::Zamir(ZamirTur::Isaret))
+            } else if parcalar.contains(&"Reflex") {
+                Some(Tur::Zamir(ZamirTur::Donus))
+            } else if parcalar.contains(&"Ques") {
+                Some(Tur::Zamir(ZamirTur::Soru))
+            } else if parcalar.contains(&"Quant") {
+                Some(Tur::Zamir(ZamirTur::Miktar))
+            } else {
+                Some(Tur::Zamir(ZamirTur::Diger))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// TrMor2018 (Oflazer) altın etiket dizisini `kokek` kök + tür + açık ek kimliklerine çevirir.
+fn altin_coz(tam: &str) -> Altin {
+    let (kok_ham, gerisi) = tam.split_once('+').unwrap_or((tam, ""));
+    let kok = norm(kok_ham);
+    let degil = kok == "değil";
+    let segmentler: Vec<Vec<&str>> = gerisi
+        .split("^DB+")
+        .map(|seg| seg.split('+').filter(|s| !s.is_empty()).collect())
+        .collect();
+    let ilk_seg = segmentler.first().map_or(&[][..], Vec::as_slice);
+    let ilk_pos = ilk_seg.first().copied().unwrap_or("");
+    let prop = ilk_seg.contains(&"Prop");
+    let tur = pos_tur(ilk_pos, prop, ilk_seg);
+
+    let mut ham_ekler: Vec<(&str, usize)> = Vec::new();
+    for (si, sp) in segmentler.iter().enumerate() {
+        for &t in sp.get(1..).unwrap_or(&[]) {
+            ham_ekler.push((t, si));
+        }
+    }
+
+    let mut ekler: Vec<&'static str> = Vec::new();
+    let mut i = 0;
+    while i < ham_ekler.len() {
+        let (t, si) = ham_ekler[i];
+        let sonraki = ham_ekler.get(i + 1).map(|x| x.0);
+        let sonraki2 = ham_ekler.get(i + 2).map(|x| x.0);
+
+        if t == "Able" && sonraki == Some("Neg") {
+            ekler.push("Unable");
+            if sonraki2 == Some("Aor")
+                && matches!(ham_ekler.get(i + 3).map(|x| x.0), Some("A1sg" | "A1pl"))
+            {
+                i += 3;
+            } else {
+                i += 2;
+            }
+            continue;
+        }
+        if t == "Neg" && sonraki == Some("Aor") && matches!(sonraki2, Some("A1sg" | "A1pl")) {
+            if !degil {
+                ekler.push("Neg");
+            }
+            i += 2;
+            continue;
+        }
+        if t == "Imp" {
+            if sonraki == Some("A3sg") {
+                ekler.push("A3sg");
+                i += 2;
+                continue;
+            } else if sonraki == Some("A2sg") {
+                i += 2;
+                continue;
+            }
+        }
+        if si == 0 && ilk_pos == "Pron" {
+            if matches!(t, "A1sg" | "A2sg" | "A1pl" | "A2pl")
+                && matches!(kok.as_str(), "ben" | "sen" | "biz" | "siz" | "kendi")
+            {
+                i += 1;
+                continue;
+            }
+            if t == "A3pl"
+                && matches!(
+                    kok.as_str(),
+                    "hepsi"
+                        | "çoğu"
+                        | "birçoğu"
+                        | "birkaçı"
+                        | "tümü"
+                        | "topu"
+                        | "cümlesi"
+                        | "herkes"
+                        | "umum"
+                )
+            {
+                i += 1;
+                continue;
+            }
+            if matches!(t, "P3sg" | "P3pl")
+                && matches!(
+                    kok.as_str(),
+                    "biri"
+                        | "hepsi"
+                        | "çoğu"
+                        | "birçoğu"
+                        | "birkaçı"
+                        | "tümü"
+                        | "topu"
+                        | "cümlesi"
+                        | "herbiri"
+                        | "hiçbiri"
+                        | "öbürü"
+                        | "kimi"
+                )
+            {
+                i += 1;
+                continue;
+            }
+        }
+
+        let m: Option<&'static str> = match t {
+            "A3sg" | "Pnon" | "P3non" | "Nom" | "Pos" | "Zero" | "Prop" | "Card" | "Ord"
+            | "Real" | "Ratio" | "Dist" | "Distrib" | "Time" | "Pers" | "Demons" | "Quant"
+            | "Ques" | "PCNom" | "PCDat" | "PCAbl" | "PCIns" | "PCGen" | "PCAcc" | "Imp"
+            | "Pres" => None,
+            "Neg" if degil => None,
+            "Reflex" if ilk_pos == "Pron" => None,
+            "Since" => Some("SinceDoingSo"),
+            "A1pl" => Some("A1pl"),
+            "A1sg" => Some("A1sg"),
+            "A2pl" => Some("A2pl"),
+            "A2sg" => Some("A2sg"),
+            "A3pl" => Some("A3pl"),
+            "Abl" => Some("Abl"),
+            "Able" => Some("Able"),
+            "Acc" => Some("Acc"),
+            "Acquire" => Some("Acquire"),
+            "ActOf" => Some("ActOf"),
+            "Adamantly" => Some("Adamantly"),
+            "AfterDoingSo" => Some("AfterDoingSo"),
+            "Agt" => Some("Agt"),
+            "Aor" => Some("Aor"),
+            "AorPart" => Some("AorPart"),
+            "AsIf" => Some("AsIf"),
+            "AsLongAs" => Some("AsLongAs"),
+            "Become" => Some("Become"),
+            "ByDoingSo" => Some("ByDoingSo"),
+            "Caus" => Some("Caus"),
+            "Cond" => Some("Cond"),
+            "Cop" => Some("Cop"),
+            "Dat" => Some("Dat"),
+            "Desr" => Some("Desr"),
+            "Dim" => Some("Dim"),
+            "Equ" => Some("Equ"),
+            "EverSince" => Some("EverSince"),
+            "FeelLike" => Some("FeelLike"),
+            "Fut" => Some("Fut"),
+            "FutPart" => Some("FutPart"),
+            "Gen" => Some("Gen"),
+            "Hastily" => Some("Hastily"),
+            "Inf1" | "Inf" => Some("Inf1"),
+            "Inf2" => Some("Inf2"),
+            "Inf3" => Some("Inf3"),
+            "Ins" => Some("Ins"),
+            "JustLike" => Some("JustLike"),
+            "Loc" => Some("Loc"),
+            "Ly" => Some("Ly"),
+            "Narr" => Some("Narr"),
+            "NarrPart" => Some("NarrPart"),
+            "Neces" => Some("Neces"),
+            "Neg" => Some("Neg"),
+            "Ness" => Some("Ness"),
+            "NotState" => Some("NotState"),
+            "Opt" => Some("Opt"),
+            "P1pl" => Some("P1pl"),
+            "P1sg" => Some("P1sg"),
+            "P2pl" => Some("P2pl"),
+            "P2sg" => Some("P2sg"),
+            "P3pl" => Some("P3pl"),
+            "P3sg" => Some("P3sg"),
+            "Pass" => Some("Pass"),
+            "Past" => Some("Past"),
+            "PastPart" => Some("PastPart"),
+            "PresPart" => Some("PresPart"),
+            "Prog1" => Some("Prog1"),
+            "Prog2" => Some("Prog2"),
+            "Rel" => Some("Rel"),
+            "Related" => Some("Related"),
+            "SinceDoingSo" => Some("SinceDoingSo"),
+            "Stay" => Some("Stay"),
+            "Unable" => Some("Unable"),
+            "When" => Some("When"),
+            "While" => Some("While"),
+            "With" => Some("With"),
+            "Without" => Some("Without"),
+            "WithoutBeingAbleToHaveDoneSo" => Some("WithoutBeingAbleToHaveDoneSo"),
+            "WithoutHavingDoneSo" => Some("WithoutHavingDoneSo"),
+            _ => None,
+        };
+        if let Some(x) = m {
+            ekler.push(x);
+        }
+        i += 1;
+    }
+    Altin { kok, tur, ekler }
+}
+
+/// Yalnız eğitim kümesindeki gümüş (otomatik) TrMor2018 etiketlerinde ünsüzle biten eşsesli
+/// gövdelerin (`senin evinde` → `P2sg`, `Sen otomobiline kurulmuşsun` → `P2sg`,
+/// `Planları değiştirmeyin` → `A3pl+Acc`) dilbilgisel uyum hatalarını düzeltir.
+/// Geliştirme ve test kümelerine dokunulmaz.
+fn gumus_onar(o: &mut Ornek) -> usize {
+    let n = o.kelimeler.len();
+    let kucuk: Vec<String> = o.kelimeler.iter().map(|w| kokek::ses::kucult(w)).collect();
+    let buyuk: Vec<bool> = o
+        .kelimeler
+        .iter()
+        .map(|w| w.chars().next().is_some_and(char::is_uppercase))
+        .collect();
+    let uygun_zamir = |j: usize| -> bool {
+        if !buyuk[j] || j == 0 {
+            return true;
+        }
+        let onceki = o.kelimeler[j - 1].as_str();
+        matches!(onceki, "\"" | "'" | "“" | "‘" | "«" | "." | "!" | "?" | ":" | ";")
+            || (j == 1 && matches!(onceki, "-" | "–" | "—"))
+    };
+    let soru_eki = |w: &str| {
+        matches!(
+            w,
+            "mı" | "mi" | "mu" | "mü" | "mısın" | "misin" | "musun" | "müsün" | "mıydı"
+                | "miydi" | "muydu" | "müydü" | "mıydın" | "miydin" | "muydun" | "müydün"
+        )
+    };
+    let fiil_mi = |a: &Analiz| -> bool {
+        let mut st = a.tur == Tur::Fiil;
+        for e in &a.ekler {
+            match e.kimlik {
+                "Become" | "Acquire" | "Caus" | "Pass" | "Able" | "Unable" | "EverSince"
+                | "Repeat" | "Almost" | "Hastily" | "Stay" | "Start" => st = true,
+                "Inf1" | "Inf2" | "Inf3" | "ActOf" | "NotState" | "Ness" | "Dim" | "Agt"
+                | "With" | "Without" | "JustLike" | "Related" | "PastPart" | "FutPart"
+                | "NarrPart" | "AorPart" | "PresPart" | "FeelLike" | "Rel" | "Ly" | "While"
+                | "When" | "SinceDoingSo" | "ByDoingSo" | "Adamantly" | "AfterDoingSo"
+                | "WithoutBeingAbleToHaveDoneSo" | "AsLongAs" | "WithoutHavingDoneSo"
+                | "AsIf" => st = false,
+                _ => {}
+            }
+        }
+        st
+    };
+    let aday_kisi = |a: &Analiz| -> u8 {
+        let fm = fiil_mi(a);
+        for e in a.ekler.iter().rev() {
+            match e.kimlik {
+                "A1sg" => return 1,
+                "A2sg" => return 2,
+                "A1pl" => return 4,
+                "A2pl" => return 5,
+                "A3pl" if fm => return 6,
+                "A3sg" => return 3,
+                _ => {}
+            }
+        }
+        if fm {
+            if a.ekler.is_empty() { 2 } else { 3 }
+        } else {
+            0
+        }
+    };
+    let mut kisi_maske = vec![0u8; n];
+    let mut etken_fiil = vec![false; n];
+    let mut fiil_var = vec![false; n];
+    let mut isim_mod = vec![false; n];
+    for j in 0..n {
+        let ad = &o.adaylar[j];
+        let mut ok: Option<u8> = None;
+        if let Some(g) = &o.altin[j] {
+            let son_k = g.ekler.last().copied().unwrap_or("");
+            if (son_k == "Gen" && !matches!(g.kok.as_str(), "ben" | "sen" | "biz" | "siz"))
+                || (matches!(g.tur, Some(Tur::Isim | Tur::OzelIsim | Tur::Kisaltma))
+                    && !matches!(son_k, "Acc" | "Dat" | "Loc" | "Abl" | "Gen" | "Ins" | "Equ")
+                    && !g.ekler.iter().any(|&e| matches!(e, "P1sg" | "P2sg" | "P1pl" | "P2pl")))
+            {
+                isim_mod[j] = true;
+            }
+        }
+        for a in ad {
+            let fm = fiil_mi(a);
+            if fm {
+                fiil_var[j] = true;
+                if !a.ekler.iter().any(|e| e.kimlik == "Pass") {
+                    etken_fiil[j] = true;
+                }
+            }
+            let k = aday_kisi(a);
+            if k != 0 {
+                ok = match ok {
+                    None => Some(k),
+                    Some(x) if x == k => Some(x),
+                    Some(_) => Some(255),
+                };
+            }
+        }
+        if let Some(k) = ok.filter(|&k| k <= 6) {
+            kisi_maske[j] = k;
+        }
+    }
+    for j in 1..n {
+        if soru_eki(&kucuk[j]) && kisi_maske[j] != 0 && fiil_var[j - 1] {
+            kisi_maske[j - 1] = kisi_maske[j];
+        }
+    }
+    let mut cumle_yuklem = usize::MAX;
+    for j in (0..n).rev() {
+        if o.kelimeler[j].chars().next().is_some_and(char::is_alphanumeric) {
+            cumle_yuklem = if j > 0 && soru_eki(&kucuk[j]) { j - 1 } else { j };
+            break;
+        }
+    }
+    let mut kl_yuklem = vec![cumle_yuklem; n];
+    let mut aktif = cumle_yuklem;
+    for j in (0..n).rev() {
+        if matches!(kucuk[j].as_str(), "," | ";" | ":") {
+            aktif = usize::MAX;
+            continue;
+        }
+        if aktif == usize::MAX
+            && o.kelimeler[j].chars().next().is_some_and(char::is_alphanumeric)
+            && !soru_eki(&kucuk[j])
+            && (fiil_var[j] || kisi_maske[j] != 0)
+        {
+            aktif = j;
+        }
+        if aktif != usize::MAX {
+            kl_yuklem[j] = aktif;
+        }
+    }
+
+    let (mut oz, mut tam, mut kalan) = (0u8, 0u8, 0u8);
+    let mut duzeltilen = 0usize;
+    for i in 0..n {
+        let cur_tam = tam;
+        let cur_oz = oz;
+        let w = kucuk[i].as_str();
+        match w {
+            "," | ";" | ":" => {
+                oz = 0;
+                tam = 0;
+                kalan = 0;
+            }
+            "ve" | "ama" | "fakat" | "ancak" | "çünkü" | "ki" | "oysa" => {
+                tam = 0;
+                kalan = 0;
+            }
+            "sen" if uygun_zamir(i) => oz = 2,
+            "ben" if uygun_zamir(i) => oz = 1,
+            "biz" if uygun_zamir(i) => oz = 4,
+            "siz" if uygun_zamir(i) => oz = 5,
+            "senin" if uygun_zamir(i) => (tam, kalan) = (2, 3),
+            "onun" | "onların" if uygun_zamir(i) => (tam, kalan) = (3, 3),
+            _ if kalan > 0 && o.kelimeler[i].chars().next().is_some_and(char::is_alphanumeric) => {
+                kalan -= 1;
+                if kalan == 0 {
+                    tam = 0;
+                }
+            }
+            _ => {}
+        }
+
+        let ky = kl_yuklem[i];
+        if o.altin[i].is_none() || i == ky || i == cumle_yuklem {
+            continue;
+        }
+        let ykisi = if ky < n { kisi_maske[ky] } else { 0 };
+        let yetken = ky < n && etken_fiil[ky];
+        let pmod = i > 0
+            && (isim_mod[i - 1]
+                || matches!(kucuk[i - 1].as_str(), "tek" | "yalnız" | "kendi"));
+        let ad = &o.adaylar[i];
+        let km = &o.kok_uyum[i];
+        let tm = &mut o.tam_uyum[i];
+
+        // 1) Eşsesli `P3sg` -> `P2sg` (`senin` tamlayanı veya tamlamasız 2. tekil alt-cümle).
+        if cur_tam == 2 || ((cur_oz == 2 || ykisi == 2) && !pmod && cur_tam == 0) {
+            let mut hedef_p2: Option<usize> = None;
+            for (c3, a3) in ad.iter().enumerate() {
+                if !tm[c3]
+                    || matches!(a3.kok.as_str(), "kendi" | "biri" | "hepsi" | "zor")
+                    || !a3.ekler.iter().any(|e| e.kimlik == "P3sg")
+                {
+                    continue;
+                }
+                let beklenen: Vec<&str> = a3
+                    .ekler
+                    .iter()
+                    .map(|e| if e.kimlik == "P3sg" { "P2sg" } else { e.kimlik })
+                    .collect();
+                if let Some((c2, _)) = ad.iter().enumerate().find(|(c2, a2)| {
+                    km[*c2]
+                        && a2.tur == a3.tur
+                        && a2.kok == a3.kok
+                        && a2.ekler.iter().map(|e| e.kimlik).eq(beklenen.iter().copied())
+                }) {
+                    hedef_p2 = Some(c2);
+                    break;
+                }
+            }
+            if let Some(c2) = hedef_p2 {
+                tm.fill(false);
+                tm[c2] = true;
+                duzeltilen += 1;
+                if cur_tam == 2 {
+                    tam = 0;
+                    kalan = 0;
+                }
+                continue;
+            }
+        }
+
+        // 2) Tamlamasız `-ları/-leri` + 1./2. kişi etken fiil: `A3pl+P3sg`/`P3pl` -> `A3pl+Acc`.
+        if !pmod && cur_tam == 0 && yetken && matches!(ykisi, 1 | 2 | 4 | 5) {
+            let mut hedef_acc: Option<usize> = None;
+            for (cn, an) in ad.iter().enumerate() {
+                if !tm[cn] {
+                    continue;
+                }
+                let ek_n: Vec<&str> = an.ekler.iter().map(|e| e.kimlik).collect();
+                if matches!(
+                    ek_n.as_slice(),
+                    ["A3pl", "P3sg"] | ["P3pl"] | ["A3pl", "P3pl"]
+                ) && let Some((ca, _)) = ad.iter().enumerate().find(|(ca, aa)| {
+                    km[*ca]
+                        && aa.tur == an.tur
+                        && aa.kok == an.kok
+                        && aa.ekler.iter().map(|e| e.kimlik).eq(["A3pl", "Acc"])
+                }) {
+                    hedef_acc = Some(ca);
+                    break;
+                }
+            }
+            if let Some(ca) = hedef_acc {
+                tm.fill(false);
+                tm[ca] = true;
+                duzeltilen += 1;
+            }
+        }
+    }
+    duzeltilen
+}
+
+/// Altın kökü tutan adayın Oflazer etiketleriyle uyum puanı.
+fn uyum_puani(a: &Analiz, g: &Altin) -> i32 {
+    if g.tur.is_none() && g.ekler.is_empty() {
+        return 0;
+    }
+    let ae: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
+    let mut p = if ae == g.ekler {
+        100
+    } else if g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..] {
+        // Bileşik isim (`yılbaşından`) ve `kendini` gibi kök içi örtük 3. tekil iyelik.
+        95
+    } else {
+        let mut dp = vec![vec![0i32; g.ekler.len() + 1]; ae.len() + 1];
+        for i in 0..ae.len() {
+            for j in 0..g.ekler.len() {
+                dp[i + 1][j + 1] = if ae[i] == g.ekler[j] {
+                    dp[i][j] + 1
+                } else {
+                    dp[i + 1][j].max(dp[i][j + 1])
+                };
+            }
+        }
+        let lcs = dp[ae.len()][g.ekler.len()];
+        let fazla = (ae.len() as i32 - lcs) + (g.ekler.len() as i32 - lcs);
+        lcs * 10 - fazla * 6
+    };
+    if let Some(gt) = g.tur {
+        if a.tur == gt {
+            p += 20;
+        } else if gt == Tur::OzelIsim && a.tur == Tur::Kisaltma {
+            p += 18;
+        } else if matches!((gt, a.tur), (Tur::Zamir(_), Tur::Zamir(_))) {
+            p += 8;
+        } else if matches!((gt, a.tur), (Tur::Isim, Tur::Sifat) | (Tur::Sifat, Tur::Isim)) {
+            p += 6;
+        } else if matches!(
+            (gt, a.tur),
+            (Tur::Isim, Tur::OzelIsim) | (Tur::OzelIsim, Tur::Isim)
+        ) {
+            p += 4;
+        }
+    }
+    p
+}
+
+fn ornek_kur(
+    belge: usize,
+    kelimeler: Vec<String>,
+    altin: Vec<Option<Altin>>,
+    alan: usize,
+    c: &kokek::Cozumleyici,
+) -> Ornek {
+    let lemma_kip = LEMMA.with(|l| l.get());
+    let adaylar: Vec<Vec<Analiz>> = kelimeler
+        .iter()
+        .zip(&altin)
+        .map(|(w, g)| match g {
+            Some(_) if lemma_kip => c.lemma_adaylari(w),
+            Some(_) => c.cozumle(w),
+            None => Vec::new(),
+        })
+        .collect();
+    let mut kok_uyum = Vec::with_capacity(adaylar.len());
+    let mut tam_uyum = Vec::with_capacity(adaylar.len());
+    for (ad, g) in adaylar.iter().zip(&altin) {
+        let Some(g) = g else {
+            kok_uyum.push(Vec::new());
+            tam_uyum.push(Vec::new());
+            continue;
+        };
+        let km: Vec<bool> = ad.iter().map(|a| dogru_kok(a, &g.kok)).collect();
+        let en = ad
+            .iter()
+            .zip(&km)
+            .filter(|(_, ok)| **ok)
+            .map(|(a, _)| uyum_puani(a, g))
+            .max();
+        let tm: Vec<bool> = match en {
+            Some(ep) => ad
+                .iter()
+                .zip(&km)
+                .map(|(a, &ok)| ok && uyum_puani(a, g) == ep)
+                .collect(),
+            None => vec![false; ad.len()],
+        };
+        kok_uyum.push(km);
+        tam_uyum.push(tm);
+    }
+    Ornek {
+        belge,
+        kelimeler,
+        altin,
+        adaylar,
+        kok_uyum,
+        tam_uyum,
+        alan,
+    }
+}
+
 fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
+    yasak_denetle(yol);
     let metin = std::fs::read_to_string(yol).expect("trmor");
     let mut v = Vec::new();
     let (mut k, mut a) = (Vec::new(), Vec::new());
+    let mut belge_say = 0usize;
+    let mut aktif_belge = 0usize;
     for s in metin.lines() {
-        if s.starts_with("<S ") {
+        if s.starts_with("<CORPUS") || s.starts_with("<DOC") {
+            assert!(
+                !s.to_ascii_lowercase().contains("handtagged"),
+                "handtagged alt kümesi eğitime giremez: {s}"
+            );
+            if s.starts_with("<DOC") {
+                aktif_belge = belge_say;
+                belge_say += 1;
+            }
+        } else if s.starts_with("<S ") {
             k.clear();
             a.clear();
         } else if s.starts_with("</S>") {
             if !k.is_empty() {
-                let adaylar = k
-                    .iter()
-                    .zip(&a)
-                    .map(|(w, g): (&String, &Option<String>)| match g {
-                        Some(_) if LEMMA.with(|l| l.get()) => c.lemma_adaylari(w),
-                        Some(_) => c.cozumle(w),
-                        None => Vec::new(),
-                    })
-                    .collect();
-                v.push(Ornek {
-                    kelimeler: k.clone(),
-                    altin: a.clone(),
-                    adaylar,
-                    alan: 0,
-                });
+                v.push(ornek_kur(
+                    aktif_belge,
+                    std::mem::take(&mut k),
+                    std::mem::take(&mut a),
+                    0,
+                    c,
+                ));
             }
         } else if !s.starts_with('<') {
             let p: Vec<&str> = s.split('\t').collect();
             k.push(p[0].to_string());
-            a.push((harf_mi(p[0]) && p.len() > 1).then(|| norm(p[1].split('+').next().unwrap())));
+            a.push((harf_mi(p[0]) && p.len() > 1).then(|| altin_coz(p[1])));
         }
     }
     v
@@ -90,8 +678,8 @@ fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
 fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
     let metin = std::fs::read_to_string(yol).expect("ud");
     let mut v = Vec::new();
-    for blok in metin.split("\n\n") {
-        let (mut k, mut a): (Vec<String>, Vec<Option<String>>) = (Vec::new(), Vec::new());
+    for (idx, blok) in metin.split("\n\n").enumerate() {
+        let (mut k, mut a): (Vec<String>, Vec<Option<Altin>>) = (Vec::new(), Vec::new());
         let mut atla_son = 0usize;
         let mut bekleyen: Option<usize> = None;
         for s in blok
@@ -111,7 +699,11 @@ fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
             };
             if bekleyen == Some(no) {
                 let son = a.len() - 1;
-                a[son] = harf_mi(&k[son]).then(|| norm(p[2]));
+                a[son] = harf_mi(&k[son]).then(|| Altin {
+                    kok: norm(p[2]),
+                    tur: None,
+                    ekler: Vec::new(),
+                });
                 bekleyen = None;
                 continue;
             }
@@ -119,68 +711,99 @@ fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
                 continue;
             }
             k.push(p[1].to_string());
-            a.push(harf_mi(p[1]).then(|| norm(p[2])));
+            a.push(harf_mi(p[1]).then(|| Altin {
+                kok: norm(p[2]),
+                tur: None,
+                ekler: Vec::new(),
+            }));
         }
         if !k.is_empty() {
-            let adaylar = k
-                .iter()
-                .zip(&a)
-                .map(|(w, g)| match g {
-                    Some(_) if LEMMA.with(|l| l.get()) => c.lemma_adaylari(w),
-                    Some(_) => c.cozumle(w),
-                    None => Vec::new(),
-                })
-                .collect();
-            v.push(Ornek {
-                kelimeler: k,
-                altin: a,
-                adaylar,
-                alan: 0,
-            });
+            v.push(ornek_kur(idx, k, a, 0, c));
         }
     }
     v
 }
 
-fn olc(m: &Model, ornekler: &[&Ornek]) -> (f64, f64, f64) {
-    let (mut n, mut ilk, mut model, mut tavan) = (0usize, 0usize, 0usize, 0usize);
+struct Olcum {
+    ilk_kok: f64,
+    model_kok: f64,
+    ilk_tam: f64,
+    model_tam: f64,
+    tavan: f64,
+}
+
+fn olc(m: &Model, ornekler: &[&Ornek]) -> Olcum {
+    let lemma_kip = LEMMA.with(|l| l.get());
+    let (mut n, mut ilk_kok, mut model_kok, mut ilk_tam, mut model_tam, mut tavan) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for o in ornekler {
         let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
         let mut c = Cumle::new(&ham);
-        c.turleri_kur(&o.adaylar);
+        if lemma_kip {
+            c.turleri_kur(&o.adaylar);
+        } else {
+            c.baglam_kur(&o.adaylar);
+        }
         let secim = m.sec_ile(&c, &o.adaylar, ozellik_fn());
         for (i, g) in o.altin.iter().enumerate() {
-            let Some(g) = g else { continue };
+            if g.is_none() {
+                continue;
+            }
             n += 1;
-            let ad = &o.adaylar[i];
-            ilk += ad.first().is_some_and(|a| dogru(a, g)) as usize;
-            model += secim[i].is_some_and(|s| dogru(&ad[s], g)) as usize;
-            tavan += ad.iter().any(|a| dogru(a, g)) as usize;
+            let km = &o.kok_uyum[i];
+            let tm = &o.tam_uyum[i];
+            ilk_kok += usize::from(km.first().copied().unwrap_or(false));
+            ilk_tam += usize::from(tm.first().copied().unwrap_or(false));
+            if let Some(s) = secim[i] {
+                model_kok += usize::from(km[s]);
+                model_tam += usize::from(tm[s]);
+            }
+            tavan += usize::from(km.iter().any(|&x| x));
         }
     }
-    let y = |x: usize| 100.0 * x as f64 / n as f64;
-    (y(ilk), y(model), y(tavan))
+    let y = |x: usize| 100.0 * x as f64 / n.max(1) as f64;
+    Olcum {
+        ilk_kok: y(ilk_kok),
+        model_kok: y(model_kok),
+        ilk_tam: y(ilk_tam),
+        model_tam: y(model_tam),
+        tavan: y(tavan),
+    }
 }
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let turlar = 6;
+    let turlar = 8;
     let c = kokek::Cozumleyici::new();
     // UD lemma modeli: `egit ud egitim1,egitim2 gelistirme1,gelistirme2 [tur]` (test yok, UD ile ölç).
     let ud_mod = a[1] == "ud";
     LEMMA.with(|l| l.set(ud_mod));
+    let alan_no = |y: &str, sira: usize| -> usize {
+        let k = y.to_ascii_lowercase();
+        if k.contains("boun") {
+            0
+        } else if k.contains("kenet") {
+            1
+        } else if k.contains("penn") {
+            2
+        } else {
+            (sira + 3).min(7)
+        }
+    };
     let ud_oku = |yollar: &str| -> Vec<Ornek> {
         yollar
             .split(',')
             .enumerate()
-            .flat_map(|(alan, y)| {
+            .flat_map(|(sira, y)| {
+                yasak_denetle(y);
+                let alan = alan_no(y, sira);
                 let mut v = oku_ud(y, &c);
                 v.iter_mut().for_each(|o| o.alan = alan);
                 v
             })
             .collect()
     };
-    let (ornekler, ud_gelistirme) = if ud_mod {
+    let (mut ornekler, ud_gelistirme) = if ud_mod {
         (ud_oku(&a[2]), ud_oku(&a[3]))
     } else {
         (oku(&a[1], &c), Vec::new())
@@ -188,11 +811,21 @@ fn main() {
     let turlar: usize = a
         .get(if ud_mod { 4 } else { 2 })
         .map_or(turlar, |s| s.parse().unwrap());
+    let cumle_bolme = std::env::var("BOLME").is_ok_and(|s| s == "cumle");
+    let anahtar = |i: usize, o: &Ornek| if cumle_bolme { i } else { o.belge };
+    let mut onarilan = 0usize;
+    if !ud_mod {
+        for (i, o) in ornekler.iter_mut().enumerate() {
+            if anahtar(i, o) % 10 < 8 {
+                onarilan += gumus_onar(o);
+            }
+        }
+    }
     let bol = |r: usize| -> Vec<&Ornek> {
         ornekler
             .iter()
             .enumerate()
-            .filter(|(i, _)| !ud_mod && i % 10 == r)
+            .filter(|(i, o)| !ud_mod && anahtar(*i, o) % 10 == r)
             .map(|(_, o)| o)
             .collect()
     };
@@ -204,15 +837,25 @@ fn main() {
     let mut egitim: Vec<&Ornek> = ornekler
         .iter()
         .enumerate()
-        .filter(|(i, _)| ud_mod || i % 10 < 8)
+        .filter(|(i, o)| ud_mod || anahtar(*i, o) % 10 < 8)
         .map(|(_, o)| o)
         .collect();
-    eprintln!(
-        "eğitim {} · geliştirme {} · test {} cümle",
-        egitim.len(),
-        gelistirme.len(),
-        test.len()
-    );
+    if !ud_mod {
+        eprintln!(
+            "bölme: {} · eğitim {} · geliştirme {} · test {} cümle (gümüş uyum düzeltmesi: {} kelime)",
+            if cumle_bolme { "cümle (i%10)" } else { "belge (<DOC %10)" },
+            egitim.len(),
+            gelistirme.len(),
+            test.len(),
+            onarilan
+        );
+    } else {
+        eprintln!(
+            "UD lemma · eğitim {} · geliştirme {} cümle",
+            egitim.len(),
+            gelistirme.len()
+        );
+    }
     let mut e = Egitici::default();
     // Alan uyarlaması (ALAN=1): ağaç bankası başına ek ağırlıklar çelişen uzlaşımı emer; modele
     // yalnız ortak ağırlıklar yazılır (Daumé 2007).
@@ -233,7 +876,11 @@ fn main() {
         for o in &egitim {
             let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
             let mut cu = Cumle::new(&ham);
-            cu.turleri_kur(&o.adaylar);
+            if ud_mod {
+                cu.turleri_kur(&o.adaylar);
+            } else {
+                cu.baglam_kur(&o.adaylar);
+            }
             let oz = ozellik_fn();
             let mut onceki: Option<&Analiz> = None;
             for (i, ad) in o.adaylar.iter().enumerate() {
@@ -251,19 +898,23 @@ fn main() {
                         })
                         .sum::<f32>()
                 };
-                let en = |ad: &[Analiz], filtre: &dyn Fn(&Analiz) -> bool, f: &mut Vec<u64>| {
+                let en_filtre = |ad: &[Analiz], maske: Option<&[bool]>, f: &mut Vec<u64>| {
                     ad.iter()
                         .enumerate()
-                        .filter(|(_, a)| filtre(a))
+                        .filter(|(k, _)| maske.is_none_or(|m| m[*k]))
                         .map(|(k, a)| (k, skor(a, f)))
                         .max_by(|x, y| x.1.total_cmp(&y.1))
                         .map(|(k, _)| k)
                 };
-                let tahmin = en(ad, &|_| true, &mut f).unwrap();
-                let altin = o.altin[i].as_deref();
-                let dogru_k = altin.and_then(|g| en(ad, &|a| dogru(a, g), &mut f));
+                let tahmin = en_filtre(ad, None, &mut f).unwrap();
+                let tm = o.tam_uyum[i].as_slice();
+                let dogru_k = if o.altin[i].is_some() {
+                    en_filtre(ad, Some(tm), &mut f)
+                } else {
+                    None
+                };
                 match dogru_k {
-                    Some(d) if !dogru(&ad[tahmin], altin.unwrap()) => {
+                    Some(d) if !tm[tahmin] => {
                         oz(&cu, i, &ad[d], onceki, &mut f);
                         oz(&cu, i, &ad[tahmin], onceki, &mut g);
                         e.guncelle(f.iter().copied(), 1.0);
@@ -278,27 +929,36 @@ fn main() {
                         }
                         onceki = Some(&ad[d]);
                     }
-                    Some(d) => {
-                        onceki = Some(
-                            &ad[if dogru(&ad[tahmin], altin.unwrap()) {
-                                tahmin
-                            } else {
-                                d
-                            }],
-                        )
-                    }
+                    Some(_) => onceki = Some(&ad[tahmin]),
                     None => onceki = Some(&ad[tahmin]),
                 }
             }
         }
         let m = e.model();
-        let (ilk, model, tavan) = olc(&m, &gelistirme);
-        eprintln!(
-            "tur {tur}: geliştirme ilk aday %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2} · {} özellik",
-            m.agirlik.len()
-        );
-        if en_iyi.as_ref().is_none_or(|(b, _)| model > *b) {
-            en_iyi = Some((model, m));
+        let r = olc(&m, &gelistirme);
+        let olcut = if ud_mod {
+            eprintln!(
+                "tur {tur}: geliştirme ilk %{:.2} · model %{:.2} · tavan %{:.2} · {} özellik",
+                r.ilk_kok,
+                r.model_kok,
+                r.tavan,
+                m.agirlik.len()
+            );
+            r.model_kok
+        } else {
+            eprintln!(
+                "tur {tur}: geliştirme kök %{:.2} (ilk %{:.2}) · tam %{:.2} (ilk %{:.2}) · tavan %{:.2} · {} özellik",
+                r.model_kok,
+                r.ilk_kok,
+                r.model_tam,
+                r.ilk_tam,
+                r.tavan,
+                m.agirlik.len()
+            );
+            r.model_kok + r.model_tam
+        };
+        if en_iyi.as_ref().is_none_or(|(b, _)| olcut > *b) {
+            en_iyi = Some((olcut, m));
         }
     }
     let (_, mut m) = en_iyi.unwrap();
@@ -307,17 +967,28 @@ fn main() {
         .ok()
         .map_or(1.0, |s| s.parse().unwrap());
     m.agirlik.retain(|_, w| w.abs() >= esik);
-    let (_, gm, _) = olc(&m, &gelistirme);
-    eprintln!(
-        "eşik {esik}: {} özellik, geliştirme %{gm:.2}",
-        m.agirlik.len()
-    );
-    let (ilk, model, tavan) = if test.is_empty() {
-        (0.0, 0.0, 0.0)
+    let gr = olc(&m, &gelistirme);
+    if ud_mod {
+        eprintln!(
+            "eşik {esik}: {} özellik, geliştirme %{:.2}",
+            m.agirlik.len(),
+            gr.model_kok
+        );
     } else {
-        olc(&m, &test)
-    };
-    println!("test: ilk aday %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2}");
+        eprintln!(
+            "eşik {esik}: {} özellik, geliştirme kök %{:.2} · tam %{:.2}",
+            m.agirlik.len(),
+            gr.model_kok,
+            gr.model_tam
+        );
+    }
+    if !test.is_empty() {
+        let tr = olc(&m, &test);
+        println!(
+            "test: kök ilk %{:.2} · kök model %{:.2} · tam ilk %{:.2} · tam model %{:.2} · tavan %{:.2}",
+            tr.ilk_kok, tr.model_kok, tr.ilk_tam, tr.model_tam, tr.tavan
+        );
+    }
     // Alan dışı: UD ağaç bankaları (UD=yol,yol…).
     if let Ok(ud) = std::env::var("UD") {
         let (mut top, mut n) = (0.0, 0usize);
@@ -325,19 +996,23 @@ fn main() {
             let o = oku_ud(yol, &c);
             let r: Vec<&Ornek> = o.iter().collect();
             let say: usize = o.iter().map(|x| x.altin.iter().flatten().count()).sum();
-            let (ilk, model, tavan) = olc(&m, &r);
+            let res = olc(&m, &r);
             if std::env::var("HATA").is_ok() {
                 let mut h = String::new();
                 for x in &o {
                     let ham: Vec<&str> = x.kelimeler.iter().map(String::as_str).collect();
                     let mut cu = Cumle::new(&ham);
-                    cu.turleri_kur(&x.adaylar);
+                    if ud_mod {
+                        cu.turleri_kur(&x.adaylar);
+                    } else {
+                        cu.baglam_kur(&x.adaylar);
+                    }
                     let sec = m.sec_ile(&cu, &x.adaylar, ozellik_fn());
                     for (i, g) in x.altin.iter().enumerate() {
                         let (Some(g), Some(s)) = (g, sec[i]) else {
                             continue;
                         };
-                        if !dogru(&x.adaylar[i][s], g) && x.adaylar[i].iter().any(|a| dogru(a, g)) {
+                        if !x.kok_uyum[i][s] && x.kok_uyum[i].iter().any(|&ok| ok) {
                             let ad: Vec<String> = x.adaylar[i]
                                 .iter()
                                 .map(|a| {
@@ -345,8 +1020,9 @@ fn main() {
                                 })
                                 .collect();
                             h.push_str(&format!(
-                                "{}\t{g}\t{}\t{}\n",
+                                "{}\t{}\t{}\t{}\n",
                                 x.kelimeler[i],
+                                g.kok,
                                 x.adaylar[i][s].kok,
                                 ad.join(" ")
                             ));
@@ -355,13 +1031,16 @@ fn main() {
                 }
                 std::fs::write(format!("{yol}.hata"), h).unwrap();
             }
-            println!("{yol}: ilk %{ilk:.2} · model %{model:.2} · tavan %{tavan:.2} ({say} token)");
-            top += model * say as f64;
+            println!(
+                "{yol}: ilk %{:.2} · model %{:.2} · tavan %{:.2} ({say} token)",
+                res.ilk_kok, res.model_kok, res.tavan
+            );
+            top += res.model_kok * say as f64;
             n += say;
         }
         println!("UD toplam: model %{:.2}", top / n as f64);
     }
     let cikti = std::env::var("CIKTI").unwrap_or_else(|_| "data/secim.bin".into());
     std::fs::write(&cikti, m.bayt()).unwrap();
-    eprintln!("{cikti}: {} özellik", m.agirlik.len());
+    eprintln!("{cikti}: {} özellik ({} bayt)", m.agirlik.len(), m.bayt().len());
 }

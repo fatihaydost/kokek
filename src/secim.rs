@@ -1,13 +1,14 @@
 //! Belirsizlik giderme: cümledeki her kelimenin adaylarından birini seçer.
 //!
 //! Ortalamalı perceptron (Zemberek'in yaklaşımı): aday, kendi kök/tür/ek özellikleri, kelimenin
-//! kendisi, komşu kelimeler ve soldaki seçilmiş çözümlemeyle puanlanır; soldan sağa açgözlü seçim.
-//! Model `examples/egit.rs` ile TrMor2018'den eğitilir.
+//! kendisi, komşu kelimeler, cümledeki kişi/tamlayan ipuçları ve soldaki seçilmiş çözümlemeyle
+//! puanlanır; soldan sağa açgözlü seçim. Model `examples/egit.rs` ile TrMor2018'den eğitilir.
 
+use std::cell::OnceCell;
 use std::hash::Hasher;
 
 use crate::Analiz;
-use crate::sozluk::{FxHasher, HizliMap, Tur};
+use crate::sozluk::{FxHasher, HizliMap, Tur, ZamirTur};
 
 /// Özellik ağırlıkları (özellik hash'i → ağırlık).
 #[derive(Default)]
@@ -15,46 +16,132 @@ pub struct Model {
     pub agirlik: HizliMap<u64, f32>,
 }
 
-/// Bir cümlenin seçime hazır hali: küçük harfli kelimeler ve büyük harf bilgisi.
+const M_FIIL_VAR: u16 = 1 << 0;
+const M_SADECE_FIIL: u16 = 1 << 1;
+const M_ETKEN_FIIL: u16 = 1 << 8;
+
+/// Cümle içi aday özetleri: kelime başı morfolojik bit maskesi ve alt-cümle yüklem dizini.
+struct AdayBaglami {
+    maske: Vec<u16>,
+    kl_yuklem: Vec<usize>,
+}
+
+/// Bir cümlenin seçime hazır hali: küçük harfli kelimeler, büyük harf ve bağlam özetleri.
 pub struct Cumle<'a> {
     pub kucuk: Vec<String>,
     pub buyuk: Vec<bool>,
     pub ham: &'a [&'a str],
     /// Kelime başına önceden hesaplanmış hash'ler: tamamı, son 2, 3 ve 4 harf.
     parca: Vec<[u64; 4]>,
-    /// Kelimenin aday türleri kümesi (bit maskesi); lemma özellikleri kullanır.
+    /// Cümlenin yüklem adayı (sondaki harfli kelime; kişisiz soru eki varsa bir solu).
+    yuklem: usize,
+    /// Sol bağlamdaki kişi/tamlayan zamiri ipucu (alt 4 bit özne, üst 4 bit yakın tamlayan).
+    zamir: Vec<u8>,
+    /// Kök/çözümleme modeli için tembel hesaplanan cümle içi morfolojik bağlam.
+    baglam: OnceCell<AdayBaglami>,
+    /// Kelimenin aday türleri kümesi (bit maskesi); lemma ve UPOS özellikleri kullanır.
     pub turler: Vec<u64>,
     /// Şapkasız, kesmesiz küçük yazım; lemma özellikleri kullanır.
     pub duz: Vec<String>,
 }
 
+/// Zamir cümle/alt-cümle başında mı ya da küçük harfle mi yazılmış (`Kamu - Sen` elenir).
+fn zamir_konumu_uygun(ham: &[&str], buyuk: &[bool], i: usize) -> bool {
+    if !buyuk[i] || i == 0 {
+        return true;
+    }
+    let onceki = ham[i - 1];
+    matches!(onceki, "\"" | "'" | "“" | "‘" | "«" | "." | "!" | "?" | ":" | ";")
+        || (i == 1 && matches!(onceki, "-" | "–" | "—"))
+}
+
 impl<'a> Cumle<'a> {
     pub fn new(ham: &'a [&'a str]) -> Self {
         let kucuk: Vec<String> = ham.iter().map(|w| crate::ses::kucult(w)).collect();
+        let buyuk: Vec<bool> = ham
+            .iter()
+            .map(|w| w.chars().next().is_some_and(char::is_uppercase))
+            .collect();
+        let parca = kucuk
+            .iter()
+            .map(|w| {
+                [
+                    fx(w),
+                    fx(son_harfler(w, 2)),
+                    fx(son_harfler(w, 3)),
+                    fx(son_harfler(w, 4)),
+                ]
+            })
+            .collect();
+        let mut yuklem = usize::MAX;
+        for (i, w) in ham.iter().enumerate().rev() {
+            if w.chars().next().is_some_and(char::is_alphanumeric) {
+                yuklem = i;
+                if i > 0
+                    && soru_eki_mi(&kucuk[i])
+                    && ham[i - 1]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric)
+                {
+                    yuklem = i - 1;
+                }
+                break;
+            }
+        }
+        let mut zamir = Vec::with_capacity(kucuk.len());
+        let (mut ozne, mut tam, mut kalan) = (0u8, 0u8, 0u8);
+        for (i, w) in kucuk.iter().enumerate() {
+            zamir.push((tam << 4) | ozne);
+            match w.as_str() {
+                "," | ";" | ":" => {
+                    ozne = 0;
+                    tam = 0;
+                    kalan = 0;
+                }
+                "ve" | "ama" | "fakat" | "ancak" | "çünkü" | "ki" | "oysa" => {
+                    tam = 0;
+                    kalan = 0;
+                }
+                "ben" if zamir_konumu_uygun(ham, &buyuk, i) => ozne = 1,
+                "sen" if zamir_konumu_uygun(ham, &buyuk, i) => ozne = 2,
+                "biz" if zamir_konumu_uygun(ham, &buyuk, i) => ozne = 4,
+                "siz" if zamir_konumu_uygun(ham, &buyuk, i) => ozne = 5,
+                "onlar" if zamir_konumu_uygun(ham, &buyuk, i) => ozne = 6,
+                "benim" if zamir_konumu_uygun(ham, &buyuk, i) => (tam, kalan) = (1, 3),
+                "senin" if zamir_konumu_uygun(ham, &buyuk, i) => (tam, kalan) = (2, 3),
+                "onun" if zamir_konumu_uygun(ham, &buyuk, i) => (tam, kalan) = (3, 3),
+                "bizim" if zamir_konumu_uygun(ham, &buyuk, i) => (tam, kalan) = (4, 3),
+                "sizin" if zamir_konumu_uygun(ham, &buyuk, i) => (tam, kalan) = (5, 3),
+                "onların" if zamir_konumu_uygun(ham, &buyuk, i) => (tam, kalan) = (6, 3),
+                _ if kalan > 0 && ham[i].chars().next().is_some_and(char::is_alphanumeric) => {
+                    kalan -= 1;
+                    if kalan == 0 {
+                        tam = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
         Cumle {
-            parca: kucuk
-                .iter()
-                .map(|w| {
-                    [
-                        fx(w),
-                        fx(son_harfler(w, 2)),
-                        fx(son_harfler(w, 3)),
-                        fx(son_harfler(w, 4)),
-                    ]
-                })
-                .collect(),
+            parca,
             kucuk,
-            buyuk: ham
-                .iter()
-                .map(|w| w.chars().next().is_some_and(char::is_uppercase))
-                .collect(),
+            buyuk,
             ham,
+            yuklem,
+            zamir,
+            baglam: OnceCell::new(),
             turler: Vec::new(),
             duz: Vec::new(),
         }
     }
 
-    /// Komşu kelimelerin aday türlerini hazırlar (`ozellikler_lemma` için).
+    /// Kök/çözümleme modeli için cümledeki adayların morfolojik bağlam özetini kurar.
+    pub fn baglam_kur(&self, adaylar: &[Vec<Analiz>]) {
+        let _ = self.baglam.get_or_init(|| aday_baglami_hesapla(self, adaylar));
+    }
+
+    /// Komşu kelimelerin aday türlerini hazırlar (`ozellikler_lemma` ve `upos_ozellikleri` için).
     pub fn turleri_kur(&mut self, adaylar: &[Vec<Analiz>]) {
         self.duz = self
             .kucuk
@@ -68,9 +155,138 @@ impl<'a> Cumle<'a> {
             .collect();
         self.turler = adaylar
             .iter()
-            .map(|a| a.iter().fold(0, |m, x| m | (1u64 << tur_no(x.tur))))
+            .map(|a| {
+                a.iter().fold(0, |m, x| {
+                    let (_, st, _) = aday_ozeti(x);
+                    m | (1u64 << tur_no(x.tur)) | (1u64 << st)
+                })
+            })
             .collect();
     }
+}
+
+fn soru_eki_mi(kucuk: &str) -> bool {
+    matches!(
+        kucuk,
+        "mı" | "mi"
+            | "mu"
+            | "mü"
+            | "mısın"
+            | "misin"
+            | "musun"
+            | "müsün"
+            | "mıyım"
+            | "miyim"
+            | "muyum"
+            | "müyüm"
+            | "mıyız"
+            | "miyiz"
+            | "muyuz"
+            | "müyüz"
+            | "mısınız"
+            | "misiniz"
+            | "musunuz"
+            | "müsünüz"
+            | "mıydı"
+            | "miydi"
+            | "muydu"
+            | "müydü"
+            | "mıydım"
+            | "miydim"
+            | "muydum"
+            | "müydüm"
+            | "mıydın"
+            | "miydin"
+            | "muydun"
+            | "müydün"
+    )
+}
+
+fn aday_kisi(a: &Analiz, st: u64) -> u8 {
+    for e in a.ekler.iter().rev() {
+        match e.kimlik {
+            "A1sg" => return 1,
+            "A2sg" => return 2,
+            "A1pl" => return 4,
+            "A2pl" => return 5,
+            "A3pl" if st == 5 => return 6,
+            "A3sg" => return 3,
+            _ => {}
+        }
+    }
+    if st == 5 {
+        if a.ekler.is_empty() {
+            2 // 2. tekil emir (`gel`, `al`, `bak`)
+        } else {
+            3 // 3. tekil çekimli fiil (`aldı`, `gitti`, `geliyor`)
+        }
+    } else {
+        0
+    }
+}
+
+fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analiz>]) -> AdayBaglami {
+    let n = adaylar.len();
+    let mut maske = vec![0u16; n];
+    for (j, ad) in adaylar.iter().enumerate() {
+        if ad.is_empty() {
+            continue;
+        }
+        let mut m = M_SADECE_FIIL;
+        let mut ortak_kisi: Option<u8> = None;
+        for a in ad {
+            let (_, st, _) = aday_ozeti(a);
+            if st == 5 {
+                m |= M_FIIL_VAR;
+                if !a.ekler.iter().any(|e| e.kimlik == "Pass") {
+                    m |= M_ETKEN_FIIL;
+                }
+            } else {
+                m &= !M_SADECE_FIIL;
+            }
+            let k = aday_kisi(a, st);
+            if k != 0 {
+                ortak_kisi = match ortak_kisi {
+                    None => Some(k),
+                    Some(ok) if ok == k => Some(ok),
+                    Some(_) => Some(255),
+                };
+            }
+        }
+        if let Some(k) = ortak_kisi.filter(|&k| k <= 6) {
+            m |= u16::from(k) << 4;
+        }
+        maske[j] = m;
+    }
+    // Soru eki kişi taşıyorsa (`onaylıyor musun`) solundaki yükleme kişi bilgisini aktar.
+    for j in 1..n {
+        if soru_eki_mi(&c.kucuk[j]) {
+            let sk = (maske[j] >> 4) & 15;
+            if sk != 0 && (maske[j - 1] & M_FIIL_VAR) != 0 {
+                maske[j - 1] = (maske[j - 1] & !(15 << 4)) | (sk << 4);
+            }
+        }
+    }
+    let mut kl_yuklem = vec![c.yuklem; n];
+    let mut aktif = c.yuklem;
+    for j in (0..n).rev() {
+        let w = c.kucuk[j].as_str();
+        if matches!(w, "," | ";" | ":") {
+            aktif = usize::MAX;
+            continue;
+        }
+        if aktif == usize::MAX
+            && c.ham[j].chars().next().is_some_and(char::is_alphanumeric)
+            && !soru_eki_mi(w)
+            && ((maske[j] & M_FIIL_VAR) != 0 || ((maske[j] >> 4) & 15) != 0)
+        {
+            aktif = j;
+        }
+        if aktif != usize::MAX {
+            kl_yuklem[j] = aktif;
+        }
+    }
+    AdayBaglami { maske, kl_yuklem }
 }
 
 pub fn tur_adi(t: Tur) -> &'static str {
@@ -118,7 +334,7 @@ fn tur_no(t: Tur) -> u64 {
         Tur::Isim => 1,
         Tur::OzelIsim => 2,
         Tur::Kisaltma => 3,
-        Tur::Zamir(_) => 4,
+        Tur::Zamir(ZamirTur::Kisi) => 4,
         Tur::Fiil => 5,
         Tur::Sifat => 6,
         Tur::Sayi => 7,
@@ -129,6 +345,11 @@ fn tur_no(t: Tur) -> u64 {
         Tur::Unlem => 12,
         Tur::Belirleyici => 13,
         Tur::Ikileme => 14,
+        Tur::Zamir(ZamirTur::Isaret) => 15,
+        Tur::Zamir(ZamirTur::Donus) => 16,
+        Tur::Zamir(ZamirTur::Soru) => 17,
+        Tur::Zamir(ZamirTur::Miktar) => 18,
+        Tur::Zamir(ZamirTur::Diger) => 19,
     }
 }
 
@@ -141,16 +362,96 @@ fn son_harfler(s: &str, n: usize) -> &str {
     &s[k..]
 }
 
-/// `i`. kelimenin `a` adayının özellikleri; `onceki` soldaki seçilmiş çözümleme.
-pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &mut Vec<u64>) {
+/// Adayın ek dizisi hash'i, yapım eklerinden sonraki son sözcük türü ve isim çekim (çoğul+iyelik) kodu.
+#[inline]
+fn aday_ozeti(a: &Analiz) -> (u64, u64, u64) {
+    let mut dizi = 0u64;
+    let mut st = a.tur;
+    let mut cogul = 0u64;
+    let mut iyelik = 0u64;
+    let mut onceki = "";
+    for e in &a.ekler {
+        let k = e.kimlik;
+        dizi = (dizi.rotate_left(5) ^ fx(k)).wrapping_mul(CARPAN);
+        match k {
+            "Become" | "Acquire" | "Caus" | "Pass" | "Able" | "Unable" | "EverSince" | "Repeat"
+            | "Almost" | "Hastily" | "Stay" | "Start" => {
+                st = Tur::Fiil;
+                cogul = 0;
+                iyelik = 0;
+            }
+            "Inf1" | "Inf2" | "Inf3" | "ActOf" | "NotState" | "Ness" | "Dim" | "Agt" => {
+                st = Tur::Isim;
+                cogul = 0;
+                iyelik = 0;
+            }
+            "With" | "Without" | "JustLike" | "Related" | "PastPart" | "FutPart" | "NarrPart"
+            | "AorPart" | "PresPart" | "FeelLike" => {
+                st = Tur::Sifat;
+                cogul = 0;
+                iyelik = 0;
+            }
+            "Rel" => {
+                st = if onceki == "Gen" && !matches!(a.tur, Tur::Zamir(_)) {
+                    Tur::Zamir(ZamirTur::Diger)
+                } else {
+                    Tur::Sifat
+                };
+                cogul = 0;
+                iyelik = 0;
+            }
+            "Ly" | "While" | "When" | "SinceDoingSo" | "ByDoingSo" | "Adamantly"
+            | "AfterDoingSo" | "WithoutBeingAbleToHaveDoneSo" | "AsLongAs"
+            | "WithoutHavingDoneSo" => {
+                st = Tur::Zarf;
+                cogul = 0;
+                iyelik = 0;
+            }
+            "AsIf" => {
+                if st != Tur::Sifat {
+                    st = Tur::Zarf;
+                }
+                cogul = 0;
+                iyelik = 0;
+            }
+            "A3pl" if st != Tur::Fiil => {
+                if matches!(st, Tur::Sifat | Tur::Sayi | Tur::Edat) {
+                    st = Tur::Isim;
+                }
+                cogul = 1;
+            }
+            "P1sg" => iyelik = 1,
+            "P2sg" => iyelik = 2,
+            "P3sg" => iyelik = 3,
+            "P1pl" => iyelik = 4,
+            "P2pl" => iyelik = 5,
+            "P3pl" => iyelik = 6,
+            "Acc" | "Dat" | "Loc" | "Abl" | "Gen" | "Ins" | "Equ" => {
+                if matches!(st, Tur::Sifat | Tur::Sayi | Tur::Edat) {
+                    st = Tur::Isim;
+                }
+            }
+            _ => {}
+        }
+        onceki = k;
+    }
+    (dizi, tur_no(st), (cogul << 4) | iyelik)
+}
+
+/// Kök ve lemma modellerinin ortak temel özellikleri (`baglam` hücresinden bağımsız).
+fn ozellikler_temel(
+    c: &Cumle,
+    i: usize,
+    a: &Analiz,
+    onceki: Option<&Analiz>,
+    f: &mut Vec<u64>,
+) -> (u64, u64, u64, u64) {
     f.clear();
     let [w, _, w3, _] = c.parca[i];
     let t = tur_no(a.tur);
     let r = fx(&a.kok);
     let son = son_ek(a);
-    let dizi = a.ekler.iter().fold(0u64, |s, e| {
-        (s.rotate_left(5) ^ fx(e.kimlik)).wrapping_mul(CARPAN)
-    });
+    let (dizi, st, cek) = aday_ozeti(a);
     let ilk = u64::from(i == 0);
     let buyuk = u64::from(c.buyuk[i]);
     let (p, p2) = i
@@ -170,7 +471,7 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
         h(8, &[t, ek_say]),
         h(9, &[w, r]),
         h(10, &[w, r, t]),
-        h(11, &[w, t, dizi]),
+        h(11, &[w, t, st]),
         h(12, &[buyuk, ilk, t]),
         h(13, &[w3, t, son]),
         h(14, &[p, t]),
@@ -182,6 +483,89 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
         h(20, &[pt, pson, t, son]),
         h(21, &[pr, r]),
     ]);
+    (son, dizi, st, cek)
+}
+
+/// `i`. kelimenin `a` adayının özellikleri; `onceki` soldaki seçilmiş çözümleme.
+pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &mut Vec<u64>) {
+    let (son, _, st, cek) = ozellikler_temel(c, i, a, onceki, f);
+    let ilk = u64::from(i == 0);
+    let buyuk = u64::from(c.buyuk[i]);
+    let p2 = i.checked_sub(1).map_or(BAS, |j| c.parca[j][1]);
+    let n2 = c.parca.get(i + 1).map_or(SON, |x| x[1]);
+    let (pst, pson, pcek) = onceki.map_or((BAS, BAS, BAS), |o| {
+        let (_, ost, ocek) = aday_ozeti(o);
+        (ost, son_ek(o), ocek)
+    });
+    let prev_mod = onceki.map_or(0u64, |o| {
+        let (_, ost, ocek) = aday_ozeti(o);
+        let son_k = o.ekler.last().map_or("", |e| e.kimlik);
+        if son_k == "Gen" && !matches!(o.kok.as_str(), "ben" | "sen" | "biz" | "siz") {
+            2
+        } else if matches!(o.tur, Tur::Isim | Tur::OzelIsim | Tur::Kisaltma)
+            && matches!(ost, 1..=3)
+            && !matches!(ocek & 15, 1 | 2 | 4 | 5)
+            && !matches!(son_k, "Acc" | "Dat" | "Loc" | "Abl" | "Gen" | "Ins" | "Equ")
+        {
+            1
+        } else {
+            0
+        }
+    });
+    let zb = c.zamir[i];
+    let (tam, oz) = (u64::from(zb >> 4), u64::from(zb & 15));
+    let (cogul, iyelik) = (cek >> 4, cek & 15);
+
+    let (nxt_fiil, yuklem_mi, ykisi, yetken) = if let Some(bg) = c.baglam.get() {
+        let nf = bg.maske.get(i + 1).map_or(0u64, |&m| {
+            if (m & M_SADECE_FIIL) != 0 && (m & M_ETKEN_FIIL) != 0 {
+                2
+            } else if (m & M_FIIL_VAR) != 0 {
+                1
+            } else {
+                0
+            }
+        });
+        let ky = bg.kl_yuklem[i];
+        let ymi = u64::from(i == ky || i == c.yuklem);
+        let (yk, ye) = if ky < bg.maske.len() && ky != i {
+            let ym = bg.maske[ky];
+            (
+                u64::from((ym >> 4) & 15),
+                u64::from((ym & M_ETKEN_FIIL) != 0),
+            )
+        } else {
+            (0, 0)
+        };
+        (nf, ymi, yk, ye)
+    } else {
+        (0, u64::from(i == c.yuklem), 0, 0)
+    };
+
+    f.extend([
+        h(51, &[st, cek, son]),
+        h(52, &[buyuk, ilk, st, cek, son]),
+        h(53, &[prev_mod, st, cek, son]),
+        h(54, &[nxt_fiil, prev_mod, st, cek, son]),
+        h(55, &[p2, st, cek, son]),
+        h(56, &[n2, st, cek, son]),
+        h(57, &[pst, pson, pcek, st, cek, son]),
+        h(58, &[yuklem_mi, st, son]),
+        h(59, &[ykisi, yetken, prev_mod, cek, son]),
+    ]);
+    if iyelik != 0 {
+        if tam != 0 {
+            f.push(h(63, &[tam, iyelik]));
+            f.push(h(64, &[tam, cogul, iyelik]));
+        }
+        if oz != 0 {
+            f.push(h(65, &[oz, prev_mod, iyelik]));
+            f.push(h(66, &[oz, ykisi, prev_mod, iyelik]));
+        }
+        if ykisi != 0 {
+            f.push(h(67, &[ykisi, prev_mod, iyelik]));
+        }
+    }
 }
 
 /// Lemma adayının türü: kelimenin kendisi, sözlük kökü ya da türev öneki.
@@ -199,7 +583,7 @@ fn aday_turu(duz: &str, a: &Analiz) -> u64 {
     }
 }
 
-/// Lemma modeli: kök özellikleri + aday türü ve komşu türleri.
+/// Lemma modeli: kök özellikleri + aday türü, kesilen türev soneki ve ilk kalan ek.
 pub fn ozellikler_lemma(
     c: &Cumle,
     i: usize,
@@ -207,12 +591,14 @@ pub fn ozellikler_lemma(
     onceki: Option<&Analiz>,
     f: &mut Vec<u64>,
 ) {
-    ozellikler(c, i, a, onceki, f);
+    let (son, dizi, st, _) = ozellikler_temel(c, i, a, onceki, f);
     let [w, w2, _, w4] = c.parca[i];
     let k = aday_turu(&c.duz[i], a);
     let t = tur_no(a.tur);
     let r = fx(&a.kok);
-    let son = son_ek(a);
+    let ilk_ek = a.ekler.first().map_or(EKSIZ, |e| fx(e.kimlik));
+    let rk2 = fx(son_harfler(&a.kok, 2));
+    let rk3 = fx(son_harfler(&a.kok, 3));
     let nt = c.turler.get(i + 1).copied().unwrap_or(SON);
     let pt = i.checked_sub(1).map_or(BAS, |j| c.turler[j]);
     let bt = c.turler[i];
@@ -239,6 +625,11 @@ pub fn ozellikler_lemma(
         h(42, &[k, n]),
         h(43, &[k, w2]),
         h(44, &[k, w4, t]),
+        h(45, &[k, ilk_ek]),
+        h(46, &[k, st, ilk_ek]),
+        h(47, &[k, rk2, ilk_ek]),
+        h(48, &[k, rk3, t]),
+        h(49, &[w, t, dizi]),
     ]);
 }
 
@@ -287,12 +678,11 @@ pub fn upos_ozellikleri(
         .parca
         .get(i + 1)
         .map_or((SON, SON, SON), |x| (x[0], x[2], c.turler[i + 1]));
-    let (kt, kson, kr, kd, ks) = kok.map_or((0, 0, 0, 0, 7), |a| {
-        let d = a.ekler.iter().fold(0u64, |s, e| {
-            (s.rotate_left(5) ^ fx(e.kimlik)).wrapping_mul(CARPAN)
-        });
+    let (kt, kst, kson, kr, kd, ks) = kok.map_or((0, 0, 0, 0, 0, 7), |a| {
+        let (d, st, _) = aday_ozeti(a);
         (
             tur_no(a.tur),
+            st,
             son_ek(a),
             fx(&a.kok),
             d,
@@ -333,6 +723,13 @@ pub fn upos_ozellikleri(
         h(129, &[m, nm]),
         h(130, &[w, n]),
         h(131, &[p, w]),
+        h(132, &[kst]),
+        h(133, &[kst, kson]),
+        h(134, &[t1, kst]),
+        h(135, &[kst, nm]),
+        h(136, &[kst, w3]),
+        h(137, &[kst, pm]),
+        h(138, &[bi, ilk, kt, kst]),
     ]);
 }
 
@@ -416,6 +813,9 @@ impl Model {
 
     /// Her kelime için seçilen adayın sırası (adayı yoksa `None`).
     pub fn sec(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+        if adaylar.iter().any(|a| a.len() > 1) {
+            c.baglam_kur(adaylar);
+        }
         self.sec_ile(c, adaylar, ozellikler)
     }
 
