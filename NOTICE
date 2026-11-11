@@ -1,5 +1,13 @@
 kokek
-Bu proje Zemberek-NLP'den uyarlanmış veri ve kurallar içerir.
+Kaynak kodu MIT veya Apache-2.0 çift lisanslıdır (`LICENSE-MIT`, `LICENSE-APACHE`).
+Bu proje Zemberek-NLP'den uyarlanmış veri ve kurallar ile eğitilmiş model ağırlıkları içerir.
+
+## Çekirdek sözlük ve derin kök modeli (`--no-default-features`, MIT / Apache-2.0)
+
+`default-features = false` (`--no-default-features`) ile derlendiğinde ikiliye yalnız aşağıdaki
+Apache-2.0 ve MIT lisanslı veriler gömülür; CC BY-SA 4.0 lisanslı UD ağırlıkları (`data/lemma.bin`,
+`data/upos.bin`) ve ilgili API'ler (`Okuma`, `cumle_lemma`, `cumle_tam`, `cumle_upos`) tamamen
+derleme dışında kalır:
 
 data/zemberek/*.dict: Zemberek-NLP sözlük dosyaları, değiştirilmeden.
   Copyright 2018 Ahmet A. Akın, Mehmet D. Akın
@@ -16,6 +24,12 @@ data/secim.bin: belirsizlik giderme modeli, TrMor2018 eğitim bölümünden
 (examples/egit.rs) eğitilmiştir.
   Copyright (c) 2018 Koç University AI Lab (ai-ku)
   MIT License, https://github.com/ai-ku/TrMor2018
+
+## İsteğe bağlı `ud` özelliği (`default = ["ud"]`, CC BY-SA 4.0)
+
+Varsayılan olarak açık olan `ud` Cargo özelliği etkinleştirildiğinde aşağıdaki CC BY-SA 4.0
+model dosyaları ikiliye gömülür. Yalnızca MIT / Apache-2.0 koşullarıyla dağıtım gerektiğinde
+`kokek = { ..., default-features = false }` kullanılmalıdır.
 
 data/lemma.bin: UD tarzı lemma modeli, Universal Dependencies UD_Turkish-BOUN,
 UD_Turkish-Kenet ve UD_Turkish-Penn eğitim ve geliştirme bölümlerinden (examples/egit.rs ud)

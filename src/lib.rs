@@ -13,6 +13,11 @@ use morfotaktik::{Durum, Gecmis, I_ADJ, baslangic, bitebilir, ek_biti, gecisler,
 use ses::{Baglam, eslestir, unlu_mu};
 use sozluk::{Govde, Kok, Sozluk, Tur};
 
+/// Çözümlenecek tek kelimenin azami UTF-8 bayt uzunluğu.
+const AZAMI_KELIME_BAYT: usize = 256;
+/// Bir kelimede kabul edilen azami ek zinciri derinliği.
+const AZAMI_EK_DERINLIGI: usize = 32;
+
 /// Bir ekin kimliği (Zemberek adlarıyla) ve yüzeydeki biçimi.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ek {
@@ -40,6 +45,35 @@ impl Analiz {
         }
         s
     }
+
+    /// Kök türünden başlayıp yapım eklerini izleyerek kelimenin türemiş son sözcük türünü verir.
+    pub fn son_tur(&self) -> Tur {
+        let mut tur = self.tur;
+        for e in &self.ekler {
+            tur = match e.kimlik {
+                "Become" | "Acquire" | "Caus" | "Pass" | "Able" | "Unable" | "EverSince"
+                | "Repeat" | "Almost" | "Hastily" | "Stay" | "Start" => Tur::Fiil,
+                "Ness" | "Dim" | "Inf1" | "Inf2" | "Inf3" | "ActOf" | "NotState" => Tur::Isim,
+                "With" | "Without" | "Rel" | "Related" | "FitFor" | "JustLike" | "Agt"
+                | "FeelLike" | "PastPart" | "FutPart" | "NarrPart" | "PresPart" | "AorPart" => {
+                    Tur::Sifat
+                }
+                "Ly"
+                | "AsIf"
+                | "While"
+                | "When"
+                | "SinceDoingSo"
+                | "ByDoingSo"
+                | "Adamantly"
+                | "AfterDoingSo"
+                | "WithoutBeingAbleToHaveDoneSo"
+                | "AsLongAs"
+                | "WithoutHavingDoneSo" => Tur::Zarf,
+                _ => tur,
+            };
+        }
+        tur
+    }
 }
 
 /// Gömülü seçim modeli, ilk kullanımda yüklenir.
@@ -48,7 +82,8 @@ fn secim_modeli() -> &'static secim::Model {
     MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/secim.bin")))
 }
 
-/// Gömülü UPOS modeli.
+/// Gömülü UPOS modeli (`data/upos.bin`, CC BY-SA 4.0).
+#[cfg(feature = "ud")]
 fn upos_modeli() -> &'static secim::UposModel {
     static MODEL: std::sync::OnceLock<secim::UposModel> = std::sync::OnceLock::new();
     MODEL.get_or_init(|| {
@@ -58,13 +93,15 @@ fn upos_modeli() -> &'static secim::UposModel {
     })
 }
 
-/// Gömülü UD lemma modeli.
+/// Gömülü UD lemma modeli (`data/lemma.bin`, CC BY-SA 4.0).
+#[cfg(feature = "ud")]
 fn lemma_modeli() -> &'static secim::Model {
     static MODEL: std::sync::OnceLock<secim::Model> = std::sync::OnceLock::new();
     MODEL.get_or_init(|| secim::Model::baytlardan(include_bytes!("../data/lemma.bin")))
 }
 
 /// `Cozumleyici::cumle_tam` sonucu.
+#[cfg(feature = "ud")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Okuma {
     /// UPOS'la uyumlu çözümleme (kök en derin sözlük kökü); çözülemeyen kelimede `None`.
@@ -107,6 +144,7 @@ impl Cozumleyici {
     /// Cümledeki her kelimenin UD tarzı lemması (sözlükleşmiş biçim: `tarafından`, `artış`,
     /// `gerçekleş`); seçilen adayın `kok` alanı lemmadır. Bilinmeyen kelimenin lemması kendisidir.
     /// Model UD BOUN/Kenet/Penn eğitim bölümlerinden eğitilmiştir (`data/lemma.bin`, CC BY-SA 4.0).
+    #[cfg(feature = "ud")]
     pub fn cumle_lemma(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.lemma_adaylari(w)).collect();
         let mut c = secim::Cumle::new(kelimeler);
@@ -120,13 +158,14 @@ impl Cozumleyici {
     }
 
     /// Lemma adayları: her çözümlemenin kökü, her türev ekinde kalan önek (sözlük biçimiyle,
-    /// mezarlığ → mezarlık), soru ekinde `mi` ve harfli kelimenin kendisi.
+    /// mezarlığ → mezarlık), soru ekinde `mi` ve noktalama dışındaki kelimenin kendisi/gövdesi.
     pub fn lemma_adaylari(&self, kelime: &str) -> Vec<Analiz> {
         lemma_adaylari(kelime, &self.cozumle(kelime))
     }
 
     /// Kök, lemma ve UPOS birlikte; kelimeler bir kez çözümlenir. `analiz`, kök modelinin seçtiği
-    /// kökün UPOS'la uyumlu okumasıdır (`kısa`: ADJ ise sıfat).
+    /// kökün UPOS'la uyumlu okumasıdır (`kısa`: ADJ ise sıfat; `eskimiş`: ADJ ise sıfat-fiil).
+    #[cfg(feature = "ud")]
     pub fn cumle_tam(&self, kelimeler: &[&str]) -> Vec<Okuma> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
         let lemma: Vec<Vec<Analiz>> = kelimeler
@@ -150,11 +189,7 @@ impl Cozumleyici {
             .zip(up)
             .map(|(((k, ad), (mut l, s)), y)| {
                 let upos = secim::UPOS[y];
-                let analiz = k.map(|k| {
-                    ad.into_iter()
-                        .find(|a| a.kok == k.kok && tur_uyumlu(a.tur, upos))
-                        .unwrap_or(k)
-                });
+                let analiz = k.map(|k| upos_uyumlu_sec(k, ad, upos));
                 Okuma {
                     analiz,
                     lemma: s.map(|s| l.swap_remove(s)),
@@ -165,6 +200,7 @@ impl Cozumleyici {
     }
 
     /// Cümledeki her token'ın UD evrensel sözcük türü (`secim::UPOS`).
+    #[cfg(feature = "ud")]
     pub fn cumle_upos(&self, kelimeler: &[&str]) -> Vec<&'static str> {
         self.cumle_tam(kelimeler)
             .into_iter()
@@ -178,9 +214,18 @@ impl Cozumleyici {
 
     /// Kelimenin olası bütün çözümlemeleri; çözülemezse boş.
     pub fn cozumle(&self, kelime: &str) -> Vec<Analiz> {
+        if kelime.len() > AZAMI_KELIME_BAYT {
+            return Vec::new();
+        }
         let r = self.cozumle_sozluk(kelime);
-        if r.is_empty() && kelime.bytes().any(|b| b.is_ascii_digit()) {
+        if !r.is_empty() {
+            return r;
+        }
+        if kelime.bytes().any(|b| b.is_ascii_digit()) {
             return self.cozumle_sayi(kelime);
+        }
+        if let Some(tiresiz) = harf_arasi_tiresiz(kelime) {
+            return self.cozumle_sozluk(&tiresiz);
         }
         r
     }
@@ -251,18 +296,21 @@ impl Cozumleyici {
             return sonuc;
         }
         // Zemberek UnidentifiedTokenAnalyzer: sözlükte yoksa kesmeden öncesi geçici özel isim
-        // (Mordasov'dakiler → mordasov+da+ki+ler); gövdesi o parça olan okumalar kalır.
+        // (Mordasov'dakiler → mordasov+da+ki+ler); yalnız bu geçici özel ismin okumaları kalır.
         let Some(gecici) = sozluk::ozel_isim(&on) else {
             return Vec::new();
         };
         self.coz(&duz, Some(&gecici))
             .into_iter()
-            .filter(govde_tutar)
+            .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
             .collect()
     }
 
     /// Kesmesiz kelimeyi çözümler; `gecici` sözlüğe eklenmiş sayılan kök.
     fn coz(&self, ham: &str, gecici: Option<&Kok>) -> Vec<Analiz> {
+        if ham.len() > AZAMI_KELIME_BAYT {
+            return Vec::new();
+        }
         let kelime = ses::sapkasiz(ham);
         let ham_harfler: Vec<char> = ham.chars().collect();
         let sapkalar: Vec<usize> = ham_harfler
@@ -293,7 +341,11 @@ impl Cozumleyici {
                 bilesik_govde: false,
                 fiil: sozluk::FiilGovde::Yok,
             });
-            let govdeler = self.sozluk.govdeler.get(bas).map_or(&[][..], Vec::as_slice);
+            let govdeler = if gecici.is_some() {
+                &[][..]
+            } else {
+                self.sozluk.govdeler.get(bas).map_or(&[][..], Vec::as_slice)
+            };
             if govdeler.is_empty() && gecici_govde.is_none() {
                 continue;
             }
@@ -365,12 +417,36 @@ impl Cozumleyici {
     }
 }
 
+/// Harfler arasındaki `-` karakterlerini kaldırır (`e-postalar` → `epostalar`); kaldırılan tire yoksa `None`.
+fn harf_arasi_tiresiz(kelime: &str) -> Option<String> {
+    if !kelime.contains('-') {
+        return None;
+    }
+    let harfler: Vec<char> = kelime.chars().collect();
+    let mut cikti = String::with_capacity(kelime.len());
+    let mut silindi = false;
+    for (i, &c) in harfler.iter().enumerate() {
+        let harf_arasi = c == '-'
+            && i > 0
+            && harfler[i - 1].is_alphabetic()
+            && harfler.get(i + 1).copied().is_some_and(char::is_alphabetic);
+        if harf_arasi {
+            silindi = true;
+        } else {
+            cikti.push(c);
+        }
+    }
+    silindi.then_some(cikti)
+}
+
 /// `kelime`nin lemma adayları (bkz. `Cozumleyici::lemma_adaylari`).
 fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> {
     let duz: String = ses::sapkasiz(&ses::kucult(kelime))
         .chars()
         .filter(|&c| !kesme_mi(c))
         .collect();
+    let duz_tiresiz = harf_arasi_tiresiz(&duz);
+    let govde_kaynagi = duz_tiresiz.as_deref().unwrap_or(&duz);
     let mut v: Vec<Analiz> = Vec::new();
     let ekle = |a: Analiz, v: &mut Vec<Analiz>| {
         if !v.iter().any(|b| b.kok == a.kok && b.ekler == a.ekler) {
@@ -389,7 +465,7 @@ fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> {
             );
         }
         let ek_uz: usize = a.ekler.iter().map(|e| e.yuzey.len()).sum();
-        let Some(govde) = duz.get(..duz.len().saturating_sub(ek_uz)) else {
+        let Some(govde) = govde_kaynagi.get(..govde_kaynagi.len().saturating_sub(ek_uz)) else {
             continue;
         };
         let mut onek = govde.to_string();
@@ -424,8 +500,47 @@ fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> {
             },
             &mut v,
         );
+    } else if v.is_empty() && kelime.chars().any(char::is_alphanumeric) {
+        let kucuk = ses::sapkasiz(&ses::kucult(kelime));
+        let yedek = match kucuk.split_once(kesme_mi) {
+            Some((on, _)) if !on.is_empty() => on.to_string(),
+            _ => duz,
+        };
+        if !yedek.is_empty() {
+            let tur = if yedek.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                Tur::Sayi
+            } else {
+                Tur::OzelIsim
+            };
+            v.push(Analiz {
+                kok: yedek.clone(),
+                lemma: yedek,
+                tur,
+                ekler: Vec::new(),
+            });
+        }
     }
     v
+}
+
+/// Seçilen kök analizini UPOS etiketiyle hizalar: önce türemiş son türe (`son_tur`), bulunamazsa
+/// sözlük kök türüne (`tur`) bakar; halihazırda uyumluysa seçilen analizi bozmaz.
+#[cfg(any(feature = "ud", test))]
+fn upos_uyumlu_sec(k: Analiz, ad: Vec<Analiz>, upos: &str) -> Analiz {
+    if tur_uyumlu(k.son_tur(), upos) {
+        k
+    } else if let Some(u) = ad
+        .iter()
+        .find(|a| a.kok == k.kok && tur_uyumlu(a.son_tur(), upos))
+    {
+        u.clone()
+    } else if tur_uyumlu(k.tur, upos) {
+        k
+    } else {
+        ad.into_iter()
+            .find(|a| a.kok == k.kok && tur_uyumlu(a.tur, upos))
+            .unwrap_or(k)
+    }
 }
 
 /// Sözlük türü UPOS etiketiyle uyumlu mu.
@@ -467,6 +582,9 @@ fn ara<'w>(
 ) {
     if kalan.is_empty() && bitebilir(d) {
         bulundu(yol);
+    }
+    if yol.len() >= AZAMI_EK_DERINLIGI {
+        return;
     }
     let son_ek = yol.last().map_or("", |e| e.0);
     let fiil = if h.fiilde {
@@ -625,4 +743,41 @@ fn ara<'w>(
         yol.pop();
     }
     havuz.push(gs);
+}
+
+#[cfg(test)]
+mod testler {
+    use super::*;
+
+    #[test]
+    fn upos_hizalama_son_tur_ve_secim_koruma() {
+        let c = Cozumleyici::new();
+
+        // "Eskimiş ayakkabıyı attı." cümlesinde kök modeli Narr seçse bile UPOS == "ADJ" iken
+        // sıfat-fiil (NarrPart, son_tur == Sifat) okumasına geçilmeli.
+        let secilen = c
+            .cumle(&["Eskimiş", "ayakkabıyı", "attı", "."])
+            .into_iter()
+            .next()
+            .flatten()
+            .unwrap();
+        let adaylar = c.cozumle("Eskimiş");
+        let sifat_okuma = upos_uyumlu_sec(secilen.clone(), adaylar.clone(), "ADJ");
+        assert_eq!(sifat_okuma.son_tur(), Tur::Sifat);
+        assert!(sifat_okuma.ekler.iter().any(|e| e.kimlik == "NarrPart"));
+
+        let fiil_okuma = upos_uyumlu_sec(sifat_okuma, adaylar, "VERB");
+        assert_eq!(fiil_okuma.son_tur(), Tur::Fiil);
+        assert!(fiil_okuma.ekler.iter().any(|e| e.kimlik == "Narr"));
+
+        // Seçilen aday zaten UPOS ile uyumluysa iç ek ayrımı (P3sg vs P2sg) korunmalı.
+        let kitap_adaylari = c.cozumle("kitabını");
+        let p3 = kitap_adaylari
+            .iter()
+            .find(|a| a.kok == "kitap" && a.ekler.iter().any(|e| e.kimlik == "P3sg"))
+            .unwrap()
+            .clone();
+        let korunan = upos_uyumlu_sec(p3.clone(), kitap_adaylari, "NOUN");
+        assert_eq!(korunan, p3);
+    }
 }

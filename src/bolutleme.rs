@@ -106,6 +106,11 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                     || (kesme_mi(a) && b.is_alphanumeric())
                     // Sayı içi ayraç: 3,5 · 1.000 · 10:30 · 1/2 · 1990-1995
                     || (matches!(a, '.' | ',' | ':' | '/' | '-') && onceki.is_ascii_digit() && b.is_ascii_digit())
+                    // Kesmeli sıra sayısı: 5.'si · 1.'lik · 2.’ye
+                    || (a == '.'
+                        && harfler[j..k].iter().all(|x| x.1.is_ascii_digit())
+                        && kesme_mi(b)
+                        && harf(k + 2).is_some_and(char::is_alphanumeric))
                     // Prudential-Bache, e-posta, P&G
                     || (a == '-' && onceki.is_alphabetic() && b.is_alphabetic())
                     || (a == '&' && onceki.is_uppercase() && b.is_uppercase());
@@ -156,15 +161,12 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
     v
 }
 
-/// Metni cümlelere böler; her cümle kırpılmış metin dilimidir.
-pub fn cumleler(metin: &str) -> Vec<&str> {
-    let p = parcalar(metin);
-    let mut v = Vec::new();
-    let mut bas: Option<usize> = None;
+fn cumle_sinirlari(p: &[Parca<'_>], mut ekle: impl FnMut(usize, usize)) {
+    let mut bas_i: Option<usize> = None;
     let kapanis = |t: &str| matches!(t, "\"" | "'" | "”" | "’" | "»" | ")" | "]");
     let mut i = 0;
     while i < p.len() {
-        bas.get_or_insert(p[i].bas);
+        let b = *bas_i.get_or_insert(i);
         let bitis = p[i].tur == ParcaTuru::Noktalama
             && (p[i].metin.starts_with('.') || matches!(p[i].metin, "!" | "?" | "…"));
         if bitis {
@@ -183,16 +185,37 @@ pub fn cumleler(metin: &str) -> Vec<&str> {
                 .get(k)
                 .is_some_and(|x| x.metin.chars().next().is_some_and(char::is_lowercase));
             if !surer {
-                v.push(&metin[bas.take().unwrap()..p[k - 1].son]);
+                ekle(b, k);
+                bas_i = None;
                 i = k;
                 continue;
             }
         }
         i += 1;
     }
-    if let Some(b) = bas {
-        v.push(metin[b..].trim_end());
+    if let Some(b) = bas_i {
+        ekle(b, p.len());
     }
+}
+
+/// Metni tek geçişte cümle dilimlerine ve cümle içi parçalara böler; parçaların `bas` ve `son`
+/// konumları doğrudan `metin` içindeki bayt konumlarıdır.
+pub fn cumle_parcalari(metin: &str) -> Vec<(&str, Vec<Parca<'_>>)> {
+    let p = parcalar(metin);
+    let mut v = Vec::new();
+    cumle_sinirlari(&p, |b, s| {
+        v.push((&metin[p[b].bas..p[s - 1].son], p[b..s].to_vec()));
+    });
+    v
+}
+
+/// Metni cümlelere böler; her cümle kırpılmış metin dilimidir.
+pub fn cumleler(metin: &str) -> Vec<&str> {
+    let p = parcalar(metin);
+    let mut v = Vec::new();
+    cumle_sinirlari(&p, |b, s| {
+        v.push(&metin[p[b].bas..p[s - 1].son]);
+    });
     v
 }
 
@@ -215,10 +238,29 @@ mod testler {
             ["Dr.", "Ali", "3,5", "kg", "aldı", "..."]
         );
         assert_eq!(t("5. madde 2005."), ["5.", "madde", "2005", "."]);
+        assert_eq!(
+            t("5.'si 1.'lik ve 2.’ye kaldı."),
+            ["5.'si", "1.'lik", "ve", "2.’ye", "kaldı", "."]
+        );
         assert_eq!(t("e-posta P&G (x)"), ["e-posta", "P&G", "(", "x", ")"]);
         assert_eq!(
             t("bak: https://a.co/b?x=1. #etiket a@b.co"),
             ["bak", ":", "https://a.co/b?x=1", ".", "#etiket", "a@b.co"]
+        );
+    }
+
+    #[test]
+    fn kesmeli_sira_sayilari() {
+        for ornek in ["5.'si", "1.'lik", "2.’ye", "100.'sü"] {
+            let p = parcalar(ornek);
+            assert_eq!(p.len(), 1, "{ornek}: tek parça olmalı");
+            assert_eq!(p[0].tur, ParcaTuru::Sayi);
+            assert_eq!((p[0].bas, p[0].son), (0, ornek.len()));
+        }
+        // Tek tırnak kapaması kesmeli sıra sayısıyla karışmamalı.
+        assert_eq!(
+            t("Sayısı '5.' dedi."),
+            ["Sayısı", "'", "5", ".", "'", "dedi", "."]
         );
     }
 
@@ -229,5 +271,27 @@ mod testler {
             ["Dr. Ali geldi.", "Gitti mi?", "\"Evet.\" dedi."]
         );
         assert_eq!(cumleler("Bitmeyen cümle"), ["Bitmeyen cümle"]);
+    }
+
+    #[test]
+    fn tek_gecis_cumle_parcalari() {
+        let metin = "  İstanbul'dan 5.'si geldi!  \"Önemli bir e-posta mı?\" dedi. ";
+        let cp = cumle_parcalari(metin);
+        let c_dilimleri: Vec<&str> = cp.iter().map(|(c, _)| *c).collect();
+        assert_eq!(c_dilimleri, cumleler(metin));
+
+        let duz_parcalar: Vec<Parca<'_>> = cp.iter().flat_map(|(_, p)| p.iter().copied()).collect();
+        assert_eq!(duz_parcalar, parcalar(metin));
+
+        for (cumle, parca_listesi) in &cp {
+            assert!(!parca_listesi.is_empty());
+            let ilk = parca_listesi.first().unwrap().bas;
+            let son = parca_listesi.last().unwrap().son;
+            assert_eq!(*cumle, &metin[ilk..son]);
+            for p in parca_listesi {
+                assert_eq!(p.metin, &metin[p.bas..p.son]);
+            }
+        }
+        assert!(cumle_parcalari("   \n\t  ").is_empty());
     }
 }

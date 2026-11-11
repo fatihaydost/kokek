@@ -347,6 +347,7 @@ fn cumlede_secim() {
     assert!(c().cumle(&["Qwrtz", "."]).iter().all(Option::is_none));
 }
 
+#[cfg(feature = "ud")]
 #[test]
 fn cumlede_lemma() {
     let k = [
@@ -381,6 +382,9 @@ fn rakamli_sozcukler() {
         ("4'e", "4+e"),
         ("1000'e", "1000+e"),
         ("5.", "5."),
+        ("5.'si", "5.+si"),
+        ("1.'lik", "1.+lik"),
+        ("2.’ye", "2.+ye"),
         ("3,5'i", "3,5+i"),
         ("%50'si", "%50+si"),
     ] {
@@ -392,6 +396,7 @@ fn rakamli_sozcukler() {
     assert!(c().cozumle("Q7Z").is_empty());
 }
 
+#[cfg(feature = "ud")]
 #[test]
 fn cumle_tam_tutarli() {
     let k = ["Çocuk", "yüzünü", "yıkadı", "artışla", ".", "Xyzzy"];
@@ -409,4 +414,174 @@ fn cumle_tam_tutarli() {
     let s = c().cumle_tam(&["kısa", "bir", "yol", "seçti", "."]);
     assert_eq!(s[0].upos, "ADJ");
     assert_eq!(s[0].analiz.as_ref().unwrap().tur, kokek::sozluk::Tur::Sifat);
+}
+
+#[test]
+fn yigin_ve_uzunluk_siniri() {
+    // Sözlüğü ana iş parçacığında ısıtıp 1 MB yığında patolojik girdileri sına (WASM yığın sınırı).
+    let _ = c();
+    let kol = std::thread::Builder::new()
+        .name("dar_yigin".into())
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            let asiri_ettirgen = format!("okut{}", "turt".repeat(1000));
+            assert!(c().cozumle(&asiri_ettirgen).is_empty());
+
+            // 256 bayt altında kalıp derin ettirgen döngüsü tetikleyen girdi (ek derinliği sınırı).
+            let orta_ettirgen = format!("okut{}", "turt".repeat(50));
+            assert!(orta_ettirgen.len() <= 256);
+            assert!(c().cozumle(&orta_ettirgen).is_empty());
+
+            let asiri_isim = format!("evdeki{}", "ler".repeat(80));
+            assert!(c().cozumle(&asiri_isim).is_empty());
+
+            let uzun_harf = "a".repeat(5000);
+            assert!(c().cozumle(&uzun_harf).is_empty());
+
+            let uzun_sayi = format!("{}'de", "1".repeat(5000));
+            assert!(c().cozumle(&uzun_sayi).is_empty());
+
+            let s = c().cumle(&[&asiri_ettirgen, "kitaplarımızdan"]);
+            assert!(s[0].is_none());
+            assert_eq!(s[1].as_ref().unwrap().kok, "kitap");
+        })
+        .expect("iş parçacığı açılamadı");
+    kol.join().expect("1 MB yığında çökme olmamalı");
+}
+
+#[test]
+fn turemis_son_tur() {
+    use kokek::sozluk::Tur;
+
+    let onemli = c()
+        .cozumle("Önemli")
+        .into_iter()
+        .find(|a| a.kok == "önem")
+        .expect("önem+li bulunmalı");
+    assert_eq!(onemli.tur, Tur::Isim);
+    assert_eq!(onemli.son_tur(), Tur::Sifat);
+
+    let eskimis = c().cozumle("eskimiş");
+    assert!(
+        eskimis
+            .iter()
+            .any(|a| a.ekler.iter().any(|e| e.kimlik == "Narr") && a.son_tur() == Tur::Fiil)
+    );
+    assert!(
+        eskimis
+            .iter()
+            .any(|a| a.ekler.iter().any(|e| e.kimlik == "NarrPart") && a.son_tur() == Tur::Sifat)
+    );
+
+    let son_turler = |kelime: &str, bolut: &str| -> Tur {
+        c().cozumle(kelime)
+            .into_iter()
+            .find(|a| a.bolutleme() == bolut)
+            .unwrap_or_else(|| panic!("{kelime}: {bolut} bulunamadı"))
+            .son_tur()
+    };
+    assert_eq!(son_turler("okumaktan", "oku+mak+tan"), Tur::Isim);
+    assert_eq!(son_turler("güzellikler", "güzel+lik+ler"), Tur::Isim);
+    assert_eq!(son_turler("okunabilirlik", "oku+n+abil+ir+lik"), Tur::Isim);
+    assert_eq!(son_turler("temizleşti", "temiz+leş+ti"), Tur::Fiil);
+    assert_eq!(son_turler("evdeki", "ev+de+ki"), Tur::Sifat);
+    assert_eq!(son_turler("evsiz", "ev+siz"), Tur::Sifat);
+    assert_eq!(son_turler("güzelce", "güzel+ce"), Tur::Zarf);
+    assert_eq!(son_turler("okuyarak", "oku+yarak"), Tur::Zarf);
+    assert_eq!(son_turler("evdeyken", "ev+de+yken"), Tur::Zarf);
+}
+
+#[cfg(feature = "ud")]
+#[test]
+fn upos_son_tur_uyumu() {
+    use kokek::sozluk::Tur;
+
+    let c1 = c().cumle_tam(&["Eskimiş", "ayakkabıyı", "attı", "."]);
+    let a0 = c1[0].analiz.as_ref().expect("Eskimiş çözülmeli");
+    assert!(
+        kokek::tur_uyumlu(a0.son_tur(), c1[0].upos),
+        "seçilen analizin son_tur değeri UPOS ({}) ile uyumlu olmalı: {a0:?}",
+        c1[0].upos
+    );
+    if c1[0].upos == "ADJ" {
+        assert!(a0.ekler.iter().any(|e| e.kimlik == "NarrPart"));
+    }
+
+    let c2 = c().cumle_tam(&["Önemli", "bir", "karar", "aldı", "."]);
+    assert_eq!(c2[0].upos, "ADJ");
+    let b0 = c2[0].analiz.as_ref().expect("Önemli çözülmeli");
+    assert_eq!(b0.tur, Tur::Isim);
+    assert_eq!(b0.son_tur(), Tur::Sifat);
+}
+
+#[test]
+fn bolutleme_cozumleyici_hizalamasi() {
+    use kokek::bolutleme::{ParcaTuru, cumle_parcalari, parcalar};
+    use kokek::sozluk::Tur;
+
+    // Kesmeli sıra sayıları uçtan uca tek Sayi parçası olarak bölünüp çözümlenir.
+    let p = parcalar("Yarışta 5.'si ve 1.'lik ödülü 2.’ye verildi.");
+    let sira: Vec<&str> = p
+        .iter()
+        .filter(|x| x.tur == ParcaTuru::Sayi)
+        .map(|x| x.metin)
+        .collect();
+    assert_eq!(sira, ["5.'si", "1.'lik", "2.’ye"]);
+    var("5.'si", "5.+si");
+    var("1.'lik", "1.+lik");
+    var("2.’ye", "2.+ye");
+
+    // Tireli kelimeler sözlükteki tiresiz köklerle ve geçici özel isimlerle eşleşir.
+    var("e-posta", "eposta");
+    var("e-postalar", "eposta+lar");
+    var("e-postalarımızdan", "eposta+lar+ımız+dan");
+    var("sıfat-fiiller", "sıfatfiil+ler");
+    var("Hint-Avrupa'dan", "hintavrupa+dan");
+    var("check-up'ta", "checkup+ta");
+
+    // Noktalama dışındaki her parçada lemma_adaylari boş dönmez; salt noktalamada boş kalır.
+    for dolu in [
+        "e-posta",
+        "e-postalar",
+        "check-up'ı",
+        "prime-time",
+        "@ali",
+        "#gündem",
+        "P&G",
+        "P&G'nin",
+        "https://ornek.tr/yol?a=1",
+        "10:30",
+        "1923'te",
+        "5.'si",
+    ] {
+        let adaylar = c().lemma_adaylari(dolu);
+        assert!(
+            !adaylar.is_empty(),
+            "{dolu} için lemma_adaylari boş kalmamalı"
+        );
+    }
+    for nokta in [".", ",", "...", "—", "!", "?", "(", ")"] {
+        assert!(
+            c().lemma_adaylari(nokta).is_empty(),
+            "{nokta} salt noktalama iken boş kalmalı"
+        );
+    }
+
+    // Tek harfli kesmeli özel isim yedeği sözlükteki Sifat/Zamir okumalarını sızdırmaz.
+    let onu = c().cozumle("O'nu");
+    assert!(!onu.is_empty());
+    assert!(
+        onu.iter().all(|a| a.tur == Tur::OzelIsim),
+        "O'nu yalnız OzelIsim üretmeli: {onu:?}"
+    );
+    assert!(!onu.iter().any(|a| a.bolutleme() == "o+nu"));
+    var("A'dan", "a+dan");
+    var("Z'ye", "z+ye");
+
+    // Tek geçişli cumle_parcalari ile çözümleyici birlikte çalışır.
+    let cp = cumle_parcalari("E-postalar ulaştı. 5.'si seçildi.");
+    assert_eq!(cp.len(), 2);
+    let kelimeler: Vec<&str> = cp[0].1.iter().map(|x| x.metin).collect();
+    let secilen = c().cumle(&kelimeler);
+    assert_eq!(secilen[0].as_ref().unwrap().kok, "eposta");
 }

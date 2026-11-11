@@ -6,7 +6,19 @@ description = "Türkçe morfolojik çözümleyici: kök + ek bölütleme, Zember
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+default = ["ud"]
+ud = []
+
 [dependencies]
+
+[[example]]
+name = "hiz"
+required-features = ["ud"]
+
+[[example]]
+name = "upos_cikti"
+required-features = ["ud"]
 
 [workspace]
 members = ["tantivy","wasm"]
