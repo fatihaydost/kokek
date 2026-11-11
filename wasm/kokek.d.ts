@@ -19,6 +19,8 @@ export interface Analiz {
   readonly lemma: string;
   /** Kökün sözcük türü ('Isim', 'Fiil', 'Sifat', 'Sayi', 'OzelIsim'…). */
   readonly tur: string;
+  /** Yapım ekleri izlendikten sonraki türemiş sözcük türü (ör. 'önem+li' için 'Sifat'). */
+  readonly son_tur: string;
   /** Kökten sonra gelen ekler zinciri. */
   readonly ekler: readonly Ek[];
 }
@@ -59,6 +61,18 @@ export interface MetinSonucu {
   readonly cumleler: readonly Cumle[];
 }
 
+/** Metin ve toplu çözümleme seçenekleri. */
+export interface MetinSecenekleri {
+  /** Türkçe harflerin ASCII karşılıklarıyla yazıldığı girdileri esnek çözümler (`varsayılan: false`). */
+  readonly esnek?: boolean;
+}
+
+/** Çözümleyici yükleme seçenekleri. */
+export interface YuklemeSecenekleri {
+  /** Başlangıçta sözlüğe eklenecek Zemberek `.dict` biçimli özel kök satırları. */
+  readonly sozluk?: string;
+}
+
 /** Arama kökü çıkarma kipi. */
 export type AramaKipi = "secimli" | "tum_kokler";
 
@@ -77,28 +91,40 @@ export declare class Cozumleyici {
   private constructor();
 
   /** WASM ikilisini yükleyip sözlüğü ve seçim modelini hazırlar. */
-  static yukle(kaynak?: WasmKaynagi): Promise<Cozumleyici>;
+  static yukle(kaynak?: WasmKaynagi, secenekler?: YuklemeSecenekleri): Promise<Cozumleyici>;
 
   /** Yüklü sözlükteki toplam kök sayısı. */
   readonly kokSayisi: number;
 
+  /** Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döner. */
+  sozlukEkle(satirlar: string): number;
+
+  /** Kullanıcı sözlüğü eklemelerini temizleyip varsayılan sözlüğe döner; kök sayısını verir. */
+  sozlukSifirla(): number;
+
   /** Tek bir kelimenin olası bütün morfolojik çözümlemelerini döndürür. */
   cozumle(kelime: string): Analiz[];
 
+  /** Türkçe harflerin ASCII karşılıklarıyla yazıldığı kelimenin olası çözümlemelerini döndürür. */
+  cozumleAscii(kelime: string): Analiz[];
+
   /** Kelime dizisini sırayla çözümleyip aday listelerini döndürür. */
-  cozumleToplu(kelimeler: Iterable<string>): Analiz[][];
+  cozumleToplu(kelimeler: Iterable<string>, secenekler?: MetinSecenekleri): Analiz[][];
 
   /** Ham metni cümlelere ve bağlamsal olarak çözümlenmiş parçalara ayırır. */
-  metin(girdi: string): MetinSonucu;
+  metin(girdi: string, secenekler?: MetinSecenekleri): MetinSonucu;
 
   /** Metin dizisini sırayla çözümleyip sonuç listesini döndürür. */
-  metinToplu(metinler: Iterable<string>): MetinSonucu[];
+  metinToplu(metinler: Iterable<string>, secenekler?: MetinSecenekleri): MetinSonucu[];
 
   /** Metindeki tekilleştirilmiş arama köklerini çıkarır (`"secimli"` veya `"tum_kokler"`). */
-  kokler(girdi: string, kip?: AramaKipi): string[];
+  kokler(girdi: string, kip?: AramaKipi, secenekler?: MetinSecenekleri): string[];
 }
 
-/** `Cozumleyici.yukle(kaynak)` için kısa yardımcı kurucu. */
-export declare function yukle(kaynak?: WasmKaynagi): Promise<Cozumleyici>;
+/** `Cozumleyici.yukle(kaynak, secenekler)` için kısa yardımcı kurucu. */
+export declare function yukle(
+  kaynak?: WasmKaynagi,
+  secenekler?: YuklemeSecenekleri,
+): Promise<Cozumleyici>;
 
 export default Cozumleyici;

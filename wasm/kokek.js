@@ -112,6 +112,11 @@ function yedekAramaGovdesi(metin) {
     .replace(/û/g, "u");
 }
 
+function esnekMi(secenekler) {
+  if (typeof secenekler === "boolean") return secenekler;
+  return Boolean(secenekler && secenekler.esnek);
+}
+
 export class Cozumleyici {
   #ihrac;
   #kokSayisi;
@@ -124,34 +129,34 @@ export class Cozumleyici {
     this.#kokSayisi = kokSayisi;
   }
 
-  static async yukle(kaynak) {
+  static async yukle(kaynak, secenekler) {
     const ornek = await wasmOrnegiKur(kaynak);
     const ihrac = ornek.exports;
     const kokSayisi = ihrac.kokek_hazirla ? ihrac.kokek_hazirla() : ihrac.hazirla();
-    return new Cozumleyici(ihrac, kokSayisi);
+    const coz = new Cozumleyici(ihrac, kokSayisi);
+    if (secenekler && typeof secenekler.sozluk === "string" && secenekler.sozluk.length > 0) {
+      coz.sozlukEkle(secenekler.sozluk);
+    }
+    return coz;
   }
 
   get kokSayisi() {
     return this.#kokSayisi;
   }
 
-  #jsonCagri(islev, girdi) {
+  #utf8IleCagir(islev, girdi) {
     const dizge = String(girdi);
     const baytlar = kodlayici.encode(dizge);
     const uzunluk = baytlar.length;
     const ayir = this.#ihrac.kokek_ayir || this.#ihrac.ayir;
     const birak = this.#ihrac.kokek_birak || this.#ihrac.birak;
-    const sonucUzunluk = this.#ihrac.kokek_sonuc_uzunluk || this.#ihrac.sonuc_uzunluk;
 
     const ptr = uzunluk > 0 ? ayir(uzunluk) : 0;
     try {
       if (uzunluk > 0) {
         new Uint8Array(this.#ihrac.memory.buffer, ptr, uzunluk).set(baytlar);
       }
-      const sonucPtr = islev(ptr, uzunluk);
-      const ciktiBayt = sonucUzunluk();
-      const jsonMetni = cozucu.decode(new Uint8Array(this.#ihrac.memory.buffer, sonucPtr, ciktiBayt));
-      return JSON.parse(jsonMetni);
+      return islev(ptr, uzunluk);
     } finally {
       if (uzunluk > 0) {
         birak(ptr, uzunluk);
@@ -159,35 +164,65 @@ export class Cozumleyici {
     }
   }
 
+  #jsonCagri(islev, girdi) {
+    const sonucUzunluk = this.#ihrac.kokek_sonuc_uzunluk || this.#ihrac.sonuc_uzunluk;
+    const sonucPtr = this.#utf8IleCagir(islev, girdi);
+    const ciktiBayt = sonucUzunluk();
+    const jsonMetni = cozucu.decode(new Uint8Array(this.#ihrac.memory.buffer, sonucPtr, ciktiBayt));
+    return JSON.parse(jsonMetni);
+  }
+
+  sozlukEkle(satirlar) {
+    const eklenen = this.#utf8IleCagir(this.#ihrac.kokek_sozluk_ekle, satirlar) >>> 0;
+    this.#kokSayisi = this.#ihrac.kokek_kok_sayisi
+      ? this.#ihrac.kokek_kok_sayisi() >>> 0
+      : this.#kokSayisi + eklenen;
+    return eklenen;
+  }
+
+  sozlukSifirla() {
+    const sifirla = this.#ihrac.kokek_sozluk_sifirla || this.#ihrac.sozluk_sifirla;
+    this.#kokSayisi = sifirla() >>> 0;
+    return this.#kokSayisi;
+  }
+
   cozumle(kelime) {
     return this.#jsonCagri(this.#ihrac.kokek_cozumle, kelime);
   }
 
-  cozumleToplu(kelimeler) {
+  cozumleAscii(kelime) {
+    return this.#jsonCagri(this.#ihrac.kokek_cozumle_ascii, kelime);
+  }
+
+  cozumleToplu(kelimeler, secenekler) {
+    const esnek = esnekMi(secenekler);
     const sonuc = [];
     for (const kelime of kelimeler) {
-      sonuc.push(this.cozumle(kelime));
+      sonuc.push(esnek ? this.cozumleAscii(kelime) : this.cozumle(kelime));
     }
     return sonuc;
   }
 
-  metin(girdi) {
-    return this.#jsonCagri(this.#ihrac.kokek_metin, girdi);
+  metin(girdi, secenekler) {
+    const islev = esnekMi(secenekler)
+      ? this.#ihrac.kokek_metin_esnek
+      : this.#ihrac.kokek_metin;
+    return this.#jsonCagri(islev, girdi);
   }
 
-  metinToplu(metinler) {
+  metinToplu(metinler, secenekler) {
     const sonuc = [];
     for (const m of metinler) {
-      sonuc.push(this.metin(m));
+      sonuc.push(this.metin(m, secenekler));
     }
     return sonuc;
   }
 
-  kokler(girdi, kip = "secimli") {
+  kokler(girdi, kip = "secimli", secenekler) {
     if (kip !== "secimli" && kip !== "tum_kokler") {
       throw new RangeError(`Geçersiz arama kipi: "${kip}". "secimli" veya "tum_kokler" bekleniyor.`);
     }
-    const { cumleler } = this.metin(girdi);
+    const { cumleler } = this.metin(girdi, secenekler);
     const kume = new Set();
     for (const cumle of cumleler) {
       for (const parca of cumle.parcalar) {
@@ -207,8 +242,8 @@ export class Cozumleyici {
   }
 }
 
-export async function yukle(kaynak) {
-  return Cozumleyici.yukle(kaynak);
+export async function yukle(kaynak, secenekler) {
+  return Cozumleyici.yukle(kaynak, secenekler);
 }
 
 export default Cozumleyici;

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>kokek — Türkçe Morfoloji ve Arama Kökü Laboratuvarı</title>
 <style>
   :root {
@@ -263,11 +264,58 @@
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
-    margin-top: 8px;
+    gap: 10px;
+    margin-top: 10px;
     font-family: var(--yazi-teknik);
     font-size: 12px;
     color: var(--soluk);
+  }
+
+  .girdi-kontroller {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .kip-anahtar {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    border: 1px solid var(--cizgi-koyu);
+    background: var(--zemin);
+    color: var(--murekkep);
+    font-family: var(--yazi-teknik);
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .kip-anahtar:hover {
+    background: var(--tabla);
+  }
+
+  .kip-anahtar[aria-checked="true"] {
+    border-color: var(--kok);
+    background: var(--kok-zemin);
+    color: var(--kok);
+    font-weight: 600;
+  }
+
+  .kip-kutu {
+    width: 11px;
+    height: 11px;
+    border: 1.5px solid currentColor;
+    display: inline-block;
+    position: relative;
+  }
+
+  .kip-anahtar[aria-checked="true"] .kip-kutu::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    background: currentColor;
   }
 
   .temizle-bag {
@@ -279,6 +327,114 @@
     color: var(--ikincil);
     text-decoration: underline;
     cursor: pointer;
+  }
+
+  /* Katlanabilir Özel Sözlük çekmecesi */
+  .sozluk-cekmecesi {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--cizgi);
+  }
+
+  .sozluk-baslik {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    cursor: pointer;
+    list-style: none;
+    font-family: var(--yazi-teknik);
+    font-size: 12px;
+    color: var(--ikincil);
+    user-select: none;
+  }
+
+  .sozluk-baslik::-webkit-details-marker {
+    display: none;
+  }
+
+  .sozluk-baslik-sol {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--murekkep);
+    font-weight: 600;
+  }
+
+  .sozluk-ok {
+    display: inline-block;
+    font-size: 11px;
+    color: var(--kok);
+    transition: transform 120ms ease;
+  }
+
+  .sozluk-cekmecesi[open] .sozluk-ok {
+    transform: rotate(90deg);
+  }
+
+  .sozluk-sayac {
+    font-weight: 400;
+    padding: 2px 6px;
+    border: 1px solid var(--cizgi);
+    background: var(--zemin);
+    color: var(--kok);
+    font-size: 11.5px;
+  }
+
+  .sozluk-govde {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: start;
+  }
+
+  .sozluk-kutusu {
+    width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    border: 1px solid var(--cizgi-koyu);
+    background: var(--zemin);
+    padding: 8px 10px;
+    font-family: var(--yazi-teknik);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .sozluk-eylemler {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .sozluk-dugme {
+    font-family: var(--yazi-teknik);
+    font-size: 12px;
+    padding: 6px 11px;
+    border: 1px solid var(--kok);
+    background: var(--kok-zemin);
+    color: var(--kok);
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .sozluk-dugme:hover {
+    background: var(--kok);
+    color: var(--tabla);
+  }
+
+  .sozluk-dugme-ikincil {
+    border-color: var(--cizgi-koyu);
+    background: var(--zemin);
+    color: var(--ikincil);
+    font-weight: 400;
+  }
+
+  .sozluk-dugme-ikincil:hover {
+    background: var(--tabla);
+    color: var(--murekkep);
   }
 
   /* Arama İndeksi Terimleri Şeridi */
@@ -756,6 +912,15 @@
     .alt-bilgi {
       grid-template-columns: 1fr;
     }
+
+    .sozluk-govde {
+      grid-template-columns: 1fr;
+    }
+
+    .sozluk-eylemler {
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -791,8 +956,34 @@
     <textarea id="girdi" class="metin-kutusu" spellcheck="false" autocomplete="off">Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.</textarea>
     <div class="girdi-alt">
       <span id="metin-ozet">Hazırlanıyor…</span>
-      <button type="button" class="temizle-bag" id="temizle-dugme">Metni temizle</button>
+      <div class="girdi-kontroller">
+        <button type="button" role="switch" aria-checked="false" class="kip-anahtar" id="esnek-anahtar">
+          <span class="kip-kutu" aria-hidden="true"></span>
+          <span>Klavye / ASCII Hoşgörüsü (esnek)</span>
+        </button>
+        <button type="button" class="temizle-bag" id="temizle-dugme">Metni temizle</button>
+      </div>
     </div>
+
+    <details class="sozluk-cekmecesi" id="ozel-sozluk-bolumu">
+      <summary class="sozluk-baslik">
+        <span class="sozluk-baslik-sol">
+          <span class="sozluk-ok" aria-hidden="true">▸</span>
+          <span>Özel Sözlük (.dict)</span>
+          <span class="sozluk-sayac" id="ozel-sozluk-durum">hazırlanıyor…</span>
+        </span>
+        <span class="etiket-ipucu">Zemberek biçimi: kelime [P:Prop] · [P:Verb] · satır başına bir kök</span>
+      </summary>
+      <div class="sozluk-govde">
+        <textarea id="ozel-sozluk-girdi" class="sozluk-kutusu" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Trendyol [P:Prop]
+Togg [P:Prop]
+Labra [P:Prop]</textarea>
+        <div class="sozluk-eylemler">
+          <button type="button" class="sozluk-dugme" id="sozluk-uygula">Sözlüğü Güncelle</button>
+          <button type="button" class="sozluk-dugme sozluk-dugme-ikincil" id="sozluk-sifirla">Temizle</button>
+        </div>
+      </div>
+    </details>
   </section>
 
   <section class="indeks-seridi" aria-labelledby="indeks-baslik">
@@ -855,8 +1046,8 @@
       Sözlük ve ek geçişleri Zemberek 0.17.1 ile birebir uyumlu ölçülmüştür. Bağlamsal kök seçimi TrMor2018 üzerinde eğitilmiş ortalamalı perceptron (<code>secim.bin</code>) ile yapılır.
     </div>
     <div>
-      <strong>Bağımlılıksız C ABI</strong>
-      <code>kokek_metin</code> ve <code>kokek_cozumle</code> sıfır JS çatısı ile çalışır; cümle/parça karakter konumlarını, seçilen okumayı ve olası tüm adayları UTF-8 JSON olarak döndürür.
+      <strong>Bağımlılıksız C ABI · MIT / Apache-2.0</strong>
+      <code>kokek_metin</code>, <code>kokek_metin_esnek</code>, <code>kokek_cozumle_ascii</code> ve <code>kokek_sozluk_ekle</code> sıfır JS çatısı ile çalışır; konumlu cümle/parça ve aday çözümlemelerini UTF-8 JSON olarak döndürür.
     </div>
   </footer>
 </div>
@@ -865,19 +1056,29 @@
 const ORNEKLER = [
   {
     etiket: "1 · Bağlamsal belirsizlik ve ekler",
-    metin: "Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı."
+    metin: "Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.",
+    esnek: false
   },
   {
     etiket: "2 · Kök çakışmaları",
-    metin: "Yüzü güldü ama yüz metre yüzdü; kazı alanında kazlar vardı."
+    metin: "Yüzü güldü ama yüz metre yüzdü; kazı alanında kazlar vardı.",
+    esnek: false
   },
   {
     etiket: "3 · Uzun türetim ve ses olayları",
-    metin: "Kitaplarını okuyamadıklarımızdanmışsınız, gönlümüzdekileri bilemediniz."
+    metin: "Kitaplarını okuyamadıklarımızdanmışsınız, gönlümüzdekileri bilemediniz.",
+    esnek: false
   },
   {
-    etiket: "4 · Çok cümle, kısaltma ve adres",
-    metin: "Dr. Çağrı raporu iletisim@kurum.org.tr adresine gönderdi. Sonuçlar https://ornek.gov.tr/arsiv sayfasında yayımlandı."
+    etiket: "4 · Klavye / ASCII hoşgörüsü",
+    metin: "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.",
+    esnek: true
+  },
+  {
+    etiket: "5 · Özel sözlük + ASCII",
+    metin: "Trendyol, Togg ve Labra ekipleri sirketin yanitlarini inceledi.",
+    esnek: true,
+    ozelAc: true
   }
 ];
 
@@ -935,11 +1136,18 @@ const incelemePaneli = $("#inceleme-paneli");
 const panelKelime = $("#panel-kelime");
 const panelKonum = $("#panel-konum");
 const panelIcerik = $("#panel-icerik");
+const esnekAnahtar = $("#esnek-anahtar");
+const ozelSozlukBolumu = $("#ozel-sozluk-bolumu");
+const ozelSozlukGirdi = $("#ozel-sozluk-girdi");
+const ozelSozlukDurum = $("#ozel-sozluk-durum");
 
 const kodlayici = new TextEncoder();
 const cozucu = new TextDecoder();
 
 let wasm = null;
+let esnekKip = false;
+let yuklemeMsYuvarlak = 0;
+let sozlukZamanlayici = null;
 let sonVeri = { cumleler: [] };
 let seciliAnahtar = null;
 let aktifTerimFiltresi = null;
@@ -1001,23 +1209,76 @@ function baytBicimle(bayt) {
 
 function wasmMetinCozumle(metin) {
   const baytlar = kodlayici.encode(metin);
-  const ptr = wasm.ayir(baytlar.length);
+  const ptr = baytlar.length > 0 ? wasm.ayir(baytlar.length) : 0;
   if (baytlar.length > 0) {
     new Uint8Array(wasm.memory.buffer, ptr, baytlar.length).set(baytlar);
   }
-  const sonucPtr = wasm.kokek_metin(ptr, baytlar.length);
+  const metinIslev = esnekKip && wasm.kokek_metin_esnek
+    ? wasm.kokek_metin_esnek
+    : wasm.kokek_metin;
+  const sonucPtr = metinIslev(ptr, baytlar.length);
   const sonucUz = wasm.sonuc_uzunluk();
   const jsonMetin = cozucu.decode(new Uint8Array(wasm.memory.buffer, sonucPtr, sonucUz));
-  wasm.birak(ptr, baytlar.length);
+  if (baytlar.length > 0) {
+    wasm.birak(ptr, baytlar.length);
+  }
   return JSON.parse(jsonMetin);
+}
+
+function wasmSozlukEkle(satirlar) {
+  const baytlar = kodlayici.encode(satirlar);
+  if (baytlar.length === 0) return 0;
+  const ptr = wasm.ayir(baytlar.length);
+  new Uint8Array(wasm.memory.buffer, ptr, baytlar.length).set(baytlar);
+  const eklenen = wasm.kokek_sozluk_ekle(ptr, baytlar.length) >>> 0;
+  wasm.birak(ptr, baytlar.length);
+  return eklenen;
+}
+
+function esnekKipAyarla(yeniDeger) {
+  esnekKip = Boolean(yeniDeger);
+  esnekAnahtar.setAttribute("aria-checked", esnekKip ? "true" : "false");
+}
+
+function ozelSozluguUygula(yenile = true) {
+  if (!wasm) return;
+  const taban = wasm.kokek_sozluk_sifirla() >>> 0;
+  const hamSatirlar = ozelSozlukGirdi.value;
+  const doluSatirlar = hamSatirlar
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && !s.startsWith("#"));
+  const eklenen = doluSatirlar.length > 0 ? wasmSozlukEkle(hamSatirlar) : 0;
+  const toplam = wasm.kokek_kok_sayisi ? (wasm.kokek_kok_sayisi() >>> 0) : (taban + eklenen);
+
+  if (doluSatirlar.length === 0) {
+    ozelSozlukDurum.textContent = "özel kök yok";
+  } else if (eklenen > 0) {
+    ozelSozlukDurum.textContent = `${doluSatirlar.length} satır · +${eklenen} yeni kök etkin`;
+  } else {
+    ozelSozlukDurum.textContent = `${doluSatirlar.length} satır (yerleşik sözlükte mevcut)`;
+  }
+
+  const ekBilgi = eklenen > 0
+    ? `(+${eklenen} özel · ${yuklemeMsYuvarlak} ms)`
+    : `(${yuklemeMsYuvarlak} ms)`;
+  rozetSozluk.innerHTML = `Sözlük: <strong>${toplam.toLocaleString("tr-TR")} kök</strong> ${ekBilgi}`;
+
+  if (yenile) {
+    gorunumuYenile(true);
+  }
 }
 
 function okumaKartiOlustur(analiz, secildiMi) {
   const kart = oge("div", secildiMi ? "okuma-karti secilen-kart" : "okuma-karti");
   const ust = oge("div", "okuma-ust");
+  const kokTurYazi = turEtiketi(analiz.tur);
+  const sonTurYazi = analiz.son_tur && analiz.son_tur !== analiz.tur
+    ? `${kokTurYazi} → ${turEtiketi(analiz.son_tur)}`
+    : kokTurYazi;
   const solEtiket = analiz.lemma && analiz.lemma !== analiz.kok
-    ? `${turEtiketi(analiz.tur)} · sözlük: ${analiz.lemma}`
-    : turEtiketi(analiz.tur);
+    ? `${sonTurYazi} · sözlük: ${analiz.lemma}`
+    : sonTurYazi;
   ust.append(oge("span", "tur-etiketi", solEtiket));
   if (secildiMi) {
     ust.append(oge("span", "secim-etiketi", "BAĞLAMSAL SEÇİM"));
@@ -1186,7 +1447,8 @@ function gorunumuYenile(yenidenCozumle = true) {
 
   const kelimeSayisi = tumParcalar.filter((p) => p.tur === "kelime" || p.tur === "sayi").length;
   const belirsizSayisi = tumParcalar.filter((p) => p.adaylar.length > 1).length;
-  metinOzet.textContent = `${sonVeri.cumleler.length} cümle · ${kelimeSayisi} sözcük/sayı · ${belirsizSayisi} çok adaylı belirsiz sözcük`;
+  const kipEtiket = esnekKip ? " · ASCII/esnek kip açık" : "";
+  metinOzet.textContent = `${sonVeri.cumleler.length} cümle · ${kelimeSayisi} sözcük/sayı · ${belirsizSayisi} çok adaylı belirsiz sözcük${kipEtiket}`;
 
   indeksSeridiniCiz(tumParcalar);
 
@@ -1280,12 +1542,39 @@ for (const ornek of ORNEKLER) {
   b.dataset.metin = ornek.metin;
   b.addEventListener("click", () => {
     girdi.value = ornek.metin;
+    esnekKipAyarla(Boolean(ornek.esnek));
+    if (ornek.ozelAc) {
+      ozelSozlukBolumu.open = true;
+      if (!ozelSozlukGirdi.value.trim()) {
+        ozelSozlukGirdi.value = "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]";
+        ozelSozluguUygula(false);
+      }
+    }
     seciliAnahtar = null;
     aktifTerimFiltresi = null;
     gorunumuYenile(true);
   });
   orneklerKutu.append(b);
 }
+
+esnekAnahtar.addEventListener("click", () => {
+  esnekKipAyarla(!esnekKip);
+  gorunumuYenile(true);
+});
+
+$("#sozluk-uygula").addEventListener("click", () => {
+  ozelSozluguUygula(true);
+});
+
+$("#sozluk-sifirla").addEventListener("click", () => {
+  ozelSozlukGirdi.value = "";
+  ozelSozluguUygula(true);
+});
+
+ozelSozlukGirdi.addEventListener("input", () => {
+  clearTimeout(sozlukZamanlayici);
+  sozlukZamanlayici = setTimeout(() => ozelSozluguUygula(true), 140);
+});
 
 $("#temizle-dugme").addEventListener("click", () => {
   girdi.value = "";
@@ -1322,11 +1611,15 @@ try {
   const tampon = await yanit.arrayBuffer();
   const { instance } = await WebAssembly.instantiate(tampon, {});
   wasm = instance.exports;
-  const kokSayisi = wasm.kokek_hazirla ? wasm.kokek_hazirla() : wasm.hazirla();
-  const yuklemeMs = performance.now() - t0;
+  if (wasm.kokek_hazirla) {
+    wasm.kokek_hazirla();
+  } else {
+    wasm.hazirla();
+  }
+  yuklemeMsYuvarlak = Math.round(performance.now() - t0);
 
   rozetWasm.innerHTML = `WASM: <strong>${baytBicimle(tampon.byteLength)}</strong>`;
-  rozetSozluk.innerHTML = `Sözlük: <strong>${kokSayisi.toLocaleString("tr-TR")} kök</strong> (${ Math.round(yuklemeMs) } ms)`;
+  ozelSozluguUygula(false);
   gorunumuYenile(true);
 } catch (hata) {
   rozetWasm.innerHTML = `WASM: <strong>yüklenemedi</strong>`;

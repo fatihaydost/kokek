@@ -10,4 +10,4 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-kokek = { path = ".." }
+kokek = { path = "..", default-features = false }

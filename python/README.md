@@ -13,12 +13,19 @@ cd python && uvx maturin build --release -o ../target/wheels
 ```python
 import kokek
 
-c = kokek.Cozumleyici()
+c = kokek.Cozumleyici(sozluk="Trendyol [P:Prop]\nTogg [P:Prop]\nfintek")
 metin = "Kitapları okuyamadım. Ankara'ya 1923'te gittik."
 for cumle in c.metin(metin):
     for k in cumle:
         assert metin[k.bas:k.son] == k.metin
-        print(k.metin, k.kok, k.lemma, k.upos, k.analiz.bolutleme if k.analiz else None)
+        print(k.metin, k.kok, k.lemma, k.upos, k.analiz.son_tur if k.analiz else None)
+
+# Klavye / ASCII hoşgörülü (`esnek=True`) çözümleme:
+esnek_cumleler = c.metin("Ogrencilerimiz kitabini isikta okudu.", esnek=True)
+ascii_adaylar = c.cozumle_ascii("gonlumuzden")
+
+# Çalışma zamanında özel sözlük satırı ekleme:
+c.sozluk_ekle("Labra [P:Prop]\nlogla [P:Verb]")
 
 # Tek GIL bırakma geçişiyle toplu çözümleme:
 kelime_adaylari = c.cozumle_toplu(["kitaplarımızdan", "evlerinde", "1923'te"])
@@ -32,7 +39,10 @@ kokek.parcalar("Ankara'ya gittik.")     # karakter konumlu parçalar
 - `kok`: En derin sözlük kökü (Türkçe arama indeksleme için; çözülemeyen kelime ve noktalamada `None`).
 - `lemma`: UD tarzı sözlükleşmiş biçim (`tarafından`, `artış`, `mi`; bilinmeyen kelimede küçültülmüş gövde, noktalamada `None`).
 - `upos`: UD evrensel sözcük türü (`NOUN`, `VERB`, `ADJ`, `PUNCT`…).
-- `bas`, `son`: Python karakter dizinleri (`metin[k.bas:k.son] == k.metin`); `BaytKarakterImleci` ile tek geçişte ve `O(1)` ek bellekle hesaplanır.
+- `Analiz.tur` / `Analiz.son_tur`: Kökün sözlük türü ve yapım eklerinden sonraki türemiş sözcük türü (`önem+li` → `tur="Isim"`, `son_tur="Sifat"`).
+- `sozluk` / `sozluk_ekle`: Zemberek `.dict` biçiminde özel kökler (`"Trendyol [P:Prop]"`, `"fintek"`, `"logla [P:Verb]"`) ekler.
+- `cozumle_ascii` / `esnek=True`: Türkçe harflerin ASCII karşılıklarıyla yazıldığı girdileri (`"isikta"`, `"kitabini"`) morfotaktik ses uyumu doğrulamasıyla çözümler.
+- `bas`, `son`: Python karakter dizinleri (`metin[k.bas:k.son] == k.metin`); tek geçişli `cumle_parcalari` + `BaytKarakterImleci` ile `O(1)` ek bellekle hesaplanır.
 - `cozumle_toplu` / `metin_toplu`: Girdi dizisini tek seferde alıp tüm topluluğu tek `py.detach` geçişinde işler; korpus ve çok iş parçacıklı iş yükleri için önerilir.
 - Çalışma sırasında GIL bırakılır; tek bir `Cozumleyici` nesnesi iş parçacıkları arasında güvenle paylaşılabilir.
 

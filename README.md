@@ -22,15 +22,20 @@ Zemberek 0.17.1'in isim, sıfat, zamir ve fiil morfotaktiğinin birebir aktarım
 - Fiilden türetme: isim-fiil (`okumaktan`, `okuyuş`), sıfat-fiil (`okuduğum`, `okuyanlar`,
   `okunabilirlik`), ulaç (`okuyunca`, `okuyarak`, `okudukça`), birleşik fiil (`okuyuverdi`).
 - Kesme işareti (`Ankara'ya`), kısaltma okunuşu (`ABD'ye`), şapka (#111, `hâlâ` ≠ `hal+a`).
-- Tarayıcı: `tools/wasm.sh` ile WASM (bağımlılıksız C ABI: `kokek_metin` ve `kokek_cozumle`, ~1,25 MB,
-  gzip ~520 KB), canlı vitrin `demo/index.html` (cümle/parça görünümü, aday çözümlemeler paneli ve
-  arama indeksi terimleri).
+- Tarayıcı: `tools/wasm.sh` ile WASM (`default-features = false`, %100 MIT/Apache-2.0; C ABI:
+  `kokek_metin`, `kokek_metin_esnek`, `kokek_cozumle`, `kokek_cozumle_ascii`, `kokek_sozluk_ekle`,
+  ~1,60 MB, gzip ~632 KB), canlı vitrin `demo/index.html` (cümle/parça görünümü, aday çözümlemeler
+  paneli, klavye/ASCII hoşgörüsü, özel sözlük ve arama indeksi terimleri).
 - Kapalı sınıflar: sayı (`ikisi`, `kırklanamayıverebilmem`), zarf, edat (`gibiydi`, `gibime`,
   `sonrasında`), soru eki (`mıydınız`, `mıdırlar`), bağlaç, ünlem, belirleyici, ikileme.
-- Belirsizlik giderme: `Cozumleyici::cumle` cümledeki her kelimenin en olası okumasını (derin kök)
-  seçer; `cumle_lemma` UD tarzı lemmayı.
+- Belirsizlik giderme: `Cozumleyici::cumle` ve ASCII hoşgörülü `cumle_esnek` cümledeki her kelimenin
+  en olası okumasını (derin kök) seçer; `cumle_lemma` UD tarzı lemmayı.
+- Özel sözlük ve ASCII hoşgörüsü: `Cozumleyici::sozluk_ekle` çalışma zamanında Zemberek `.dict`
+  satırlarını ekler; `Cozumleyici::cozumle_ascii` Türkçe harflerin ASCII karşılıklarıyla yazıldığı
+  girdileri ses uyumu doğrulamasıyla çözümler.
 - Rakamlı sözcükler (`1923'te`, `5.`, `3,5'i`, `%50'si`).
-- Bölütleme: `bolutleme::parcalar`, `bolutleme::cumleler` (kısaltma, URL, e-posta, sayı biçimleri).
+- Bölütleme: `bolutleme::parcalar`, `bolutleme::cumleler`, tek geçişli `bolutleme::cumle_parcalari`
+  (kısaltma, URL, e-posta, sayı biçimleri).
 - UPOS etiketleme ve okuma seçimi: `Cozumleyici::cumle_tam` kök, lemma, UPOS ve UPOS'la uyumlu okumayı birlikte verir.
 - Python: `python/` (PyO3, abi3 ≥ 3.10).
 
@@ -209,10 +214,12 @@ cd python && uvx maturin build --release -o ../target/wheels
 ```
 
 API ve lisans ayrıntıları için bkz. `python/README.md`. Tekerlek PEP 561 tip bildirimlerini
-(`__init__.pyi`, `py.typed`) ve tek GIL bırakma geçişli toplu metotları (`cozumle_toplu`,
-`metin_toplu`) içerir; karakter konumları (`bas`, `son`) `BaytKarakterImleci` ile `O(1)` ek
-bellekle hesaplanır (`metin[k.bas:k.son] == k.metin`). Pakete gömülü `lemma.bin` ve `upos.bin`
-ağırlıkları CC BY-SA 4.0 lisanslıdır (`NOTICE`).
+(`__init__.pyi`, `py.typed`), türemiş sözcük türünü (`Analiz.son_tur`), özel sözlük yüklemeyi
+(`Cozumleyici(sozluk=...)`, `sozluk_ekle`), klavye/ASCII hoşgörüsünü (`cozumle_ascii`, `esnek=True`)
+ve tek GIL bırakma geçişli toplu metotları (`cozumle_toplu`, `metin_toplu`) içerir; karakter
+konumları (`bas`, `son`) tek geçişli `cumle_parcalari` + `BaytKarakterImleci` ile `O(1)` ek bellekle
+hesaplanır (`metin[k.bas:k.son] == k.metin`). Pakete gömülü `lemma.bin` ve `upos.bin` ağırlıkları
+CC BY-SA 4.0 lisanslıdır (`NOTICE`).
 TrMor kelime listesinde, tek çekirdek, Python'dan (`kiyas/python_hiz.py`):
 tek kelime ~93 bin/sn (akana 0.9.1: 51 bin). Cümlede `metin()` için ölçüm `cargo run --release --example
 hiz`: token başına ~63 bin işlemci komutu (bölütleme, kök ve lemma seçimi birlikte); akana `Disambiguator`
@@ -228,16 +235,18 @@ python3 -m http.server -d demo 8080
 ```js
 import { yukle } from "./wasm/kokek.js";
 
-const c = await yukle();
-console.log(c.metin("Doğadan ilham alan bakanlık, 1923'te kuruldu."));
+const c = await yukle(undefined, { sozluk: "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]" });
+console.log(c.metin("Ogrencilerimiz kitabini isikta okudu.", { esnek: true }));
 console.log(c.kokler("Doğadan ilham alan bakanlık, 1923'te kuruldu."));
 ```
 
-`kokek-wasm` (`wasm/`), `wasm-bindgen` kullanmadan düz C ABI ve sıfır bağımlılıklı ES modül
-sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — MIT OR Apache-2.0) sunar:
-`ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin(ptr, len)` (cümle/parça bölütleme, bağlamsal `secim`
-ve tüm `adaylar`) veya `kokek_cozumle(ptr, len)` (tek kelime aday dizisi) ile işler, JSON çıktısının
-uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
+`kokek-wasm` (`wasm/`), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve
+`wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`,
+`wasm/kokek.d.ts`, `wasm/package.json` — %100 MIT OR Apache-2.0) sunar: `ayir(n)` ile ayrılan UTF-8
+belleği `kokek_metin` / `kokek_metin_esnek` (tek geçişli cümle/parça bölütleme, bağlamsal `secim` ve
+tüm `adaylar`), `kokek_cozumle` / `kokek_cozumle_ascii` (tek kelime aday dizisi) veya
+`kokek_sozluk_ekle` (özel sözlük satırları) ile işler, JSON çıktısının uzunluğunu `sonuc_uzunluk()`
+ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
 
 ## UPOS
 

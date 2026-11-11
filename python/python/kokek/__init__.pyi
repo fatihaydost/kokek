@@ -25,6 +25,11 @@ class Analiz:
         ...
 
     @property
+    def son_tur(self) -> str:
+        """Yapım ekleri izlendikten sonraki türemiş sözcük türü (ör. 'önem+li' için 'Sifat')."""
+        ...
+
+    @property
     def ekler(self) -> list[tuple[str, str]]:
         """(ek kimliği, yüzey biçimi) çiftleri listesi."""
         ...
@@ -76,20 +81,40 @@ class Kelime:
 class Cozumleyici:
     """Türkçe morfolojik çözümleyici (iş parçacığı güvenli, çalışma sırasında GIL bırakır)."""
 
-    def __init__(self) -> None: ...
+    def __init__(self, sozluk: str | None = None) -> None:
+        """Çözümleyiciyi başlatır; isteğe bağlı Zemberek `.dict` satırlarını sözlüğe ekler."""
+        ...
+
+    @property
+    def kok_sayisi(self) -> int:
+        """Yüklü sözlükteki toplam kök sayısı."""
+        ...
+
+    def sozluk_ekle(self, satirlar: str) -> int:
+        """Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döner."""
+        ...
+
     def cozumle(self, kelime: str) -> list[Analiz]:
         """Tek bir kelimenin olası bütün morfolojik çözümlemelerini döndürür."""
         ...
 
-    def cozumle_toplu(self, kelimeler: Sequence[str]) -> list[list[Analiz]]:
+    def cozumle_ascii(self, kelime: str) -> list[Analiz]:
+        """Türkçe harflerin ASCII karşılıklarıyla yazıldığı kelimenin olası çözümlemelerini döndürür."""
+        ...
+
+    def cozumle_toplu(
+        self, kelimeler: Sequence[str], esnek: bool = False
+    ) -> list[list[Analiz]]:
         """Kelime listesini tek GIL bırakma geçişiyle topluca çözümler."""
         ...
 
-    def metin(self, metin: str) -> list[list[Kelime]]:
+    def metin(self, metin: str, esnek: bool = False) -> list[list[Kelime]]:
         """Ham metni cümlelere ve bağlamsal olarak çözümlenmiş parçalara ayırır."""
         ...
 
-    def metin_toplu(self, metinler: Sequence[str]) -> list[list[list[Kelime]]]:
+    def metin_toplu(
+        self, metinler: Sequence[str], esnek: bool = False
+    ) -> list[list[list[Kelime]]]:
         """Metin listesini tek GIL bırakma geçişiyle topluca çözümler."""
         ...
 
