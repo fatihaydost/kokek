@@ -15,13 +15,28 @@ struct Ornek {
     alan: usize,
 }
 
-fn oku(yol: &str, alan: usize, c: &kokek::Cozumleyici) -> Vec<Ornek> {
+fn ornek_yap(k: Vec<String>, a: Vec<usize>, alan: usize, c: &kokek::Cozumleyici) -> Ornek {
+    let ham: Vec<&str> = k.iter().map(String::as_str).collect();
+    let kok = c.cumle(&ham);
+    let lemma = ham.iter().map(|w| c.lemma_adaylari(w)).collect();
+    Ornek {
+        kelimeler: k,
+        altin: a,
+        kok,
+        lemma,
+        alan,
+    }
+}
+
+fn oku(yol: &str, alan: usize, alt_ekle: bool, c: &kokek::Cozumleyici) -> Vec<Ornek> {
     let metin = std::fs::read_to_string(yol).expect("ud");
     let mut v = Vec::new();
     for blok in metin.split("\n\n") {
         let (mut k, mut a): (Vec<String>, Vec<usize>) = (Vec::new(), Vec::new());
+        let (mut alt_k, mut alt_a): (Vec<String>, Vec<usize>) = (Vec::new(), Vec::new());
         let mut atla = 0usize;
         let mut bekle: Option<usize> = None;
+        let mut coklu_var = false;
         for s in blok
             .lines()
             .filter(|s| !s.starts_with('#') && !s.is_empty())
@@ -32,12 +47,17 @@ fn oku(yol: &str, alan: usize, c: &kokek::Cozumleyici) -> Vec<Ornek> {
                 bekle = Some(x.parse().unwrap());
                 k.push(p[1].to_string());
                 a.push(usize::MAX);
+                coklu_var = true;
                 continue;
             }
             let Ok(no) = p[0].parse::<usize>() else {
                 continue;
             };
             let y = UPOS.iter().position(|u| *u == p[3]).unwrap_or(16);
+            if alt_ekle {
+                alt_k.push(p[1].to_string());
+                alt_a.push(y);
+            }
             if bekle == Some(no) {
                 *a.last_mut().unwrap() = y;
                 bekle = None;
@@ -49,16 +69,10 @@ fn oku(yol: &str, alan: usize, c: &kokek::Cozumleyici) -> Vec<Ornek> {
         if k.is_empty() {
             continue;
         }
-        let ham: Vec<&str> = k.iter().map(String::as_str).collect();
-        let kok = c.cumle(&ham);
-        let lemma = ham.iter().map(|w| c.lemma_adaylari(w)).collect();
-        v.push(Ornek {
-            kelimeler: k,
-            altin: a,
-            kok,
-            lemma,
-            alan,
-        });
+        v.push(ornek_yap(k, a, alan, c));
+        if alt_ekle && coklu_var && !alt_k.is_empty() {
+            v.push(ornek_yap(alt_k, alt_a, alan, c));
+        }
     }
     v
 }
@@ -82,7 +96,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let turlar: usize = a.get(3).map_or(8, |s| s.parse().unwrap());
     let c = kokek::Cozumleyici::new();
-    let oku_hep = |s: &str| -> Vec<Ornek> {
+    let oku_hep = |s: &str, alt_ekle: bool| -> Vec<Ornek> {
         s.split(',')
             .enumerate()
             .flat_map(|(i, y)| {
@@ -100,11 +114,11 @@ fn main() {
                 } else {
                     (i + 3).min(7)
                 };
-                oku(y, alan, &c)
+                oku(y, alan, alt_ekle, &c)
             })
             .collect()
     };
-    let (ornekler, gel) = (oku_hep(&a[1]), oku_hep(&a[2]));
+    let (ornekler, gel) = (oku_hep(&a[1], true), oku_hep(&a[2], false));
     let mut egitim: Vec<&Ornek> = ornekler.iter().collect();
     let gelistirme: Vec<&Ornek> = gel.iter().collect();
     let alan_ac = std::env::var("ALAN").is_ok();
@@ -178,7 +192,7 @@ fn main() {
     );
     if let Ok(ud) = std::env::var("UD") {
         for y in ud.split(',') {
-            let o = oku(y, 0, &c);
+            let o = oku(y, 0, false, &c);
             println!("{y}: %{:.2}", olc(&m, &o.iter().collect::<Vec<_>>()));
         }
     }

@@ -114,6 +114,7 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
     );
 }
 
+#[cfg(feature = "ud")]
 fn olc_ud(yollar: &str, c: &Cozumleyici) {
     for yol in yollar.split(',') {
         let metin = std::fs::read_to_string(yol).expect("UD dosyası okunamadı");
@@ -176,6 +177,11 @@ fn olc_ud(yollar: &str, c: &Cozumleyici) {
             n as f64 / sure.as_secs_f64()
         );
     }
+}
+
+#[cfg(not(feature = "ud"))]
+fn olc_ud(_yollar: &str, _c: &Cozumleyici) {
+    panic!("UD ölçümü için `ud` özelliği açık olmalıdır");
 }
 
 fn main() {

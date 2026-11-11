@@ -6,9 +6,170 @@
 
 use std::cell::OnceCell;
 use std::hash::Hasher;
+use std::sync::OnceLock;
 
 use crate::Analiz;
 use crate::sozluk::{FxHasher, HizliMap, Tur, ZamirTur};
+
+const SOZLUK_DOSYALARI: [&str; 5] = [
+    include_str!("../data/zemberek/master-dictionary.dict"),
+    include_str!("../data/zemberek/non-tdk.dict"),
+    include_str!("../data/zemberek/proper.dict"),
+    include_str!("../data/zemberek/person-names.dict"),
+    include_str!("../data/zemberek/abbreviations.dict"),
+];
+
+/// Kelimenin yalnızca küçük ASCII harf/rakam ve şapkasız küçük Türkçe harflerden (`çğışöü`)
+/// oluşup oluşmadığını UTF-8 baytlarından tek geçişte denetler.
+#[inline]
+fn sade_kucuk_mu(kelime: &str) -> bool {
+    let b = kelime.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let x = b[i];
+        if x.is_ascii_lowercase() || x.is_ascii_digit() {
+            i += 1;
+        } else if i + 1 < b.len()
+            && matches!(
+                (x, b[i + 1]),
+                (0xc3, 0xa7 | 0xb6 | 0xbc) | (0xc4, 0x9f | 0xb1) | (0xc5, 0x9f)
+            )
+        {
+            i += 2;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Doğrulanmış sözlük köklerinin şapkasız küçük karmasından sözcük türü bit maskesine eşleme.
+/// Yalnız `Cumle::turleri_kur` çağrıldığında tek seferlik kurulur.
+fn sozluk_kok_turleri() -> &'static HizliMap<u64, u32> {
+    static HARITA: OnceLock<HizliMap<u64, u32>> = OnceLock::new();
+    HARITA.get_or_init(|| {
+        let mut harita = HizliMap::default();
+        harita.reserve(56_000);
+        let mut tampon = String::with_capacity(64);
+        for dosya in SOZLUK_DOSYALARI {
+            for ham_satir in dosya.lines() {
+                let s = ham_satir.trim();
+                if s.is_empty() || s.starts_with('#') {
+                    continue;
+                }
+                let (kelime, meta) = match s.find('[') {
+                    Some(i) => (s[..i].trim(), s[i + 1..].trim_end_matches(']')),
+                    None => (s, ""),
+                };
+                if kelime.is_empty() || kelime.as_bytes().contains(&b' ') {
+                    continue;
+                }
+                let (ana_tur, ikincil) = if let Some(konum) = meta.find("P:") {
+                    let kalan = &meta[konum + 2..];
+                    let bitis = kalan.find(';').unwrap_or(kalan.len());
+                    let deger = kalan[..bitis].trim();
+                    match deger.split_once(',') {
+                        Some((a, b)) => (a.trim(), b.trim()),
+                        None => (deger, ""),
+                    }
+                } else {
+                    ("", "")
+                };
+                let b0 = kelime.as_bytes()[0];
+                let buyuk = if b0.is_ascii() {
+                    b0.is_ascii_uppercase()
+                } else {
+                    kelime.chars().next().is_some_and(char::is_uppercase)
+                };
+                let tur = match (ana_tur, ikincil) {
+                    ("Pron", "Pers") => Tur::Zamir(ZamirTur::Kisi),
+                    ("Pron", "Demons") => Tur::Zamir(ZamirTur::Isaret),
+                    ("Pron", "Ques") => Tur::Zamir(ZamirTur::Soru),
+                    ("Pron", "Reflex") => Tur::Zamir(ZamirTur::Donus),
+                    ("Pron", "Quant") => Tur::Zamir(ZamirTur::Miktar),
+                    ("Pron", _) => Tur::Zamir(ZamirTur::Diger),
+                    ("Noun", "Prop") | ("Prop", _) => Tur::OzelIsim,
+                    ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
+                    ("Noun", _) => Tur::Isim,
+                    ("Adj", _) => Tur::Sifat,
+                    ("Num", _) => Tur::Sayi,
+                    ("Adv", _) => Tur::Zarf,
+                    ("Postp", _) => Tur::Edat,
+                    ("Ques", _) => Tur::Soru,
+                    ("Conj", _) => Tur::Baglac,
+                    ("Interj", _) => Tur::Unlem,
+                    ("Det", _) => Tur::Belirleyici,
+                    ("Dup", _) => Tur::Ikileme,
+                    ("", _) if buyuk => Tur::OzelIsim,
+                    ("Verb", _) => Tur::Fiil,
+                    ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Tur::Fiil,
+                    ("", _) => Tur::Isim,
+                    _ => continue,
+                };
+                let karma = if sade_kucuk_mu(kelime) {
+                    let govde = if tur == Tur::Fiil
+                        && (kelime.ends_with("mak") || kelime.ends_with("mek"))
+                    {
+                        &kelime[..kelime.len() - 3]
+                    } else {
+                        kelime
+                    };
+                    if govde.is_empty() {
+                        continue;
+                    }
+                    fx(govde)
+                } else if kelime.is_ascii() {
+                    tampon.clear();
+                    for b in kelime.bytes() {
+                        match b {
+                            b'-' | b'\'' => {}
+                            b'I' => tampon.push('ı'),
+                            _ => tampon.push(char::from(b.to_ascii_lowercase())),
+                        }
+                    }
+                    if tur == Tur::Fiil && (tampon.ends_with("mak") || tampon.ends_with("mek")) {
+                        tampon.truncate(tampon.len() - 3);
+                    }
+                    if tampon.is_empty() {
+                        continue;
+                    }
+                    fx(&tampon)
+                } else {
+                    tampon.clear();
+                    for c in kelime.chars() {
+                        match c {
+                            '-' | '\'' | '’' => {}
+                            'İ' | 'Î' | 'î' => tampon.push('i'),
+                            'I' => tampon.push('ı'),
+                            'Â' | 'â' => tampon.push('a'),
+                            'Û' | 'û' => tampon.push('u'),
+                            'Ç' => tampon.push('ç'),
+                            'Ğ' => tampon.push('ğ'),
+                            'Ö' => tampon.push('ö'),
+                            'Ş' => tampon.push('ş'),
+                            'Ü' => tampon.push('ü'),
+                            _ if c.is_ascii() => tampon.push(c.to_ascii_lowercase()),
+                            _ => {
+                                for k in c.to_lowercase() {
+                                    tampon.push(crate::ses::sapkasiz_harf(k));
+                                }
+                            }
+                        }
+                    }
+                    if tur == Tur::Fiil && (tampon.ends_with("mak") || tampon.ends_with("mek")) {
+                        tampon.truncate(tampon.len() - 3);
+                    }
+                    if tampon.is_empty() {
+                        continue;
+                    }
+                    fx(&tampon)
+                };
+                *harita.entry(karma).or_default() |= 1u32 << tur_no(tur);
+            }
+        }
+        harita
+    })
+}
 
 /// Özellik ağırlıkları (özellik hash'i → ağırlık).
 #[derive(Default)]
@@ -19,11 +180,28 @@ pub struct Model {
 const M_FIIL_VAR: u16 = 1 << 0;
 const M_SADECE_FIIL: u16 = 1 << 1;
 const M_ETKEN_FIIL: u16 = 1 << 8;
+const M_ISIM_VAR: u16 = 1 << 9;
+const M_SIFAT_VAR: u16 = 1 << 10;
+const M_EDAT_VAR: u16 = 1 << 11;
+const M_TAMLANAN_VAR: u16 = 1 << 12;
 
 /// Cümle içi aday özetleri: kelime başı morfolojik bit maskesi ve alt-cümle yüklem dizini.
 struct AdayBaglami {
     maske: Vec<u16>,
     alt_yuklem: Vec<usize>,
+}
+
+/// Lemma adayının türev zincirindeki kesim noktası özeti (`ozellikler_lemma` için).
+#[derive(Clone, Copy)]
+struct KesimOzeti {
+    kok_karma: u64,
+    kesilen: u64,
+    ek_say: u16,
+    tur: u8,
+    derin_tur: u8,
+    kesilen_say: u8,
+    kesilen_sinif: u8,
+    sozlukte: bool,
 }
 
 /// Bir cümlenin seçime hazır hali: küçük harfli kelimeler, büyük harf ve bağlam özetleri.
@@ -39,10 +217,13 @@ pub struct Cumle<'a> {
     zamir: Vec<u8>,
     /// Kök/çözümleme modeli için tembel hesaplanan cümle içi morfolojik bağlam.
     baglam: OnceCell<AdayBaglami>,
-    /// Kelimenin aday türleri kümesi (bit maskesi); lemma ve UPOS özellikleri kullanır.
+    /// Kelimenin türemiş tür, UD etkin tür ve morfolojik ipucu maskesi; lemma ve UPOS kullanır.
     pub turler: Vec<u64>,
     /// Şapkasız, kesmesiz küçük yazım; lemma özellikleri kullanır.
     pub duz: Vec<String>,
+    /// Kelime adaylarının düzleştirilmiş kesim özetleri ve kelime başlangıç dizinleri.
+    kesimler: Vec<KesimOzeti>,
+    kesim_bas: Vec<u32>,
 }
 
 /// Zamir cümle/alt-cümle başında mı ya da küçük harfle mi yazılmış (`Kamu - Sen` elenir).
@@ -132,6 +313,8 @@ impl<'a> Cumle<'a> {
             baglam: OnceCell::new(),
             turler: Vec::new(),
             duz: Vec::new(),
+            kesimler: Vec::new(),
+            kesim_bas: Vec::new(),
         }
     }
 
@@ -142,27 +325,158 @@ impl<'a> Cumle<'a> {
             .get_or_init(|| aday_baglami_hesapla(self, adaylar));
     }
 
-    /// Komşu kelimelerin aday türlerini hazırlar (`ozellikler_lemma` ve `upos_ozellikleri` için).
+    /// Komşu kelimelerin türemiş türlerini ve kesim noktası özetlerini hazırlar
+    /// (`ozellikler_lemma` ve `upos_ozellikleri` için).
     pub fn turleri_kur(&mut self, adaylar: &[Vec<Analiz>]) {
         self.duz = self
             .kucuk
             .iter()
             .map(|w| {
-                crate::ses::sapkasiz(w)
-                    .chars()
-                    .filter(|c| !matches!(c, '\'' | '’'))
-                    .collect()
+                if w.chars()
+                    .any(|c| crate::ses::sapkali_mi(c) || matches!(c, '\'' | '’'))
+                {
+                    crate::ses::sapkasiz(w)
+                        .chars()
+                        .filter(|c| !matches!(c, '\'' | '’'))
+                        .collect()
+                } else {
+                    w.clone()
+                }
             })
             .collect();
-        self.turler = adaylar
-            .iter()
-            .map(|a| {
-                a.iter().fold(0, |m, x| {
-                    let (_, st, _) = aday_ozeti(x);
-                    m | (1u64 << tur_no(x.tur)) | (1u64 << st)
-                })
-            })
-            .collect();
+        self.turler.clear();
+        self.turler.reserve(adaylar.len());
+        let toplam_aday: usize = adaylar.iter().map(Vec::len).sum();
+        self.kesimler.clear();
+        self.kesimler.reserve(toplam_aday);
+        self.kesim_bas.clear();
+        self.kesim_bas.reserve(adaylar.len() + 1);
+
+        let sozluk = sozluk_kok_turleri();
+        for (i, ad) in adaylar.iter().enumerate() {
+            self.kesim_bas.push(self.kesimler.len() as u32);
+            let duz = self.duz[i].as_str();
+            let duz_sozluk = sozluk.get(&fx(duz)).copied().unwrap_or(0);
+            let mut m = 0u64;
+            if self.buyuk[i] && (duz_sozluk & ((1 << 2) | (1 << 3))) != 0 {
+                m |= 1u64 << 50;
+            }
+            for (j, x) in ad.iter().enumerate() {
+                let kok_karma = fx(&x.kok);
+                let xt = tur_no(x.tur);
+                let kok_sozluk = sozluk.get(&kok_karma).copied().unwrap_or(0);
+                let aday_sozlukte = (kok_sozluk & (1u32 << xt)) != 0;
+                let sonek_uygun = |b: &Analiz| {
+                    b.ekler.len() > x.ekler.len()
+                        && b.ekler[b.ekler.len() - x.ekler.len()..]
+                            .iter()
+                            .zip(&x.ekler)
+                            .all(|(e1, e2)| e1.kimlik == e2.kimlik)
+                };
+                let ayni_lemma_kaynak = if ad.len() > 1 {
+                    ad.iter().find(|b| b.lemma == x.lemma && sonek_uygun(b))
+                } else {
+                    None
+                };
+                let son_sentetik = j + 1 == ad.len()
+                    && ad.len() > 1
+                    && x.ekler.is_empty()
+                    && x.kok == duz
+                    && !aday_sozlukte;
+                if !son_sentetik {
+                    let (_, kst, udt, _, _, cekim) = upos_analiz_ozeti(x);
+                    m |= 1u64 << kst;
+                    if ayni_lemma_kaynak.is_none() {
+                        m |= 1u64 << (20 + udt);
+                        if x.ekler.iter().any(|e| e.kimlik == "Pass") {
+                            m |= 1u64 << 40;
+                        }
+                        let turetmesiz = !x
+                            .ekler
+                            .iter()
+                            .any(|e| crate::morfotaktik::turetme_eki(e.kimlik));
+                        let ozel_kucuk =
+                            !self.buyuk[i] && matches!(x.tur, Tur::OzelIsim | Tur::Kisaltma);
+                        if turetmesiz && aday_sozlukte && xt != 5 && !ozel_kucuk {
+                            m |= 1u64 << 41;
+                        }
+                        if (cekim & 2) != 0 && matches!(kst, 1..=3) {
+                            m |= 1u64 << 42;
+                        }
+                        if let Some(son_k) = x.ekler.last().map(|e| e.kimlik) {
+                            let hk = hal_kodu(son_k);
+                            if hk != 0 {
+                                m |= 1u64 << (42 + hk);
+                            }
+                        }
+                        if self.buyuk[i] && (kok_sozluk & ((1 << 2) | (1 << 3))) != 0 {
+                            m |= 1u64 << 50;
+                        }
+                    }
+                }
+
+                if ad.len() > 1 {
+                    // Adayın kendisinden daha derin olan kaynak analizi bulup kesilen ekleri kaydet.
+                    let kaynak = ayni_lemma_kaynak.or_else(|| ad.iter().find(|b| sonek_uygun(b)));
+                    let (kesilen, derin_tur, kesilen_say, kesilen_sinif) = match kaynak {
+                        Some(b) => {
+                            let fark = b.ekler.len() - x.ekler.len();
+                            let sinif = b.ekler[..fark]
+                                .iter()
+                                .fold(0u8, |s, e| s | ek_sinifi(e.kimlik));
+                            (
+                                fx(b.ekler[fark - 1].kimlik),
+                                tur_no(b.tur) as u8,
+                                fark.min(4) as u8,
+                                sinif,
+                            )
+                        }
+                        None => (EKSIZ, xt as u8, 0, 0),
+                    };
+                    self.kesimler.push(KesimOzeti {
+                        kok_karma,
+                        kesilen,
+                        ek_say: x.ekler.len().min(u16::MAX as usize) as u16,
+                        tur: xt as u8,
+                        derin_tur,
+                        kesilen_say,
+                        kesilen_sinif,
+                        sozlukte: aday_sozlukte,
+                    });
+                }
+            }
+            self.turler.push(m);
+        }
+        self.kesim_bas.push(self.kesimler.len() as u32);
+    }
+
+    #[inline]
+    fn kesim_bul(
+        &self,
+        i: usize,
+        kok_karma: u64,
+        ek_say: usize,
+        tur: u64,
+    ) -> (u64, u64, u64, u64, bool) {
+        if let Some(&bas) = self.kesim_bas.get(i) {
+            let bitis = self.kesim_bas[i + 1] as usize;
+            let ek_u16 = ek_say.min(u16::MAX as usize) as u16;
+            let tur_u8 = tur as u8;
+            for k in &self.kesimler[bas as usize..bitis] {
+                if k.kok_karma == kok_karma && k.ek_say == ek_u16 && k.tur == tur_u8 {
+                    return (
+                        k.kesilen,
+                        u64::from(k.derin_tur),
+                        u64::from(k.kesilen_say),
+                        u64::from(k.kesilen_sinif),
+                        k.sozlukte,
+                    );
+                }
+            }
+        }
+        let sozlukte =
+            (sozluk_kok_turleri().get(&kok_karma).copied().unwrap_or(0) & (1u32 << tur)) != 0;
+        (EKSIZ, tur, 0, 0, sozlukte)
     }
 }
 
@@ -236,7 +550,7 @@ fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analiz>]) -> AdayBaglami {
         let mut m = M_SADECE_FIIL;
         let mut ortak_kisi: Option<u8> = None;
         for a in ad {
-            let (_, st, _) = aday_ozeti(a);
+            let (_, st, cek) = aday_ozeti(a);
             if st == 5 {
                 m |= M_FIIL_VAR;
                 if !a.ekler.iter().any(|e| e.kimlik == "Pass") {
@@ -244,6 +558,17 @@ fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analiz>]) -> AdayBaglami {
                 }
             } else {
                 m &= !M_SADECE_FIIL;
+                match st {
+                    1..=3 => {
+                        m |= M_ISIM_VAR;
+                        if matches!(cek & 15, 3 | 6) {
+                            m |= M_TAMLANAN_VAR;
+                        }
+                    }
+                    6 | 7 | 13 => m |= M_SIFAT_VAR,
+                    9 => m |= M_EDAT_VAR,
+                    _ => {}
+                }
             }
             let k = aday_kisi(a, st);
             if k != 0 {
@@ -386,8 +711,8 @@ fn aday_ozeti(a: &Analiz) -> (u64, u64, u64) {
                 cogul = 0;
                 iyelik = 0;
             }
-            "With" | "Without" | "JustLike" | "Related" | "PastPart" | "FutPart" | "NarrPart"
-            | "AorPart" | "PresPart" | "FeelLike" => {
+            "With" | "Without" | "FitFor" | "JustLike" | "Related" | "PastPart" | "FutPart"
+            | "NarrPart" | "AorPart" | "PresPart" | "FeelLike" => {
                 st = Tur::Sifat;
                 cogul = 0;
                 iyelik = 0;
@@ -524,15 +849,16 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
     let (tam, oz) = (u64::from(zb >> 4), u64::from(zb & 15));
     let (cogul, iyelik) = (cek >> 4, cek & 15);
 
-    let (sonraki_fiil, yuklem_mi, ykisi, yetken) = if let Some(bg) = c.baglam.get() {
-        let sf = bg.maske.get(i + 1).map_or(0u64, |&m| {
-            if (m & M_SADECE_FIIL) != 0 && (m & M_ETKEN_FIIL) != 0 {
+    let (sonraki_fiil, sag_ipucu, yuklem_mi, ykisi, yetken) = if let Some(bg) = c.baglam.get() {
+        let (sf, si) = bg.maske.get(i + 1).map_or((0u64, 0u64), |&m| {
+            let f_durum = if (m & M_SADECE_FIIL) != 0 && (m & M_ETKEN_FIIL) != 0 {
                 2
             } else if (m & M_FIIL_VAR) != 0 {
                 1
             } else {
                 0
-            }
+            };
+            (f_durum, u64::from((m >> 9) & 15))
         });
         let ky = bg.alt_yuklem[i];
         let ymi = u64::from(i == ky || i == c.yuklem);
@@ -545,10 +871,16 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
         } else {
             (0, 0)
         };
-        (sf, ymi, yk, ye)
+        (sf, si, ymi, yk, ye)
     } else {
-        (0, u64::from(i == c.yuklem), 0, 0)
+        (0, 0, u64::from(i == c.yuklem), 0, 0)
     };
+    let son_yapim = a
+        .ekler
+        .iter()
+        .rev()
+        .find(|e| crate::morfotaktik::turetme_eki(e.kimlik))
+        .map_or(EKSIZ, |e| fx(e.kimlik));
 
     f.extend([
         h(51, &[st, cek, son]),
@@ -560,6 +892,8 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
         h(57, &[pst, pson, pcek, st, cek, son]),
         h(58, &[yuklem_mi, st, son]),
         h(59, &[ykisi, yetken, onceki_tamlayan, cek, son]),
+        h(68, &[sag_ipucu, st, cek, son]),
+        h(69, &[sag_ipucu, tur_no(a.tur), son_yapim]),
     ]);
     if iyelik != 0 {
         if tam != 0 {
@@ -576,22 +910,153 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
     }
 }
 
-/// Lemma adayının türü: kelimenin kendisi, sözlük kökü ya da türev öneki.
-fn aday_turu(duz: &str, a: &Analiz) -> u64 {
+/// Lemma adayının türü: sözlükteki eksiz kelime, en derin kök, sözlükleşmiş ya da üretken türev.
+fn aday_turu(duz: &str, a: &Analiz, sozlukte_bu_tur: bool) -> u64 {
     if a.kok == duz {
-        if a.ekler.is_empty() { 1 } else { 2 }
+        if !a.ekler.is_empty() {
+            2
+        } else if sozlukte_bu_tur {
+            1
+        } else {
+            5
+        }
     } else if a
         .kok
         .chars()
         .eq(a.lemma.chars().map(crate::ses::sapkasiz_harf))
     {
         3
+    } else if sozlukte_bu_tur {
+        6
     } else {
         4
     }
 }
 
-/// Lemma modeli: kök özellikleri + aday türü, kesilen türev soneki ve ilk kalan ek.
+/// Lemma kesim noktası için ek sınıfı bit maskesi.
+#[inline]
+fn ek_sinifi(kimlik: &str) -> u8 {
+    match kimlik {
+        "Become" | "Acquire" => 1 << 0,
+        "Caus" => 1 << 1,
+        "Pass" => 1 << 2,
+        "Ness" | "Dim" | "With" | "Without" | "Rel" | "Related" | "FitFor" | "JustLike" | "Agt"
+        | "Ly" | "AsIf" => 1 << 3,
+        "Inf1"
+        | "Inf2"
+        | "Inf3"
+        | "ActOf"
+        | "NotState"
+        | "PastPart"
+        | "FutPart"
+        | "NarrPart"
+        | "PresPart"
+        | "AorPart"
+        | "FeelLike"
+        | "ByDoingSo"
+        | "AfterDoingSo"
+        | "When"
+        | "While"
+        | "SinceDoingSo"
+        | "WithoutHavingDoneSo"
+        | "WithoutBeingAbleToHaveDoneSo"
+        | "AsLongAs"
+        | "Adamantly" => 1 << 4,
+        "Ord" | "Dist" => 1 << 5,
+        "Able" | "Unable" | "Neg" | "EverSince" | "Repeat" | "Almost" | "Hastily" | "Stay"
+        | "Start" => 1 << 6,
+        _ => 1 << 7,
+    }
+}
+
+/// Hal ekinin bit sırası (`1..=7`); hal eki değilse `0`.
+#[inline]
+fn hal_kodu(kimlik: &str) -> u64 {
+    match kimlik {
+        "Dat" => 1,
+        "Abl" => 2,
+        "Ins" => 3,
+        "Gen" => 4,
+        "Loc" => 5,
+        "Acc" => 6,
+        "Equ" => 7,
+        _ => 0,
+    }
+}
+
+/// Fiilimsi ekinin sınıfı: `1` `-mAk`, `2` `-mA`, `3` diğer isim-fiiller, `4` sıfat-fiil, `5` zarf-fiil.
+#[inline]
+fn fiilimsi_sinifi(kimlik: &str) -> u64 {
+    match kimlik {
+        "Inf1" => 1,
+        "Inf2" => 2,
+        "Inf3" | "ActOf" | "NotState" => 3,
+        "PastPart" | "FutPart" | "NarrPart" | "PresPart" | "AorPart" | "FeelLike" => 4,
+        "ByDoingSo"
+        | "AfterDoingSo"
+        | "When"
+        | "While"
+        | "SinceDoingSo"
+        | "WithoutHavingDoneSo"
+        | "WithoutBeingAbleToHaveDoneSo"
+        | "AsLongAs"
+        | "Adamantly" => 5,
+        _ => 0,
+    }
+}
+
+/// Analizden kök türü, `son_tur()`, UD etkin tür, son yapım eki, fiilimsi sınıfı ve çekim özeti çıkarır.
+#[inline]
+fn upos_analiz_ozeti(a: &Analiz) -> (u64, u64, u64, u64, u64, u64) {
+    let kt = tur_no(a.tur);
+    let kst = tur_no(a.son_tur());
+    let mut son_yapim = EKSIZ;
+    let mut fiilimsi = 0u64;
+    let mut cekim = 0u64;
+    let mut guncel_fiil = a.tur == Tur::Fiil;
+    for e in &a.ekler {
+        let k = e.kimlik;
+        if crate::morfotaktik::turetme_eki(k) {
+            son_yapim = fx(k);
+            fiilimsi = fiilimsi_sinifi(k);
+            cekim = 0;
+            guncel_fiil = matches!(
+                k,
+                "Become"
+                    | "Acquire"
+                    | "Caus"
+                    | "Pass"
+                    | "Able"
+                    | "Unable"
+                    | "EverSince"
+                    | "Repeat"
+                    | "Almost"
+                    | "Hastily"
+                    | "Stay"
+                    | "Start"
+            );
+        } else {
+            match k {
+                "A3pl" if !guncel_fiil => cekim |= 1,
+                "P1sg" | "P2sg" | "P3sg" | "P1pl" | "P2pl" | "P3pl" => cekim |= 2,
+                "Acc" | "Dat" | "Loc" | "Abl" | "Gen" | "Ins" | "Equ" => cekim |= 4,
+                "Cop" => cekim |= 8,
+                "Past" | "Narr" | "Cond" if !guncel_fiil => cekim |= 8,
+                _ => {}
+            }
+        }
+    }
+    let udt = if fiilimsi != 0 {
+        tur_no(Tur::Fiil)
+    } else if kst == tur_no(Tur::Sifat) && (cekim & 7) != 0 {
+        tur_no(Tur::Isim)
+    } else {
+        kst
+    };
+    (kt, kst, udt, son_yapim, fiilimsi, cekim)
+}
+
+/// Lemma modeli: kök özellikleri + aday türü, kesim noktası, türemiş tür ve komşu bağlamı.
 pub fn ozellikler_lemma(
     c: &Cumle,
     i: usize,
@@ -599,17 +1064,26 @@ pub fn ozellikler_lemma(
     onceki: Option<&Analiz>,
     f: &mut Vec<u64>,
 ) {
-    let (son, dizi, st, _) = ozellikler_temel(c, i, a, onceki, f);
+    let (son, dizi, _, _) = ozellikler_temel(c, i, a, onceki, f);
     let [w, w2, _, w4] = c.parca[i];
-    let k = aday_turu(&c.duz[i], a);
     let t = tur_no(a.tur);
+    let st = tur_no(a.son_tur());
     let r = fx(&a.kok);
+    let (kesilen, derin_tur, kesilen_say, kesilen_sinif, sozlukte_bu_tur) =
+        c.kesim_bul(i, r, a.ekler.len(), t);
+    let k = aday_turu(&c.duz[i], a, sozlukte_bu_tur);
     let ilk_ek = a.ekler.first().map_or(EKSIZ, |e| fx(e.kimlik));
+    let kalan_sinif = u64::from(a.ekler.iter().fold(0u8, |s, e| s | ek_sinifi(e.kimlik)));
     let rk2 = fx(son_harfler(&a.kok, 2));
     let rk3 = fx(son_harfler(&a.kok, 3));
-    let nt = c.turler.get(i + 1).copied().unwrap_or(SON);
-    let pt = i.checked_sub(1).map_or(BAS, |j| c.turler[j]);
-    let bt = c.turler[i];
+    let (_, nt_st, nt_tamlanan, nt_edilgen) = c.turler.get(i + 1).map_or((SON, SON, 0, 0), |&x| {
+        (x, x & 0xfffff, (x >> 42) & 1, (x >> 40) & 1)
+    });
+    let (_, pt_st, pt_hal) = i.checked_sub(1).map_or((BAS, BAS, 0), |j| {
+        let x = c.turler[j];
+        (x, x & 0xfffff, (x >> 43) & 0x7f)
+    });
+    let bt = c.turler[i] & 0xfffff;
     let pson = onceki.map_or(BAS, son_ek);
     let p = i.checked_sub(1).map_or(BAS, |j| c.parca[j][0]);
     let n = c.parca.get(i + 1).map_or(SON, |x| x[0]);
@@ -626,8 +1100,8 @@ pub fn ozellikler_lemma(
         h(35, &[k, r]),
         h(36, &[k, w]),
         h(37, &[k, bt]),
-        h(38, &[k, nt]),
-        h(39, &[k, pt]),
+        h(38, &[k, nt_st]),
+        h(39, &[k, pt_st]),
         h(40, &[k, pson]),
         h(41, &[k, p]),
         h(42, &[k, n]),
@@ -638,6 +1112,21 @@ pub fn ozellikler_lemma(
         h(47, &[k, rk2, ilk_ek]),
         h(48, &[k, rk3, t]),
         h(49, &[w, t, dizi]),
+        h(70, &[k, kesilen]),
+        h(71, &[k, kesilen, ilk_ek]),
+        h(72, &[k, derin_tur, t, kesilen]),
+        h(73, &[k, kesilen_say, t, st]),
+        h(74, &[r, kesilen, ilk_ek]),
+        h(75, &[r, nt_st]),
+        h(76, &[t, nt_st, nt_tamlanan]),
+        h(77, &[k, w, nt_edilgen]),
+        h(78, &[k, w, pt_hal]),
+        h(79, &[k, rk2, kesilen]),
+        h(80, &[k, kesilen_sinif, kalan_sinif]),
+        h(81, &[t, kesilen_sinif, kalan_sinif]),
+        h(82, &[r, n]),
+        h(83, &[r, p]),
+        h(84, &[k, u64::from(sozlukte_bu_tur), kesilen, ilk_ek]),
     ]);
 }
 
@@ -647,20 +1136,51 @@ pub const UPOS: [&str; 17] = [
     "PUNCT", "SCONJ", "SYM", "VERB", "X",
 ];
 
-/// Kelimenin biçimi: rakam, noktalama, büyük harf, küçük harf.
+/// Kelimenin biçimi: rakam, noktalama, büyük harf, kesme işareti ve küçük harf.
 fn sekil(w: &str) -> u64 {
-    let mut h = w.chars();
-    match h.next() {
-        Some(c) if c.is_ascii_digit() => 1,
-        Some(c) if !c.is_alphanumeric() => 2,
-        Some(c) if c.is_uppercase() => {
-            if h.all(|x| !x.is_lowercase()) {
-                3
+    let ic = w.trim_start_matches(['"', '\'', '“', '‘', '«', '(', '[']);
+    let bak = if ic.chars().any(char::is_alphanumeric) {
+        ic
+    } else {
+        w
+    };
+    let kesmeli = bak.bytes().any(|b| b == b'\'') || bak.contains('’');
+    let mut harfler = bak.chars();
+    match harfler.next() {
+        Some(c) if c.is_ascii_digit() => {
+            if kesmeli {
+                6
+            } else if bak.ends_with('.') {
+                7
             } else {
-                4
+                1
             }
         }
-        _ => 5,
+        Some(c) if !c.is_alphanumeric() => {
+            if bak.bytes().any(|b| b.is_ascii_digit()) {
+                8
+            } else {
+                2
+            }
+        }
+        Some(c) if c.is_uppercase() => {
+            let tum_buyuk = harfler
+                .filter(|x| x.is_alphabetic())
+                .all(|x| !x.is_lowercase());
+            match (tum_buyuk, kesmeli) {
+                (true, false) => 3,
+                (true, true) => 9,
+                (false, false) => 4,
+                (false, true) => 10,
+            }
+        }
+        _ => {
+            if kesmeli {
+                11
+            } else {
+                5
+            }
+        }
     }
 }
 
@@ -677,26 +1197,54 @@ pub fn upos_ozellikleri(
     f.clear();
     let [w, w2, w3, w4] = c.parca[i];
     let bi = sekil(c.ham[i]);
-    let m = c.turler[i];
+    let ham_m = c.turler[i];
+    let m_st = ham_m & 0xfffff;
+    let m_ud = (ham_m >> 20) & 0xfffff;
+    let m_sozluk = (ham_m >> 41) & 1;
+    let m_ozel = (ham_m >> 50) & 1;
     let ilk = u64::from(i == 0);
-    let (p, p3, pm) = i.checked_sub(1).map_or((BAS, BAS, BAS), |j| {
-        (c.parca[j][0], c.parca[j][2], c.turler[j])
-    });
-    let (n, n3, nm) = c
-        .parca
-        .get(i + 1)
-        .map_or((SON, SON, SON), |x| (x[0], x[2], c.turler[i + 1]));
-    let (kt, kst, kson, kr, kd, ks) = kok.map_or((0, 0, 0, 0, 0, 7), |a| {
-        let (d, st, _) = aday_ozeti(a);
+    let (p, p3, pm_st, pm_ud, pm_hal) = i.checked_sub(1).map_or((BAS, BAS, BAS, BAS, 0), |j| {
+        let x = c.turler[j];
         (
-            tur_no(a.tur),
-            st,
-            son_ek(a),
-            fx(&a.kok),
-            d,
-            a.ekler.len().min(6) as u64,
+            c.parca[j][0],
+            c.parca[j][2],
+            x & 0xfffff,
+            (x >> 20) & 0xfffff,
+            (x >> 43) & 0x7f,
         )
     });
+    let (n, n3, nbi, nm_st, nm_ud, nm_tamlanan, nm_edilgen) =
+        c.parca
+            .get(i + 1)
+            .map_or((SON, SON, SON, SON, SON, 0, 0), |x| {
+                let y = c.turler[i + 1];
+                (
+                    x[0],
+                    x[2],
+                    sekil(c.ham[i + 1]),
+                    y & 0xfffff,
+                    (y >> 20) & 0xfffff,
+                    (y >> 42) & 1,
+                    (y >> 40) & 1,
+                )
+            });
+    let (kt, kst, udt, son_yapim, fiilimsi, cekim, kson, kr, kd, ks) =
+        kok.map_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 7), |a| {
+            let (d, _, _) = aday_ozeti(a);
+            let (kt, kst, udt, sy, fl, ck) = upos_analiz_ozeti(a);
+            (
+                kt,
+                kst,
+                udt,
+                sy,
+                fl,
+                ck,
+                son_ek(a),
+                fx(&a.kok),
+                d,
+                a.ekler.len().min(6) as u64,
+            )
+        });
     let uz = c.kucuk[i].chars().count().min(12) as u64;
     f.extend([
         h(100, &[]),
@@ -707,38 +1255,67 @@ pub fn upos_ozellikleri(
         h(105, &[bi]),
         h(106, &[bi, ilk]),
         h(107, &[uz]),
-        h(108, &[m]),
+        h(108, &[m_st]),
         h(109, &[kt]),
         h(110, &[kson]),
         h(111, &[kr]),
         h(112, &[kd]),
-        h(113, &[ks, kt]),
-        h(114, &[kt, kson]),
-        h(115, &[m, kson]),
-        h(116, &[m, w3]),
+        h(113, &[ks, kst]),
+        h(114, &[kt, kst, son_yapim]),
+        h(115, &[m_st, kson]),
+        h(116, &[m_st, w3]),
         h(117, &[p]),
         h(118, &[p3]),
-        h(119, &[pm]),
+        h(119, &[pm_st]),
         h(120, &[n]),
         h(121, &[n3]),
-        h(122, &[nm]),
+        h(122, &[nm_st]),
         h(123, &[t1]),
         h(124, &[t1, t2]),
         h(125, &[t1, w]),
         h(126, &[t1, w3]),
-        h(127, &[t1, m]),
+        h(127, &[t1, m_st]),
         h(128, &[t1, kson]),
-        h(129, &[m, nm]),
+        h(129, &[m_st, nm_st]),
         h(130, &[w, n]),
         h(131, &[p, w]),
         h(132, &[kst]),
         h(133, &[kst, kson]),
         h(134, &[t1, kst]),
-        h(135, &[kst, nm]),
+        h(135, &[kst, nm_st]),
         h(136, &[kst, w3]),
-        h(137, &[kst, pm]),
+        h(137, &[kst, pm_st]),
         h(138, &[bi, ilk, kt, kst]),
+        h(139, &[m_ud]),
+        h(140, &[udt]),
+        h(141, &[udt, son_yapim, cekim]),
+        h(142, &[udt, m_sozluk, son_yapim]),
+        h(143, &[fiilimsi, m_sozluk, cekim]),
+        h(144, &[kst, cekim, kson]),
+        h(145, &[t1, udt]),
+        h(146, &[udt, nm_ud]),
+        h(147, &[pm_ud, udt]),
+        h(148, &[fiilimsi, kson, nm_ud]),
+        h(149, &[t1, t2, udt]),
+        h(150, &[kst, pm_hal]),
+        h(151, &[udt, nm_st, nm_tamlanan]),
+        h(152, &[bi, ilk, udt, m_sozluk]),
+        h(153, &[bi, ilk, m_ozel, m_st]),
+        h(154, &[m_ozel, kson]),
+        h(155, &[udt, nm_edilgen]),
+        h(156, &[kt, kson]),
+        h(157, &[t1, bi, ilk]),
+        h(158, &[bi, ilk, nbi]),
+        h(159, &[kr, kst, son_yapim, cekim]),
     ]);
+    if fiilimsi == 0 {
+        f.extend([
+            h(160, &[w, nm_ud]),
+            h(161, &[w, pm_ud]),
+            h(162, &[w, pm_hal]),
+            h(163, &[w, nm_edilgen]),
+        ]);
+    }
 }
 
 /// Özellik + etiket → ağırlık anahtarı: alt 5 bit etiket, üst bitler özellik.
@@ -754,6 +1331,7 @@ pub struct UposModel(HizliMap<u64, Vec<(u8, f32)>>);
 impl UposModel {
     pub fn modelden(m: &Model) -> Self {
         let mut v = HizliMap::<u64, Vec<(u8, f32)>>::default();
+        v.reserve(m.agirlik.len() / 2);
         for (&k, &w) in &m.agirlik {
             v.entry(k & !31).or_default().push(((k & 31) as u8, w));
         }
@@ -871,6 +1449,7 @@ impl Model {
 
     pub fn baytlardan(b: &[u8]) -> Model {
         let mut agirlik = HizliMap::default();
+        agirlik.reserve(b.len() / 12);
         for p in b.as_chunks::<12>().0 {
             let (k, w) = p.split_at(8);
             let k = u64::from_le_bytes(k.try_into().unwrap());
@@ -954,5 +1533,59 @@ mod testler {
         assert_eq!(a.kok, "kazı");
         assert_eq!(a.tur, Tur::Isim);
         assert!(a.ekler.is_empty());
+
+        let s = c.cumle(&["Gelen", "adam", "gelecek", "hafta", "gidecek", "."]);
+        assert_eq!(ek_dizisi(s[0].as_ref().unwrap()), vec!["PresPart"]);
+        assert_eq!(ek_dizisi(s[2].as_ref().unwrap()), vec!["FutPart"]);
+        assert_eq!(ek_dizisi(s[4].as_ref().unwrap()), vec!["Fut"]);
+
+        let s = c.cumle(&["Eskimiş", "ayakkabıyı", "attı", "."]);
+        assert_eq!(s[0].as_ref().unwrap().kok, "eski");
+
+        let s = c.cumle(&["Önemli", "bir", "karar", "aldı", "."]);
+        let a = s[0].as_ref().unwrap();
+        assert_eq!(a.kok, "önem");
+        assert_eq!(a.son_tur(), Tur::Sifat);
+    }
+
+    #[cfg(feature = "ud")]
+    #[test]
+    fn turemis_tur_upos_ve_lemma_kesimi() {
+        let c = Cozumleyici::new();
+
+        let u = c.cumle_upos(&[
+            "Kısa",
+            "vadeli",
+            "anlaşma",
+            "önemli",
+            "satış",
+            "sağladı",
+            ".",
+        ]);
+        assert_eq!(u[1], "ADJ");
+        assert_eq!(u[2], "NOUN");
+        assert_eq!(u[3], "ADJ");
+        assert_eq!(u[4], "NOUN");
+        assert_eq!(u[5], "VERB");
+
+        let u2 = c.cumle_upos(&["Evlenmek", "ve", "konuşmaya", "başlamak", "istedi", "."]);
+        assert_eq!(u2[0], "VERB");
+        assert_eq!(u2[2], "VERB");
+        assert_eq!(u2[3], "VERB");
+
+        let l = c.cumle_lemma(&[
+            "Mahkeme",
+            "tarafından",
+            "kapıları",
+            "kapatmak",
+            "kararlaştırıldı",
+            ".",
+        ]);
+        assert_eq!(l[1].as_ref().unwrap().kok, "tarafından");
+        assert_eq!(l[3].as_ref().unwrap().kok, "kapat");
+
+        let l2 = c.cumle_lemma(&["Yapılan", "açıklama", "raporda", "belirtildi", "."]);
+        assert_eq!(l2[1].as_ref().unwrap().kok, "açıklama");
+        assert_eq!(l2[3].as_ref().unwrap().kok, "belirt");
     }
 }
