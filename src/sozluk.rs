@@ -3,7 +3,7 @@
 //! Biçim: `kelime [P:Noun, Prop; A:Voicing, LastVowelDrop]`. Öznitelik çıkarımı Zemberek'in
 //! `TurkishDictionaryLoader.inferMorphemicAttributes` kuralıyla aynıdır.
 
-use crate::ses::{kucult, sapkasiz, unlu_mu};
+use crate::ses::{ascii_katla, kucult, sapkasiz, unlu_mu};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -164,6 +164,8 @@ pub struct Govde {
 pub struct Sozluk {
     pub kokler: Vec<Kok>,
     pub govdeler: HizliMap<String, Vec<Govde>>,
+    /// ASCII katlanmış gövde anahtarından (`"gonl"`, `"isik"`) gerçek Türkçe gövde anahtarlarına eşleme.
+    pub ascii_govdeler: HizliMap<String, Vec<String>>,
 }
 
 /// Zemberek `TurkishAlphabet.stopConsonants`: kendiliğinden yumuşayan son harfler.
@@ -224,6 +226,18 @@ pub fn ozel_isim(on: &str) -> Option<Kok> {
     satir(&format!("{on} [P:Noun,Prop]"))
 }
 
+/// Sözlükte bulunmayan noktalı kısaltma için geçici kısaltma kökü (`Corp.'un` → `corp+un`,
+/// `Ltd.'nin` → `ltd+nin`). Ünlü içeriyorsa yazıldığı gibi, içermiyorsa harf harf okunur.
+pub fn kisaltma(on: &str, ters_uyum: bool) -> Option<Kok> {
+    let mut k = ozel_isim(on)?;
+    k.tur = Tur::Kisaltma;
+    k.oz.ters_uyum = ters_uyum;
+    if !k.kok.chars().any(unlu_mu) {
+        k.okunus = Some(kisaltma_okunusu(&k.kok));
+    }
+    Some(k)
+}
+
 fn satir(s: &str) -> Option<Kok> {
     let s = s.trim();
     if s.is_empty() || s.starts_with('#') {
@@ -266,7 +280,7 @@ fn satir(s: &str) -> Option<Kok> {
         ("Pron", "Reflex") => Tur::Zamir(ZamirTur::Donus),
         ("Pron", "Quant") => Tur::Zamir(ZamirTur::Miktar),
         ("Pron", _) => Tur::Zamir(ZamirTur::Diger),
-        ("Noun", "Prop") => Tur::OzelIsim,
+        ("Noun", "Prop") | ("Prop", _) => Tur::OzelIsim,
         ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
         ("Noun", _) => Tur::Isim,
         ("Adj", _) => Tur::Sifat,
@@ -496,103 +510,139 @@ fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
 
 impl Sozluk {
     pub fn yukle() -> Sozluk {
-        let mut kokler: Vec<Kok> = Vec::new();
+        let mut sozluk = Sozluk {
+            kokler: Vec::new(),
+            govdeler: HizliMap::default(),
+            ascii_govdeler: HizliMap::default(),
+        };
         let mut gorulen = std::collections::HashSet::new();
         for dosya in DOSYALAR {
             for k in dosya.lines().filter_map(satir) {
                 if gorulen.insert(k.clone()) {
-                    kokler.push(k);
+                    sozluk.kok_yerlestir(k);
                 }
             }
         }
-        let mut govdeler: HizliMap<String, Vec<Govde>> = HizliMap::default();
-        for (i, k) in kokler.iter().enumerate() {
-            if k.tur == Tur::Fiil {
-                for (yuzey, unlu_ister, fiil) in fiil_govdeleri(k) {
-                    govdeler.entry(yuzey.clone()).or_default().push(Govde {
-                        kok: i,
-                        yuzey,
-                        unlu_ister,
-                        degisik_zamir: false,
-                        bilesik_govde: false,
-                        fiil,
-                    });
-                }
-                continue;
+        sozluk
+    }
+
+    /// Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döndürür.
+    pub fn ekle(&mut self, satirlar: &str) -> usize {
+        let mut eklenen = 0usize;
+        for k in satirlar.lines().filter_map(satir) {
+            let zaten_var = self
+                .govdeler
+                .get(&k.kok)
+                .is_some_and(|gs| gs.iter().any(|g| self.kokler[g.kok] == k));
+            if !zaten_var {
+                self.kok_yerlestir(k);
+                eklenen += 1;
             }
-            // Zemberek handleSpecialRoots: içeri_Noun, bura_Noun… ikinci gövde, ünsüz ister.
-            if son_unlu_duser(k) {
-                let y: String = k.kok.chars().take(k.kok.chars().count() - 1).collect();
-                govdeler.entry(y.clone()).or_default().push(Govde {
+        }
+        eklenen
+    }
+
+    fn govde_kaydet(&mut self, g: Govde) {
+        let giris = self.govdeler.entry(g.yuzey.clone());
+        let yeni_anahtar = matches!(giris, std::collections::hash_map::Entry::Vacant(_));
+        if yeni_anahtar {
+            let ascii = ascii_katla(&g.yuzey);
+            self.ascii_govdeler
+                .entry(ascii)
+                .or_default()
+                .push(g.yuzey.clone());
+        }
+        giris.or_default().push(g);
+    }
+
+    fn kok_yerlestir(&mut self, k: Kok) {
+        let i = self.kokler.len();
+        if k.tur == Tur::Fiil {
+            for (yuzey, unlu_ister, fiil) in fiil_govdeleri(&k) {
+                self.govde_kaydet(Govde {
                     kok: i,
-                    yuzey: y,
+                    yuzey,
+                    unlu_ister,
+                    degisik_zamir: false,
+                    bilesik_govde: false,
+                    fiil,
+                });
+            }
+            self.kokler.push(k);
+            return;
+        }
+        // Zemberek handleSpecialRoots: içeri_Noun, bura_Noun… ikinci gövde, ünsüz ister.
+        if son_unlu_duser(&k) {
+            let y: String = k.kok.chars().take(k.kok.chars().count() - 1).collect();
+            self.govde_kaydet(Govde {
+                kok: i,
+                yuzey: y,
+                unlu_ister: Some(false),
+                degisik_zamir: false,
+                bilesik_govde: false,
+                fiil: FiilGovde::UnluDusmus,
+            });
+        }
+        match degisik_govde(&k.kok, &k.oz) {
+            Some(d) => {
+                self.govde_kaydet(Govde {
+                    kok: i,
+                    yuzey: k.kok.clone(),
                     unlu_ister: Some(false),
                     degisik_zamir: false,
                     bilesik_govde: false,
-                    fiil: FiilGovde::UnluDusmus,
+                    fiil: FiilGovde::Yok,
                 });
-            }
-            match degisik_govde(&k.kok, &k.oz) {
-                Some(d) => {
-                    govdeler.entry(k.kok.clone()).or_default().push(Govde {
-                        kok: i,
-                        yuzey: k.kok.clone(),
-                        unlu_ister: Some(false),
-                        degisik_zamir: false,
-                        bilesik_govde: false,
-                        fiil: FiilGovde::Yok,
-                    });
-                    govdeler.entry(d.clone()).or_default().push(Govde {
-                        kok: i,
-                        yuzey: d,
-                        unlu_ister: Some(true),
-                        degisik_zamir: false,
-                        bilesik_govde: false,
-                        fiil: FiilGovde::Yok,
-                    });
-                }
-                None => govdeler.entry(k.kok.clone()).or_default().push(Govde {
+                self.govde_kaydet(Govde {
                     kok: i,
-                    yuzey: k.kok.clone(),
-                    unlu_ister: None,
+                    yuzey: d,
+                    unlu_ister: Some(true),
                     degisik_zamir: false,
                     bilesik_govde: false,
                     fiil: FiilGovde::Yok,
-                }),
-            }
-            // Zemberek `StemTransitionsBase.handleSpecialRoots`.
-            let ozel = match (k.tur, k.kok.as_str()) {
-                (Tur::Zamir(ZamirTur::Kisi), "ben") => Some("ban"),
-                (Tur::Zamir(ZamirTur::Kisi), "sen") => Some("san"),
-                (Tur::Zamir(ZamirTur::Miktar), "birbiri") => Some("birbir"),
-                (Tur::Zamir(ZamirTur::Miktar), "çoğu") => Some("çok"),
-                (Tur::Zamir(ZamirTur::Miktar), "öbürü") => Some("öbür"),
-                (Tur::Zamir(ZamirTur::Miktar), "birçoğu") => Some("birçok"),
-                _ => None,
-            };
-            // Zemberek: bileşik isme iyeliksiz sahte kök (atkuyruğu → atkuyruk), yumuşamasız.
-            if let (Some(b), Tur::Isim | Tur::OzelIsim | Tur::Sifat) = (&k.bilesik_kok, k.tur) {
-                govdeler.entry(b.clone()).or_default().push(Govde {
-                    kok: i,
-                    yuzey: b.clone(),
-                    unlu_ister: None,
-                    degisik_zamir: false,
-                    bilesik_govde: true,
-                    fiil: FiilGovde::Yok,
                 });
             }
-            if let Some(o) = ozel {
-                govdeler.entry(o.to_string()).or_default().push(Govde {
-                    kok: i,
-                    yuzey: o.to_string(),
-                    unlu_ister: None,
-                    degisik_zamir: true,
-                    bilesik_govde: false,
-                    fiil: FiilGovde::Yok,
-                });
-            }
+            None => self.govde_kaydet(Govde {
+                kok: i,
+                yuzey: k.kok.clone(),
+                unlu_ister: None,
+                degisik_zamir: false,
+                bilesik_govde: false,
+                fiil: FiilGovde::Yok,
+            }),
         }
-        Sozluk { kokler, govdeler }
+        // Zemberek `StemTransitionsBase.handleSpecialRoots`.
+        let ozel = match (k.tur, k.kok.as_str()) {
+            (Tur::Zamir(ZamirTur::Kisi), "ben") => Some("ban"),
+            (Tur::Zamir(ZamirTur::Kisi), "sen") => Some("san"),
+            (Tur::Zamir(ZamirTur::Miktar), "birbiri") => Some("birbir"),
+            (Tur::Zamir(ZamirTur::Miktar), "çoğu") => Some("çok"),
+            (Tur::Zamir(ZamirTur::Miktar), "öbürü") => Some("öbür"),
+            (Tur::Zamir(ZamirTur::Miktar), "birçoğu") => Some("birçok"),
+            _ => None,
+        };
+        // Zemberek: bileşik isme iyeliksiz sahte kök (atkuyruğu → atkuyruk), yumuşamasız.
+        if let (Some(b), Tur::Isim | Tur::OzelIsim | Tur::Sifat) = (&k.bilesik_kok, k.tur) {
+            self.govde_kaydet(Govde {
+                kok: i,
+                yuzey: b.clone(),
+                unlu_ister: None,
+                degisik_zamir: false,
+                bilesik_govde: true,
+                fiil: FiilGovde::Yok,
+            });
+        }
+        if let Some(o) = ozel {
+            self.govde_kaydet(Govde {
+                kok: i,
+                yuzey: o.to_string(),
+                unlu_ister: None,
+                degisik_zamir: true,
+                bilesik_govde: false,
+                fiil: FiilGovde::Yok,
+            });
+        }
+        self.kokler.push(k);
     }
 }
 

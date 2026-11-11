@@ -138,6 +138,57 @@ pub fn sapkasiz_harf(c: char) -> char {
     }
 }
 
+/// Türkçe veya şapkalı küçük harfi ASCII karşılığına katlar (`ç→c, ğ→g, ı→i, ö→o, ş→s, ü→u`).
+#[inline]
+pub fn ascii_harf(c: char) -> char {
+    match c {
+        'ç' => 'c',
+        'ğ' => 'g',
+        'ı' | 'î' => 'i',
+        'ö' => 'o',
+        'ş' => 's',
+        'ü' | 'û' => 'u',
+        'â' => 'a',
+        c => c,
+    }
+}
+
+/// Metni küçük harfe çevirip Türkçe özel ve şapkalı harfleri ASCII karşılıklarına katlar.
+pub fn ascii_katla(s: &str) -> String {
+    if s.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return s.to_string();
+    }
+    kucult(s).chars().map(ascii_harf).collect()
+}
+
+/// Esnek çözümleme için girdiyi küçültür: açıkça yazılmış Türkçe harfleri (`ç, ğ, ı, ö, ş, ü`)
+/// korur, ancak ASCII büyük `I` harfini belirsiz `i` olarak indirger ve şapkaları atar.
+pub fn esnek_kucult(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'I' | 'İ' => 'i',
+            c => sapkasiz_harf(c.to_lowercase().next().unwrap_or(c)),
+        })
+        .collect()
+}
+
+/// `esnek_kucult` çıktısındaki dilimin gerçek Türkçe yüzeyle uyumlu olup olmadığını denetler:
+/// ASCII harfler Türkçe karşılıklarıyla eşleşebilir, açıkça yazılmış Türkçe harfler ise birebir tutmalıdır.
+#[inline]
+pub fn esnek_uyumlu(esnek: &str, gercek: &str) -> bool {
+    let mut esnek_harfler = esnek.chars();
+    let mut gercek_harfler = gercek.chars();
+    loop {
+        match (esnek_harfler.next(), gercek_harfler.next()) {
+            (None, None) => return true,
+            (Some(eh), Some(gh)) if eh == gh || (eh.is_ascii() && eh == ascii_harf(gh)) => {}
+            _ => return false,
+        }
+    }
+}
+
 /// Ekin yüzeye dökülmesi için önceki metnin durumu.
 #[derive(Clone, Copy, Debug)]
 pub struct Baglam {
@@ -263,6 +314,89 @@ pub fn eslestir(kalip: &str, b: Baglam, kalan: &str) -> Option<(usize, Baglam)> 
         return None;
     }
     Some((bayt, son))
+}
+
+/// ASCII-esnek ek eşleştirmesinin yığın üstü sonucu (arama sırasında öbek ayırmaz).
+#[derive(Clone, Copy)]
+pub struct AsciiEslesme {
+    pub bayt: usize,
+    pub baglam: Baglam,
+    pub yuzey: [u8; 24],
+    pub yuzey_uz: u8,
+}
+
+/// ASCII-esnek arama için adım başına hızlı ilk-bayt ön elemesi.
+#[derive(Clone, Copy)]
+pub struct OnElemeAscii {
+    k0: Option<u8>,
+    a: Option<u8>,
+    i: Option<u8>,
+}
+
+impl OnElemeAscii {
+    pub fn new(b: Baglam, kalan: &str) -> Self {
+        let (a, i) = if unlu_mu(b.son) {
+            (None, None)
+        } else {
+            (
+                Some(if kalin_mi(b.unlu) { b'a' } else { b'e' }),
+                Some(if yuvarlak_mi(b.unlu) { b'u' } else { b'i' }),
+            )
+        };
+        let k0 = kalan
+            .chars()
+            .next()
+            .map(ascii_harf)
+            .and_then(|c| u8::try_from(u32::from(c)).ok());
+        OnElemeAscii { k0, a, i }
+    }
+
+    #[inline(always)]
+    pub fn olabilir(self, kalip: &str) -> bool {
+        let ilk = kalip.as_bytes()[0];
+        match ilk {
+            b'b'..=b'd' | b'f'..=b'h' | b'j'..=b'n' | b'p'..=b't' | b'v'..=b'z' => {
+                self.k0 == Some(ilk)
+            }
+            b'D' => matches!(self.k0, Some(b'd' | b't')),
+            b'C' => self.k0 == Some(b'c'),
+            b'A' => self.a.is_none() || self.k0 == self.a,
+            b'I' => self.i.is_none() || self.k0 == self.i,
+            _ => true,
+        }
+    }
+}
+
+/// Ek kalıbını gerçek Türkçe bağlamla yüzeye dökerken ASCII-esnek `kalan` dilimiyle eşleştirir.
+pub fn eslestir_ascii(kalip: &str, b: Baglam, kalan: &str) -> Option<AsciiEslesme> {
+    let mut harfler = kalan.chars();
+    let mut bayt = 0usize;
+    let mut yuzey = [0u8; 24];
+    let mut yuzey_uz = 0usize;
+    let baglam = harf_harf(kalip, b, |c| {
+        let Some(kh) = harfler.next() else {
+            return false;
+        };
+        if !(kh == c || (kh.is_ascii() && kh == ascii_harf(c))) {
+            return false;
+        }
+        bayt += kh.len_utf8();
+        yuzey_uz += c.encode_utf8(&mut yuzey[yuzey_uz..]).len();
+        true
+    })?;
+    let sonraki_unlu = kalan[bayt..].chars().next().map(unlu_mu);
+    if kalip.contains('~') && sonraki_unlu == Some(true) {
+        return None;
+    }
+    if kalip.contains('!') && sonraki_unlu != Some(true) {
+        return None;
+    }
+    Some(AsciiEslesme {
+        bayt,
+        baglam,
+        yuzey,
+        yuzey_uz: yuzey_uz as u8,
+    })
 }
 
 /// Kalıbın her yüzey harfini `yaz`a verir; `yaz` `false` dönerse durur ve `None` verir.

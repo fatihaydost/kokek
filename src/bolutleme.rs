@@ -24,15 +24,66 @@ pub struct Parca<'a> {
     pub tur: ParcaTuru,
 }
 
-fn kisaltma_mi(k: &str) -> bool {
-    static KUME: OnceLock<HashSet<String>> = OnceLock::new();
-    KUME.get_or_init(|| {
-        include_str!("../data/zemberek/noktali-kisaltmalar.txt")
+struct KisaltmaTablosu {
+    hepsi: HashSet<String>,
+    /// Küçük harfle yazıldığında gerçek Türkçe kelime ya da emir fiiliyle çakışanlar (`bul`, `öl`, `kim`…).
+    cakisan: HashSet<String>,
+}
+
+fn kisaltma_tablosu() -> &'static KisaltmaTablosu {
+    static TABLO: OnceLock<KisaltmaTablosu> = OnceLock::new();
+    TABLO.get_or_init(|| {
+        let hepsi: HashSet<String> = include_str!("../data/zemberek/noktali-kisaltmalar.txt")
             .lines()
+            .filter(|s| !s.is_empty())
             .map(kucult)
-            .collect()
+            .collect();
+        let mut cakisan = HashSet::new();
+        for satir in include_str!("../data/zemberek/master-dictionary.dict").lines() {
+            let s = satir.trim();
+            if s.is_empty() || s.starts_with('#') {
+                continue;
+            }
+            let (kelime, etiketler) = match s.find('[') {
+                Some(i) => (s[..i].trim(), &s[i + 1..]),
+                None => (s, ""),
+            };
+            if etiketler.contains("Abbrv")
+                || etiketler.contains("Prop")
+                || etiketler.contains("Punc")
+            {
+                continue;
+            }
+            let aday = if (etiketler.contains("Verb") || !etiketler.contains("P:"))
+                && (kelime.ends_with("mak") || kelime.ends_with("mek"))
+            {
+                kucult(&kelime[..kelime.len() - 3])
+            } else if kelime.chars().next().is_some_and(char::is_lowercase) {
+                kucult(kelime)
+            } else {
+                continue;
+            };
+            if aday.chars().count() > 1 && aday != "vs" && hepsi.contains(&aday) {
+                cakisan.insert(aday);
+            }
+        }
+        KisaltmaTablosu { hepsi, cakisan }
     })
-    .contains(&kucult(k))
+}
+
+fn kisaltma_mi(k: &str) -> bool {
+    kisaltma_tablosu().hepsi.contains(&kucult(k))
+}
+
+fn cakisan_kisaltma_mi(k: &str) -> bool {
+    kisaltma_tablosu().cakisan.contains(&kucult(k))
+}
+
+/// `A.B.D`, `T.C`, `A.Ş`, `U.S` biçimindeki tek büyük harfli noktalı kısaltma gövdesi mi.
+fn nokta_dizisi_mi(s: &str) -> bool {
+    s.contains('.')
+        && s.split('.')
+            .all(|p| p.chars().count() == 1 && p.chars().all(char::is_uppercase))
 }
 
 fn kesme_mi(c: char) -> bool {
@@ -111,6 +162,21 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                         && harfler[j..k].iter().all(|x| x.1.is_ascii_digit())
                         && kesme_mi(b)
                         && harf(k + 2).is_some_and(char::is_alphanumeric))
+                    // Çok noktalı büyük harf kısaltması: A.B.D. · T.C. · A.Ş. · U.S.
+                    || (a == '.'
+                        && onceki.is_uppercase()
+                        && b.is_uppercase()
+                        && (k == j + 1 || harf(k - 2) == Some('.')))
+                    // Noktalı kısaltma + kesmeli ek: Co.'nun · Corp.'un · Prof.'un · A.B.D.'de
+                    || (a == '.'
+                        && kesme_mi(b)
+                        && harf(k + 2).is_some_and(char::is_alphabetic)
+                        && {
+                            let on = &metin[i..konum(k)];
+                            kisaltma_mi(on)
+                                || nokta_dizisi_mi(on)
+                                || (k == j + 1 && c.is_uppercase())
+                        })
                     // Prudential-Bache, e-posta, P&G
                     || (a == '-' && onceki.is_alphabetic() && b.is_alphabetic())
                     || (a == '&' && onceki.is_uppercase() && b.is_uppercase());
@@ -137,7 +203,13 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                 let sira = sayi
                     && govde.chars().all(|c| c.is_ascii_digit())
                     && sonraki.is_some_and(char::is_lowercase);
-                if kisaltma_mi(govde) || tek_buyuk || sira {
+                // Küçük harfli kelime/emir fiili cümle sonunda kısaltma sanılmasın ("Onu bul. Sonra ara.").
+                let cumle_sonu_cakisma = c.is_lowercase()
+                    && cakisan_kisaltma_mi(govde)
+                    && (sonraki.is_none()
+                        || (s > k + 1 && sonraki.is_some_and(char::is_uppercase)));
+                let gecerli_kisaltma = kisaltma_mi(govde) && !cumle_sonu_cakisma;
+                if gecerli_kisaltma || tek_buyuk || nokta_dizisi_mi(govde) || sira {
                     k += 1;
                     if !sira {
                         tur = ParcaTuru::Kelime;
@@ -293,5 +365,55 @@ mod testler {
             }
         }
         assert!(cumle_parcalari("   \n\t  ").is_empty());
+    }
+
+    #[test]
+    fn kisaltma_cakisma_ve_kesmeli_kisaltma() {
+        // Küçük harfli kelime/emir fiili cümle sonunda noktalı kısaltma sanılmaz.
+        assert_eq!(cumleler("Onu bul. Sonra ara."), ["Onu bul.", "Sonra ara."]);
+        assert_eq!(
+            t("Onu bul. Sonra ara."),
+            ["Onu", "bul", ".", "Sonra", "ara", "."]
+        );
+        assert_eq!(
+            cumleler("Erken doğ. Geç öl. Hep gör."),
+            ["Erken doğ.", "Geç öl.", "Hep gör."]
+        );
+        // Gerçek kısaltma kullanımları korunur.
+        assert_eq!(cumleler("Dr. Ali geldi."), ["Dr. Ali geldi."]);
+        assert_eq!(
+            cumleler("Atatürk Bul. No: 5 açıldı."),
+            ["Atatürk Bul. No: 5 açıldı."]
+        );
+        assert_eq!(
+            cumleler("bkz. Bölüm 2 ve vb. Başlıklar."),
+            ["bkz. Bölüm 2 ve vb. Başlıklar."]
+        );
+        assert_eq!(
+            cumleler("elma, armut vs. Meyveler alındı."),
+            ["elma, armut vs. Meyveler alındı."]
+        );
+
+        // Noktalı kısaltma + kesme + ek tek Kelime parçası olarak kalır.
+        let p = parcalar("Co.'nun Corp.'un ve Prof.'un A.B.D.'de T.C.'nin Inc.'den ofisi var.");
+        let kelimeler: Vec<&str> = p
+            .iter()
+            .filter(|x| x.tur == ParcaTuru::Kelime)
+            .map(|x| x.metin)
+            .collect();
+        assert_eq!(
+            kelimeler,
+            [
+                "Co.'nun",
+                "Corp.'un",
+                "ve",
+                "Prof.'un",
+                "A.B.D.'de",
+                "T.C.'nin",
+                "Inc.'den",
+                "ofisi",
+                "var",
+            ]
+        );
     }
 }
