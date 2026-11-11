@@ -23,7 +23,7 @@ const M_ETKEN_FIIL: u16 = 1 << 8;
 /// Cümle içi aday özetleri: kelime başı morfolojik bit maskesi ve alt-cümle yüklem dizini.
 struct AdayBaglami {
     maske: Vec<u16>,
-    kl_yuklem: Vec<usize>,
+    alt_yuklem: Vec<usize>,
 }
 
 /// Bir cümlenin seçime hazır hali: küçük harfli kelimeler, büyük harf ve bağlam özetleri.
@@ -51,8 +51,10 @@ fn zamir_konumu_uygun(ham: &[&str], buyuk: &[bool], i: usize) -> bool {
         return true;
     }
     let onceki = ham[i - 1];
-    matches!(onceki, "\"" | "'" | "“" | "‘" | "«" | "." | "!" | "?" | ":" | ";")
-        || (i == 1 && matches!(onceki, "-" | "–" | "—"))
+    matches!(
+        onceki,
+        "\"" | "'" | "“" | "‘" | "«" | "." | "!" | "?" | ":" | ";"
+    ) || (i == 1 && matches!(onceki, "-" | "–" | "—"))
 }
 
 impl<'a> Cumle<'a> {
@@ -79,10 +81,7 @@ impl<'a> Cumle<'a> {
                 yuklem = i;
                 if i > 0
                     && soru_eki_mi(&kucuk[i])
-                    && ham[i - 1]
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_alphanumeric)
+                    && ham[i - 1].chars().next().is_some_and(char::is_alphanumeric)
                 {
                     yuklem = i - 1;
                 }
@@ -138,7 +137,9 @@ impl<'a> Cumle<'a> {
 
     /// Kök/çözümleme modeli için cümledeki adayların morfolojik bağlam özetini kurar.
     pub fn baglam_kur(&self, adaylar: &[Vec<Analiz>]) {
-        let _ = self.baglam.get_or_init(|| aday_baglami_hesapla(self, adaylar));
+        let _ = self
+            .baglam
+            .get_or_init(|| aday_baglami_hesapla(self, adaylar));
     }
 
     /// Komşu kelimelerin aday türlerini hazırlar (`ozellikler_lemma` ve `upos_ozellikleri` için).
@@ -248,7 +249,7 @@ fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analiz>]) -> AdayBaglami {
             if k != 0 {
                 ortak_kisi = match ortak_kisi {
                     None => Some(k),
-                    Some(ok) if ok == k => Some(ok),
+                    Some(mevcut) if mevcut == k => Some(mevcut),
                     Some(_) => Some(255),
                 };
             }
@@ -267,7 +268,7 @@ fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analiz>]) -> AdayBaglami {
             }
         }
     }
-    let mut kl_yuklem = vec![c.yuklem; n];
+    let mut alt_yuklem = vec![c.yuklem; n];
     let mut aktif = c.yuklem;
     for j in (0..n).rev() {
         let w = c.kucuk[j].as_str();
@@ -283,10 +284,10 @@ fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analiz>]) -> AdayBaglami {
             aktif = j;
         }
         if aktif != usize::MAX {
-            kl_yuklem[j] = aktif;
+            alt_yuklem[j] = aktif;
         }
     }
-    AdayBaglami { maske, kl_yuklem }
+    AdayBaglami { maske, alt_yuklem }
 }
 
 pub fn tur_adi(t: Tur) -> &'static str {
@@ -400,8 +401,15 @@ fn aday_ozeti(a: &Analiz) -> (u64, u64, u64) {
                 cogul = 0;
                 iyelik = 0;
             }
-            "Ly" | "While" | "When" | "SinceDoingSo" | "ByDoingSo" | "Adamantly"
-            | "AfterDoingSo" | "WithoutBeingAbleToHaveDoneSo" | "AsLongAs"
+            "Ly"
+            | "While"
+            | "When"
+            | "SinceDoingSo"
+            | "ByDoingSo"
+            | "Adamantly"
+            | "AfterDoingSo"
+            | "WithoutBeingAbleToHaveDoneSo"
+            | "AsLongAs"
             | "WithoutHavingDoneSo" => {
                 st = Tur::Zarf;
                 cogul = 0;
@@ -497,7 +505,7 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
         let (_, ost, ocek) = aday_ozeti(o);
         (ost, son_ek(o), ocek)
     });
-    let prev_mod = onceki.map_or(0u64, |o| {
+    let onceki_tamlayan = onceki.map_or(0u64, |o| {
         let (_, ost, ocek) = aday_ozeti(o);
         let son_k = o.ekler.last().map_or("", |e| e.kimlik);
         if son_k == "Gen" && !matches!(o.kok.as_str(), "ben" | "sen" | "biz" | "siz") {
@@ -516,8 +524,8 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
     let (tam, oz) = (u64::from(zb >> 4), u64::from(zb & 15));
     let (cogul, iyelik) = (cek >> 4, cek & 15);
 
-    let (nxt_fiil, yuklem_mi, ykisi, yetken) = if let Some(bg) = c.baglam.get() {
-        let nf = bg.maske.get(i + 1).map_or(0u64, |&m| {
+    let (sonraki_fiil, yuklem_mi, ykisi, yetken) = if let Some(bg) = c.baglam.get() {
+        let sf = bg.maske.get(i + 1).map_or(0u64, |&m| {
             if (m & M_SADECE_FIIL) != 0 && (m & M_ETKEN_FIIL) != 0 {
                 2
             } else if (m & M_FIIL_VAR) != 0 {
@@ -526,7 +534,7 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
                 0
             }
         });
-        let ky = bg.kl_yuklem[i];
+        let ky = bg.alt_yuklem[i];
         let ymi = u64::from(i == ky || i == c.yuklem);
         let (yk, ye) = if ky < bg.maske.len() && ky != i {
             let ym = bg.maske[ky];
@@ -537,7 +545,7 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
         } else {
             (0, 0)
         };
-        (nf, ymi, yk, ye)
+        (sf, ymi, yk, ye)
     } else {
         (0, u64::from(i == c.yuklem), 0, 0)
     };
@@ -545,13 +553,13 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
     f.extend([
         h(51, &[st, cek, son]),
         h(52, &[buyuk, ilk, st, cek, son]),
-        h(53, &[prev_mod, st, cek, son]),
-        h(54, &[nxt_fiil, prev_mod, st, cek, son]),
+        h(53, &[onceki_tamlayan, st, cek, son]),
+        h(54, &[sonraki_fiil, onceki_tamlayan, st, cek, son]),
         h(55, &[p2, st, cek, son]),
         h(56, &[n2, st, cek, son]),
         h(57, &[pst, pson, pcek, st, cek, son]),
         h(58, &[yuklem_mi, st, son]),
-        h(59, &[ykisi, yetken, prev_mod, cek, son]),
+        h(59, &[ykisi, yetken, onceki_tamlayan, cek, son]),
     ]);
     if iyelik != 0 {
         if tam != 0 {
@@ -559,11 +567,11 @@ pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &
             f.push(h(64, &[tam, cogul, iyelik]));
         }
         if oz != 0 {
-            f.push(h(65, &[oz, prev_mod, iyelik]));
-            f.push(h(66, &[oz, ykisi, prev_mod, iyelik]));
+            f.push(h(65, &[oz, onceki_tamlayan, iyelik]));
+            f.push(h(66, &[oz, ykisi, onceki_tamlayan, iyelik]));
         }
         if ykisi != 0 {
-            f.push(h(67, &[ykisi, prev_mod, iyelik]));
+            f.push(h(67, &[ykisi, onceki_tamlayan, iyelik]));
         }
     }
 }
@@ -870,5 +878,81 @@ impl Model {
             agirlik.insert(k, w);
         }
         Model { agirlik }
+    }
+}
+
+#[cfg(test)]
+mod testler {
+    use crate::Cozumleyici;
+    use crate::sozluk::Tur;
+
+    fn ek_dizisi(a: &crate::Analiz) -> Vec<&'static str> {
+        a.ekler.iter().map(|e| e.kimlik).collect()
+    }
+
+    #[test]
+    fn ayni_koklu_ek_ve_baglam_secimi() {
+        let c = Cozumleyici::new();
+
+        let s = c.cumle(&["Ali", "kitabını", "aldı", "."]);
+        let a = s[1].as_ref().unwrap();
+        assert_eq!(a.kok, "kitap");
+        assert_eq!(a.tur, Tur::Isim);
+        assert_eq!(ek_dizisi(a), vec!["P3sg", "Acc"]);
+
+        let s = c.cumle(&["Sen", "kitabını", "aldın", "."]);
+        let a = s[1].as_ref().unwrap();
+        assert_eq!(a.kok, "kitap");
+        assert_eq!(a.tur, Tur::Isim);
+        assert_eq!(ek_dizisi(a), vec!["P2sg", "Acc"]);
+
+        let s = c.cumle(&["Senin", "kitabını", "okudum", "."]);
+        let a = s[1].as_ref().unwrap();
+        assert_eq!(a.kok, "kitap");
+        assert_eq!(ek_dizisi(a), vec!["P2sg", "Acc"]);
+
+        let s = c.cumle(&["Çocuk", "evine", "gitti", "."]);
+        let a = s[1].as_ref().unwrap();
+        assert_eq!(a.kok, "ev");
+        assert_eq!(a.tur, Tur::Isim);
+        assert_eq!(ek_dizisi(a), vec!["P3sg", "Dat"]);
+
+        let s = c.cumle(&["Sen", "evine", "gittin", "."]);
+        let a = s[1].as_ref().unwrap();
+        assert_eq!(a.kok, "ev");
+        assert_eq!(ek_dizisi(a), vec!["P2sg", "Dat"]);
+
+        let s = c.cumle(&["Kitapları", "okuyamadım", "."]);
+        let a = s[0].as_ref().unwrap();
+        assert_eq!(a.kok, "kitap");
+        assert_eq!(a.tur, Tur::Isim);
+        assert_eq!(ek_dizisi(a), vec!["A3pl", "Acc"]);
+
+        let s = c.cumle(&["Ders", "kitapları", "masada", "."]);
+        let a = s[1].as_ref().unwrap();
+        assert_eq!(a.kok, "kitap");
+        assert_eq!(ek_dizisi(a), vec!["A3pl", "P3sg"]);
+
+        let s = c.cumle(&["Sen", "devlet", "kurallarına", "uymalısın", "."]);
+        let a = s[2].as_ref().unwrap();
+        assert_eq!(a.kok, "kural");
+        assert_eq!(ek_dizisi(a), vec!["A3pl", "P3sg", "Dat"]);
+
+        let s = c.cumle(&["Sen", "Ali'nin", "kitabını", "aldın", "."]);
+        let a = s[2].as_ref().unwrap();
+        assert_eq!(a.kok, "kitap");
+        assert_eq!(ek_dizisi(a), vec!["P3sg", "Acc"]);
+
+        let s = c.cumle(&["Yüzü", "güldü", "."]);
+        let a = s[0].as_ref().unwrap();
+        assert_eq!(a.kok, "yüz");
+        assert_eq!(a.tur, Tur::Isim);
+        assert_eq!(ek_dizisi(a), vec!["P3sg"]);
+
+        let s = c.cumle(&["Kazı", "başladı", "."]);
+        let a = s[0].as_ref().unwrap();
+        assert_eq!(a.kok, "kazı");
+        assert_eq!(a.tur, Tur::Isim);
+        assert!(a.ekler.is_empty());
     }
 }

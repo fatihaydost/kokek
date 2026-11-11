@@ -17,8 +17,10 @@ fn norm(k: &str) -> String {
 
 fn harf_mi(w: &str) -> bool {
     let mut parcalar = w.split(['\'', '’']);
-    let ok = |p: &str| !p.is_empty() && p.chars().all(char::is_alphabetic);
-    parcalar.next().is_some_and(ok) && parcalar.next().is_none_or(ok) && parcalar.next().is_none()
+    let uygun = |p: &str| !p.is_empty() && p.chars().all(char::is_alphabetic);
+    parcalar.next().is_some_and(uygun)
+        && parcalar.next().is_none_or(uygun)
+        && parcalar.next().is_none()
 }
 
 fn dogru_kok(a: &Analiz, altin: &str) -> bool {
@@ -60,15 +62,16 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
         } else if !s.starts_with('<') {
             let p: Vec<&str> = s.split('\t').collect();
             kelimeler.push(p[0].to_string());
-            let kok = (harf_mi(p[0]) && p.len() > 1)
-                .then(|| norm(p[1].split('+').next().unwrap_or("")));
+            let kok =
+                (harf_mi(p[0]) && p.len() > 1).then(|| norm(p[1].split('+').next().unwrap_or("")));
             altin.push(kok);
         }
     }
     let t1 = Instant::now();
-    let (mut top_cumle, mut n, mut ilk, mut model, mut tavan) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    for (idx, (belge, kel, alt)) in cumleler.iter().enumerate() {
-        let anahtar = if cumle_bolme { idx } else { *belge };
+    let (mut top_cumle, mut n, mut ilk, mut model, mut tavan) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    for (sira, (belge, kel, alt)) in cumleler.iter().enumerate() {
+        let anahtar = if cumle_bolme { sira } else { *belge };
         if anahtar % 10 != 9 {
             continue;
         }
@@ -94,7 +97,11 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
     let y = |x: usize| 100.0 * x as f64 / n.max(1) as f64;
     println!(
         "TrMor2018 test ({}) · {} cümle · {} kelime",
-        if cumle_bolme { "cümle i%10==9" } else { "belge <DOC %10==9" },
+        if cumle_bolme {
+            "cümle i%10==9"
+        } else {
+            "belge <DOC %10==9"
+        },
         top_cumle,
         n
     );
