@@ -1,12 +1,10 @@
 //! kokek'in Python bağlayıcısı. Çalışma sırasında GIL bırakılır, nesne iş parçacıkları arasında
 //! paylaşılabilir. Konumlar Python dizinleriyle uyumlu olsun diye karakter cinsindendir.
 
-use std::borrow::Cow;
 use std::sync::RwLock;
 
 use kokek_cekirdek::bolutleme::{self, ParcaTuru};
 use kokek_cekirdek::secim::tur_adi;
-use kokek_cekirdek::ses::unlu_mu;
 use pyo3::prelude::*;
 
 #[pyclass(frozen, get_all)]
@@ -134,102 +132,6 @@ impl<'a> BaytKarakterImleci<'a> {
     }
 }
 
-fn turkce_bas_buyut(s: &str) -> String {
-    let mut harfler = s.chars();
-    let Some(ilk) = harfler.next() else {
-        return String::new();
-    };
-    let mut cikti = String::with_capacity(s.len() + 2);
-    match ilk {
-        'i' => cikti.push('İ'),
-        'ı' => cikti.push('I'),
-        c => cikti.extend(c.to_uppercase()),
-    }
-    cikti.push_str(harfler.as_str());
-    cikti
-}
-
-fn govde_adaylari(kok: &str) -> Vec<String> {
-    let mut adaylar = vec![kok.to_string()];
-    let harfler: Vec<char> = kok.chars().collect();
-    if harfler.len() > 1 && harfler.last().copied().is_some_and(unlu_mu) {
-        adaylar.push(harfler[..harfler.len() - 1].iter().collect());
-    }
-    for yumusa in [false, true] {
-        for dusur in [false, true] {
-            for ikizle in [false, true] {
-                if !(yumusa || dusur || ikizle) {
-                    continue;
-                }
-                let mut h = harfler.clone();
-                if yumusa && !h.is_empty() {
-                    let n = h.len();
-                    let onceki = if n >= 2 { h[n - 2] } else { ' ' };
-                    h[n - 1] = match h[n - 1] {
-                        'p' => 'b',
-                        'ç' => 'c',
-                        't' => 'd',
-                        'k' if onceki == 'n' => 'g',
-                        'g' if onceki == 'n' => 'g',
-                        'k' | 'g' => 'ğ',
-                        c => c,
-                    };
-                }
-                if dusur {
-                    let Some(i) = h.iter().rposition(|&c| unlu_mu(c)) else {
-                        continue;
-                    };
-                    h.remove(i);
-                }
-                if ikizle {
-                    let Some(&son) = h.last() else {
-                        continue;
-                    };
-                    h.push(son);
-                }
-                let g: String = h.into_iter().collect();
-                if !g.is_empty() && !adaylar.contains(&g) {
-                    adaylar.push(g);
-                }
-            }
-        }
-    }
-    adaylar
-}
-
-/// ASCII/esnek kipte seçilen `Analiz`'in Türkçe yüzey biçimini üretir (`"kitabini"` → `"kitabını"`).
-fn turkce_yuzey_onar<'a>(
-    c: &kokek_cekirdek::Cozumleyici,
-    kelime: &'a str,
-    secim: &kokek_cekirdek::Analiz,
-) -> Cow<'a, str> {
-    if c.cozumle(kelime).contains(secim) {
-        return Cow::Borrowed(kelime);
-    }
-    let ek_dizisi: String = secim.ekler.iter().map(|e| e.yuzey.as_str()).collect();
-    let buyuk_bas = kelime.chars().next().is_some_and(char::is_uppercase);
-    let kesmeli = kelime.contains('\'') || kelime.contains('’');
-
-    for ham_govde in govde_adaylari(&secim.kok) {
-        let govde = if buyuk_bas {
-            turkce_bas_buyut(&ham_govde)
-        } else {
-            ham_govde
-        };
-        if kesmeli && !ek_dizisi.is_empty() {
-            let kesmeli_aday = format!("{govde}'{ek_dizisi}");
-            if c.cozumle(&kesmeli_aday).contains(secim) {
-                return Cow::Owned(kesmeli_aday);
-            }
-        }
-        let duz_aday = format!("{govde}{ek_dizisi}");
-        if c.cozumle(&duz_aday).contains(secim) {
-            return Cow::Owned(duz_aday);
-        }
-    }
-    Cow::Borrowed(kelime)
-}
-
 /// Sözcük ve noktalama parçaları (karakter konumlarıyla).
 #[pyfunction]
 fn parcalar(py: Python<'_>, metin: &str) -> Vec<Parca> {
@@ -286,63 +188,26 @@ impl Cozumleyici {
             .into_iter()
             .map(|(_cumle, parca_listesi)| {
                 let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.metin).collect();
-                if !esnek {
-                    return parca_listesi
-                        .into_iter()
-                        .zip(ic.cumle_tam(&yuzeyler))
-                        .map(|(x, o)| {
-                            let bas = imlec.cevir(x.bas);
-                            let son = imlec.cevir(x.son);
-                            Kelime {
-                                metin: x.metin.to_string(),
-                                bas,
-                                son,
-                                tur: tur_yazi(x.tur),
-                                kok: o.analiz.as_ref().map(|a| a.kok.clone()),
-                                lemma: o.lemma.map(|l| l.kok),
-                                upos: o.upos,
-                                analiz: o.analiz.map(Analiz::from),
-                            }
-                        })
-                        .collect();
-                }
-
-                let esnek_secimler = ic.cumle_esnek(&yuzeyler);
-                let onarilmis: Vec<Cow<'_, str>> = yuzeyler
-                    .iter()
-                    .zip(&esnek_secimler)
-                    .map(|(&w, secim)| match secim {
-                        Some(a) => turkce_yuzey_onar(ic, w, a),
-                        None => Cow::Borrowed(w),
-                    })
-                    .collect();
-                let onarilmis_dilimler: Vec<&str> = onarilmis.iter().map(Cow::as_ref).collect();
-                let okumalar = ic.cumle_tam(&onarilmis_dilimler);
-
+                let okumalar = if esnek {
+                    ic.cumle_tam_esnek(&yuzeyler)
+                } else {
+                    ic.cumle_tam(&yuzeyler)
+                };
                 parca_listesi
                     .into_iter()
-                    .zip(okumalar.into_iter().zip(esnek_secimler))
-                    .map(|(x, (o, yedek_secim))| {
+                    .zip(okumalar)
+                    .map(|(x, o)| {
                         let bas = imlec.cevir(x.bas);
                         let son = imlec.cevir(x.son);
-                        let tam_cozuldu = o.analiz.is_some();
-                        let secilen = o.analiz.or(yedek_secim);
-                        let lemma = if tam_cozuldu {
-                            o.lemma.map(|l| l.kok)
-                        } else if let Some(ref a) = secilen {
-                            Some(a.kok.clone())
-                        } else {
-                            o.lemma.map(|l| l.kok)
-                        };
                         Kelime {
                             metin: x.metin.to_string(),
                             bas,
                             son,
                             tur: tur_yazi(x.tur),
-                            kok: secilen.as_ref().map(|a| a.kok.clone()),
-                            lemma,
+                            kok: o.analiz.as_ref().map(|a| a.kok.clone()),
+                            lemma: o.lemma.map(|l| l.kok),
                             upos: o.upos,
-                            analiz: secilen.map(Analiz::from),
+                            analiz: o.analiz.map(Analiz::from),
                         }
                     })
                     .collect()

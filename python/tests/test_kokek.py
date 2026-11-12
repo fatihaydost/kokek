@@ -163,6 +163,21 @@ def test_ozel_sozluk_ve_ascii_esnek_kip():
     assert [k.kok for k in toplu_esnek[0][0]] == [k.kok for k in esnek_sonuc[0]]
     assert [k.kok for k in toplu_esnek[1][0]] == ["çok", "iyi", "ol", None]
 
+    gozluk_cumle = c.metin("yeni gozluk aldi.", esnek=True)[0]
+    assert gozluk_cumle[1].kok == "gözlük"
+    assert gozluk_cumle[1].lemma == "gözlük"
+    assert gozluk_cumle[1].upos == "NOUN"
+
+    onlarin_cumle = c.metin("Onlarin kitabini aldi.", esnek=True)[0]
+    assert [ek[0] for ek in onlarin_cumle[1].analiz.ekler] == ["P3sg", "Acc"]
+
+    senin_cumle = c.metin("Senin kitabini aldin.", esnek=True)[0]
+    assert [ek[0] for ek in senin_cumle[1].analiz.ekler] == ["P2sg", "Acc"]
+
+    artisla_cumle = c.metin("Bu artisla onemli karar alindi.", esnek=True)[0]
+    assert artisla_cumle[1].kok == "art"
+    assert artisla_cumle[1].lemma == "artış"
+
 
 def test_toplu_cozumleme_ve_metin():
     kelimeler = ["kitaplarımızdan", "evlerinde", "1923'te", "qwrtz"]
