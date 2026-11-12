@@ -76,6 +76,12 @@ export interface YuklemeSecenekleri {
 /** Arama kökü çıkarma kipi. */
 export type AramaKipi = "secimli" | "tum_kokler";
 
+/** `Cozumleyici.kokler` tek nesneli çağrı seçenekleri. */
+export interface KoklerSecenekleri extends MetinSecenekleri {
+  /** Arama kökü çıkarma kipi (`varsayılan: "secimli"`). */
+  readonly kip?: AramaKipi;
+}
+
 /** `yukle` / `Cozumleyici.yukle` tarafından kabul edilen WASM ikili kaynak türleri. */
 export type WasmKaynagi =
   | string
@@ -118,6 +124,7 @@ export declare class Cozumleyici {
   metinToplu(metinler: Iterable<string>, secenekler?: MetinSecenekleri): MetinSonucu[];
 
   /** Metindeki tekilleştirilmiş arama köklerini çıkarır (`"secimli"` veya `"tum_kokler"`). */
+  kokler(girdi: string, secenekler?: KoklerSecenekleri): string[];
   kokler(girdi: string, kip?: AramaKipi, secenekler?: MetinSecenekleri): string[];
 }
 

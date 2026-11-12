@@ -17,7 +17,11 @@
   "files": [
     "kokek.js",
     "kokek.d.ts",
-    "kokek_wasm.wasm"
+    "kokek_wasm.wasm",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "scripts": {
     "test": "node --test test_kokek.mjs"

@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import Cozumleyici, { yukle } from "./kokek.js";
 
-const wasmYolu = new URL("../demo/kokek_wasm.wasm", import.meta.url);
+const wasmYolu = new URL("./kokek_wasm.wasm", import.meta.url);
 
 test("farklı kaynak türleriyle WASM yükleme (varsayılan, yol, Uint8Array, HTTP fetch)", async () => {
   const varsayilan = await yukle();
@@ -68,13 +72,19 @@ test("cozumle, son_tur, cozumleToplu, metin, metinToplu ve kokler API doğrulama
   assert.equal(topluMetin.length, 2);
   assert.equal(topluMetin[0].cumleler[0].parcalar[0].secim.kok, "doğa");
 
-  const secimli = c.kokler("Doğadan ilham alan bakanlık, 1923'te kuruldu.", "secimli");
-  const tumu = c.kokler("Doğadan ilham alan bakanlık, 1923'te kuruldu.", "tum_kokler");
+  const girisCumle = "Doğadan ilham alan bakanlık, 1923'te kuruldu.";
+  const secimli = c.kokler(girisCumle, "secimli");
+  const tumu = c.kokler(girisCumle, "tum_kokler");
   assert.ok(secimli.includes("doğa") && secimli.includes("1923"));
   assert.ok(tumu.length > secimli.length && tumu.includes("bak") && tumu.includes("al"));
+  assert.deepEqual(c.kokler(girisCumle, { kip: "secimli" }), secimli);
+  assert.deepEqual(c.kokler(girisCumle, { kip: "tum_kokler" }), tumu);
+
+  assert.throws(() => c.kokler(girisCumle, "yanlis"), RangeError);
+  assert.throws(() => c.kokler(girisCumle, { kip: "yanlis" }), RangeError);
 });
 
-test("cozumleAscii, metin({ esnek: true }) ve sozlukEkle / sozlukSifirla doğrulaması", async () => {
+test("cozumleAscii, metin({ esnek: true }), kokler seçenek nesnesi ve sozlukEkle / sozlukSifirla doğrulaması", async () => {
   const c = await yukle(wasmYolu);
   const tabanSayi = c.kokSayisi;
 
@@ -94,8 +104,8 @@ test("cozumleAscii, metin({ esnek: true }) ve sozlukEkle / sozlukSifirla doğrul
       );
     }
   }
-  const esnekKokler = c.kokler(asciiMetin, "secimli", { esnek: true });
-  assert.deepEqual(esnekKokler, [
+
+  const beklenenEsnekKokler = [
     "öğrenci",
     "şirket",
     "eposta",
@@ -105,17 +115,28 @@ test("cozumleAscii, metin({ esnek: true }) ve sozlukEkle / sozlukSifirla doğrul
     "kitap",
     "ışık",
     "oku",
-  ]);
+  ];
+  assert.deepEqual(c.kokler(asciiMetin, "secimli", { esnek: true }), beklenenEsnekKokler);
+  assert.deepEqual(c.kokler(asciiMetin, { esnek: true }), beklenenEsnekKokler);
 
+  const esnekTumKokler = c.kokler(asciiMetin, { kip: "tum_kokler", esnek: true });
+  assert.deepEqual(esnekTumKokler, c.kokler(asciiMetin, "tum_kokler", { esnek: true }));
+  assert.ok(esnekTumKokler.length > beklenenEsnekKokler.length);
+  for (const kok of beklenenEsnekKokler) {
+    assert.ok(esnekTumKokler.includes(kok), `eksik kök: ${kok}`);
+  }
+
+  assert.deepEqual(c.cozumle("Docker"), []);
   assert.deepEqual(c.cozumle("Togg"), []);
   assert.deepEqual(c.cozumle("Labra"), []);
   const eklenen = c.sozlukEkle(
-    "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\nlogla [P:Verb]\nşirketdaş"
+    "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\nlogla [P:Verb]\nşirketdaş"
   );
-  assert.equal(eklenen, 5);
-  assert.equal(c.kokSayisi, tabanSayi + 5);
-  assert.equal(c.sozlukEkle("Togg [P:Prop]\nfintek"), 0);
+  assert.equal(eklenen, 6);
+  assert.equal(c.kokSayisi, tabanSayi + 6);
+  assert.equal(c.sozlukEkle("Docker [P:Prop]\nTogg [P:Prop]\nfintek"), 0);
 
+  assert.ok(c.cozumle("Docker").some((a) => a.kok === "docker" && a.tur === "OzelIsim"));
   assert.ok(c.cozumle("Togg").some((a) => a.kok === "togg" && a.tur === "OzelIsim"));
   assert.ok(c.cozumle("Labra").some((a) => a.kok === "labra" && a.tur === "OzelIsim"));
   assert.ok(c.cozumle("finteği").some((a) => a.bolutleme === "fintek+i"));
@@ -126,4 +147,57 @@ test("cozumleAscii, metin({ esnek: true }) ve sozlukEkle / sozlukSifirla doğrul
 
   assert.equal(c.sozlukSifirla(), tabanSayi);
   assert.deepEqual(c.cozumle("Labra"), []);
+  assert.deepEqual(c.cozumle("Docker"), []);
+});
+
+test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan çalışır", async () => {
+  const paketKoku = path.dirname(fileURLToPath(import.meta.url));
+  const geciciKok = fs.mkdtempSync(path.join(os.tmpdir(), "kokek-npm-test-"));
+  const arsivDizini = path.join(geciciKok, "arsiv");
+  const kurulumDizini = path.join(geciciKok, "kurulum");
+  fs.mkdirSync(arsivDizini);
+  fs.mkdirSync(kurulumDizini);
+
+  try {
+    execFileSync("npm", ["pack", "--pack-destination", arsivDizini], {
+      cwd: paketKoku,
+      stdio: "pipe",
+    });
+    const tgzAdi = fs.readdirSync(arsivDizini).find((ad) => ad.endsWith(".tgz"));
+    assert.ok(tgzAdi, "npm pack arşivi oluşturulmalı");
+    const tgzYolu = path.join(arsivDizini, tgzAdi);
+
+    execFileSync("tar", ["-xzf", tgzYolu, "-C", kurulumDizini]);
+    const acilanPaket = path.join(kurulumDizini, "package");
+
+    // ../demo/kokek_wasm.wasm yedek yolunun kesinlikle mevcut olmadığını doğrula
+    assert.equal(fs.existsSync(path.join(kurulumDizini, "demo")), false);
+
+    for (const zorunluDosya of [
+      "kokek.js",
+      "kokek.d.ts",
+      "kokek_wasm.wasm",
+      "README.md",
+      "LICENSE-MIT",
+      "LICENSE-APACHE",
+      "NOTICE",
+      "package.json",
+    ]) {
+      assert.ok(
+        fs.existsSync(path.join(acilanPaket, zorunluDosya)),
+        `pakette eksik dosya: ${zorunluDosya}`
+      );
+    }
+
+    const izoleModul = await import(pathToFileURL(path.join(acilanPaket, "kokek.js")).href);
+    const c = await izoleModul.yukle();
+    assert.ok(c.kokSayisi >= 66769);
+    assert.deepEqual(c.kokler("Ogrencilerimiz kitabini okudu.", { esnek: true }), [
+      "öğrenci",
+      "kitap",
+      "oku",
+    ]);
+  } finally {
+    fs.rmSync(geciciKok, { recursive: true, force: true });
+  }
 });

@@ -219,15 +219,21 @@ export class Cozumleyici {
   }
 
   kokler(girdi, kip = "secimli", secenekler) {
-    if (kip !== "secimli" && kip !== "tum_kokler") {
-      throw new RangeError(`Geçersiz arama kipi: "${kip}". "secimli" veya "tum_kokler" bekleniyor.`);
+    let etkinKip = kip;
+    let etkinSecenekler = secenekler;
+    if (typeof kip === "object" && kip !== null && !Array.isArray(kip)) {
+      etkinSecenekler = kip;
+      etkinKip = kip.kip !== undefined ? kip.kip : "secimli";
     }
-    const { cumleler } = this.metin(girdi, secenekler);
+    if (etkinKip !== "secimli" && etkinKip !== "tum_kokler") {
+      throw new RangeError(`Geçersiz arama kipi: "${etkinKip}". "secimli" veya "tum_kokler" bekleniyor.`);
+    }
+    const { cumleler } = this.metin(girdi, etkinSecenekler);
     const kume = new Set();
     for (const cumle of cumleler) {
       for (const parca of cumle.parcalar) {
         if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
-        if (kip === "secimli") {
+        if (etkinKip === "secimli") {
           kume.add(parca.secim ? parca.secim.kok : yedekAramaGovdesi(parca.metin));
         } else if (parca.adaylar.length > 0) {
           for (const aday of parca.adaylar) {

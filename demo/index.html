@@ -975,7 +975,7 @@
         <span class="etiket-ipucu">Zemberek biçimi: kelime [P:Prop] · [P:Verb] · satır başına bir kök</span>
       </summary>
       <div class="sozluk-govde">
-        <textarea id="ozel-sozluk-girdi" class="sozluk-kutusu" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Trendyol [P:Prop]
+        <textarea id="ozel-sozluk-girdi" class="sozluk-kutusu" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Docker [P:Prop]
 Togg [P:Prop]
 Labra [P:Prop]</textarea>
         <div class="sozluk-eylemler">
@@ -1053,6 +1053,8 @@ Labra [P:Prop]</textarea>
 </div>
 
 <script type="module">
+import { yukle } from "./kokek.js";
+
 const ORNEKLER = [
   {
     etiket: "1 · Bağlamsal belirsizlik ve ekler",
@@ -1076,7 +1078,7 @@ const ORNEKLER = [
   },
   {
     etiket: "5 · Özel sözlük + ASCII",
-    metin: "Trendyol, Togg ve Labra ekipleri sirketin yanitlarini inceledi.",
+    metin: "Docker, Togg ve Labra ekipleri sirketin yanitlarini inceledi.",
     esnek: true,
     ozelAc: true
   }
@@ -1141,10 +1143,7 @@ const ozelSozlukBolumu = $("#ozel-sozluk-bolumu");
 const ozelSozlukGirdi = $("#ozel-sozluk-girdi");
 const ozelSozlukDurum = $("#ozel-sozluk-durum");
 
-const kodlayici = new TextEncoder();
-const cozucu = new TextDecoder();
-
-let wasm = null;
+let cozumleyici = null;
 let esnekKip = false;
 let yuklemeMsYuvarlak = 0;
 let sozlukZamanlayici = null;
@@ -1207,49 +1206,21 @@ function baytBicimle(bayt) {
   return `${Math.round(bayt / 1024)} KB`;
 }
 
-function wasmMetinCozumle(metin) {
-  const baytlar = kodlayici.encode(metin);
-  const ptr = baytlar.length > 0 ? wasm.ayir(baytlar.length) : 0;
-  if (baytlar.length > 0) {
-    new Uint8Array(wasm.memory.buffer, ptr, baytlar.length).set(baytlar);
-  }
-  const metinIslev = esnekKip && wasm.kokek_metin_esnek
-    ? wasm.kokek_metin_esnek
-    : wasm.kokek_metin;
-  const sonucPtr = metinIslev(ptr, baytlar.length);
-  const sonucUz = wasm.sonuc_uzunluk();
-  const jsonMetin = cozucu.decode(new Uint8Array(wasm.memory.buffer, sonucPtr, sonucUz));
-  if (baytlar.length > 0) {
-    wasm.birak(ptr, baytlar.length);
-  }
-  return JSON.parse(jsonMetin);
-}
-
-function wasmSozlukEkle(satirlar) {
-  const baytlar = kodlayici.encode(satirlar);
-  if (baytlar.length === 0) return 0;
-  const ptr = wasm.ayir(baytlar.length);
-  new Uint8Array(wasm.memory.buffer, ptr, baytlar.length).set(baytlar);
-  const eklenen = wasm.kokek_sozluk_ekle(ptr, baytlar.length) >>> 0;
-  wasm.birak(ptr, baytlar.length);
-  return eklenen;
-}
-
 function esnekKipAyarla(yeniDeger) {
   esnekKip = Boolean(yeniDeger);
   esnekAnahtar.setAttribute("aria-checked", esnekKip ? "true" : "false");
 }
 
 function ozelSozluguUygula(yenile = true) {
-  if (!wasm) return;
-  const taban = wasm.kokek_sozluk_sifirla() >>> 0;
+  if (!cozumleyici) return;
+  cozumleyici.sozlukSifirla();
   const hamSatirlar = ozelSozlukGirdi.value;
   const doluSatirlar = hamSatirlar
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !s.startsWith("#"));
-  const eklenen = doluSatirlar.length > 0 ? wasmSozlukEkle(hamSatirlar) : 0;
-  const toplam = wasm.kokek_kok_sayisi ? (wasm.kokek_kok_sayisi() >>> 0) : (taban + eklenen);
+  const eklenen = doluSatirlar.length > 0 ? cozumleyici.sozlukEkle(hamSatirlar) : 0;
+  const toplam = cozumleyici.kokSayisi;
 
   if (doluSatirlar.length === 0) {
     ozelSozlukDurum.textContent = "özel kök yok";
@@ -1412,7 +1383,7 @@ function indeksSeridiniCiz(tumParcalar) {
 }
 
 function gorunumuYenile(yenidenCozumle = true) {
-  if (!wasm) return;
+  if (!cozumleyici) return;
 
   const metin = girdi.value;
   for (const dugme of document.querySelectorAll(".ornek-dugme")) {
@@ -1422,13 +1393,13 @@ function gorunumuYenile(yenidenCozumle = true) {
   let sureMs = 0;
   if (yenidenCozumle) {
     const t0 = performance.now();
-    sonVeri = wasmMetinCozumle(metin);
+    sonVeri = cozumleyici.metin(metin, { esnek: esnekKip });
     sureMs = performance.now() - t0;
     if (sureMs < 1 && metin.length > 0 && metin.length <= 400) {
       let tekrar = 0;
       const tOlc = performance.now();
       while (tekrar < 12 && performance.now() - tOlc < 2) {
-        wasmMetinCozumle(metin);
+        cozumleyici.metin(metin, { esnek: esnekKip });
         tekrar++;
       }
       const gecen = performance.now() - tOlc;
@@ -1546,7 +1517,7 @@ for (const ornek of ORNEKLER) {
     if (ornek.ozelAc) {
       ozelSozlukBolumu.open = true;
       if (!ozelSozlukGirdi.value.trim()) {
-        ozelSozlukGirdi.value = "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]";
+        ozelSozlukGirdi.value = "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]";
         ozelSozluguUygula(false);
       }
     }
@@ -1609,13 +1580,7 @@ try {
   const yanit = await fetch("kokek_wasm.wasm");
   if (!yanit.ok) throw new Error(`HTTP ${yanit.status}`);
   const tampon = await yanit.arrayBuffer();
-  const { instance } = await WebAssembly.instantiate(tampon, {});
-  wasm = instance.exports;
-  if (wasm.kokek_hazirla) {
-    wasm.kokek_hazirla();
-  } else {
-    wasm.hazirla();
-  }
+  cozumleyici = await yukle(tampon);
   yuklemeMsYuvarlak = Math.round(performance.now() - t0);
 
   rozetWasm.innerHTML = `WASM: <strong>${baytBicimle(tampon.byteLength)}</strong>`;
