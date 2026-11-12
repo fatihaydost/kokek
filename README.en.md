@@ -1,6 +1,6 @@
 # kokek
 
-> **Türkçe:** Bu belgenin Türkçe aslı için bkz. **[Türkçe README](README.md)**.
+> **Türkçe:** Bu belgenin Türkçe aslı için bkz. **[Türkçe README](README.md)** · **Live Browser Laboratory:** **[fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)**
 
 **kokek** is a zero-dependency Turkish morphological analyzer, single-pass tokenizer, and contextual disambiguator written from scratch in Rust, with native bindings for **Tantivy**, **Python (PyO3 `abi3`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into dictionary roots and morpheme chains, resolves sentence-level ambiguity, tolerates English-keyboard (ASCII) queries, and delivers high-recall, high-precision stemming for Turkish full-text search and RAG pipelines:
 
@@ -32,7 +32,7 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 - **Dual root conventions:** Deep dictionary roots (`Cozumleyici::cumle`, Oflazer/Zemberek style) optimized for search recall, alongside optional Universal Dependencies lexicalized lemmas (`cumle_lemma`), UPOS tags (`cumle_upos`), joint disambiguation (`cumle_tam`), and derived part-of-speech tracking (`Analiz::son_tur`, e.g., `önem+li`: `Isim → Sifat`).
 - **Single-pass segmentation:** `bolutleme::cumle_parcalari`, `parcalar`, and `cumleler` preserve Turkish/TDK abbreviations (`Dr.`, `Prof.`, `T.C.'nin`, `5.'si`), lowercase homograph abbreviations (`bul.`, `öl.`, `kim.`), URLs, emails, and byte/character spans in a single pass.
 - **Clean `MIT OR Apache-2.0` search builds:** Disabling the default `ud` feature (`default-features = false`) strips out `CC BY-SA 4.0` UD weights (`lemma.bin`, `upos.bin`), keeping `kokek` core, `kokek-tantivy`, and `kokek-wasm` 100% `MIT OR Apache-2.0`.
-- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`demo/kokek_wasm.wasm`: **2,324,515 bytes / ~2.22 MB**, **gzip 1,263,618 bytes / ~1.21 MB**). Includes an offline browser laboratory comparing exact match, Turkish Snowball, and `kokek` side by side on live queries:
+- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`demo/kokek_wasm.wasm`: **2,324,515 bytes / ~2.22 MB**, **gzip 1,263,618 bytes / ~1.21 MB**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (comparing exact match, Turkish Snowball, and `kokek` side by side on live queries), or run it locally:
 
 ```bash
 ./tools/wasm.sh && python3 -m http.server -d demo 8080
@@ -215,7 +215,7 @@ const oramaDb = await create({
 });
 ```
 
-See [wasm/README.md](wasm/README.md) for complete `MiniSearch`, `Orama`, and `FlexSearch` integration snippets.
+See [wasm/README.md](wasm/README.md) for complete `MiniSearch`, `Orama`, and `FlexSearch` integration snippets, and **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** for the live in-browser WASM showcase.
 
 ---
 

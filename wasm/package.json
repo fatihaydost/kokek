@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "description": "Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal belirsizlik giderici (bağımlılıksız WebAssembly ES modülü)",
   "license": "MIT OR Apache-2.0",
+  "homepage": "https://fatihaydost.github.io/kokek/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fatihaydost/kokek.git",
+    "directory": "wasm"
+  },
+  "bugs": {
+    "url": "https://github.com/fatihaydost/kokek/issues"
+  },
   "type": "module",
   "main": "./kokek.js",
   "module": "./kokek.js",

@@ -171,13 +171,18 @@
   }
 
   .tema-dugme {
+    display: inline-flex;
+    align-items: center;
     font-family: var(--yazi-teknik);
     font-size: 12px;
+    line-height: 1.2;
     padding: 6px 10px;
     background: transparent;
     border: 1px solid var(--cizgi-koyu);
     cursor: pointer;
     color: var(--ikincil);
+    text-decoration: none;
+    white-space: nowrap;
   }
 
   .tema-dugme:hover {
@@ -1266,6 +1271,7 @@
       <span class="rozet" id="rozet-sozluk">Sözlük: <strong>—</strong></span>
       <span class="rozet rozet-hiz" id="rozet-sure">Süre: <strong>—</strong></span>
       <button type="button" class="tema-dugme" id="tema-dugme" aria-label="Görünüm temasını değiştir">Tema</button>
+      <a class="tema-dugme" href="https://github.com/fatihaydost/kokek" target="_blank" rel="noopener">GitHub ↗</a>
     </div>
   </header>
 

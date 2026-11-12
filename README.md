@@ -1,7 +1,7 @@
 # kokek
 
 > **English:** Zero-dependency Turkish morphological analyzer, tokenizer, and contextual disambiguator
-> for Rust, Tantivy, Python, and WebAssembly — **[README.en.md](README.en.md)**
+> for Rust, Tantivy, Python, and WebAssembly — **[README.en.md](README.en.md)** · **Canlı Vitrin / Live Demo:** **[fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)**
 
 Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal belirsizlik giderici (Rust, Python, WASM, Tantivy). Kelimeyi köküne ve eklerine ayırır:
 
@@ -28,7 +28,7 @@ Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin
 - **Bağlamalar ve canlı vitrin:**
   - **Tantivy (`tantivy/`):** seçimli tek kök, iki aşamalı tüm kökler ve Türkçe klavyesiz ASCII `esnek` sorgu kipleri.
   - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), PEP 561 `.pyi` tip bildirimleri, GIL bırakan toplu API (`cozumle_toplu`, `metin_toplu`), BM25/FTS5 arama köprüleri (`arama_kokleri`, `arama_kokleri_toplu`, `kok`), `esnek=True` ve `sozluk_ekle`.
-  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; `aramaTerimleri`, `kok`, `kokler`; `demo/kokek_wasm.wasm`: **2.324.515 bayt / ~2,22 MB**, **gzip 1.263.618 bayt / ~1,21 MB**), `demo/index.html` canlı laboratuvar vitrini.
+  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; `aramaTerimleri`, `kok`, `kokler`; `demo/kokek_wasm.wasm`: **2.324.515 bayt / ~2,22 MB**, **gzip 1.263.618 bayt / ~1,21 MB**), [canlı laboratuvar vitrini](https://fatihaydost.github.io/kokek/) (`demo/index.html`).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -189,6 +189,8 @@ API, arama/RAG örnekleri (`bm25s`, `rank-bm25`, `SQLite FTS5`) ve lisans ayrın
 TrMor kelime listesinde tek çekirdek Python hızı (`kiyas/python_hiz.py`): tek kelime ~93 bin/sn (akana 0.9.1: 51 bin); tam `cumle_tam` hattında (`examples/hiz`) ~50 bin token/sn.
 
 ## Tarayıcı ve Node.js (WASM)
+
+Canlı tarayıcı laboratuvarı: **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (veya yerelde çalıştırmak için):
 
 ```bash
 ./tools/wasm.sh
