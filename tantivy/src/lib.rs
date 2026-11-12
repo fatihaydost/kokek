@@ -38,7 +38,7 @@
 use std::sync::{Arc, OnceLock};
 
 use kokek::bolutleme::{self, ParcaTuru};
-use kokek::{Cozumleyici, ses};
+use kokek::{Cozumleyici, yedek_arama_kokleri, yedek_arama_koku};
 use tantivy::Index;
 use tantivy::query::QueryParser;
 use tantivy::schema::{Field, FieldType};
@@ -240,7 +240,8 @@ impl KokekTokenizer {
         self.kip
     }
 
-    /// Kelimenin olası bütün kökleri (tekrarsız); çözülemezse kesme öncesi küçültülmüş şapkasız gövde.
+    /// Kelimenin olası bütün kökleri (tekrarsız); çözülemezse sözlük dışı yedek arama kökleri
+    /// (`kokek::yedek_arama_kokleri`).
     pub fn terimler(&self, kelime: &str) -> Vec<String> {
         let mut t: Vec<String> = Vec::new();
         for a in self.cozumleyici.cozumle(kelime) {
@@ -249,44 +250,34 @@ impl KokekTokenizer {
             }
         }
         if t.is_empty() {
-            t.push(yedek_terim(kelime));
+            return yedek_arama_kokleri(kelime);
         }
         t
     }
 
-    /// Tek kelimenin seçilen kökü; çözülemezse kesme öncesi küçültülmüş şapkasız gövde.
+    /// Tek kelimenin seçilen kökü; çözülemezse sözlük dışı yedek arama kökü (`kokek::yedek_arama_koku`).
     pub fn secilen_terim(&self, kelime: &str) -> String {
         self.cozumleyici
             .cumle(&[kelime])
             .into_iter()
             .next()
             .flatten()
-            .map_or_else(|| yedek_terim(kelime), |a| a.kok)
+            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
     }
 
-    /// Tek kelimenin ASCII / klavye hoşgörülü seçilen kökü; çözülemezse yedek gövde.
+    /// Tek kelimenin ASCII / klavye hoşgörülü seçilen kökü; çözülemezse sözlük dışı yedek arama kökü.
     pub fn esnek_terim(&self, kelime: &str) -> String {
         self.cozumleyici
             .cumle_esnek(&[kelime])
             .into_iter()
             .next()
             .flatten()
-            .map_or_else(|| yedek_terim(kelime), |a| a.kok)
+            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
     }
-}
-
-fn kesme_mi(c: char) -> bool {
-    matches!(c, '\'' | '’')
 }
 
 fn aranacak_mi(tur: ParcaTuru) -> bool {
     matches!(tur, ParcaTuru::Kelime | ParcaTuru::Sayi)
-}
-
-/// Çözülemeyen kelimede kesmeden sonrası ek sayılır (`Xyz'den` → `xyz`), şapka kaldırılır.
-fn yedek_terim(kelime: &str) -> String {
-    let govde = kelime.split(kesme_mi).next().unwrap_or(kelime);
-    ses::sapkasiz(&ses::kucult(govde))
 }
 
 impl Tokenizer for KokekTokenizer {
@@ -316,7 +307,10 @@ impl Tokenizer for KokekTokenizer {
                                     (
                                         parca.bas,
                                         parca.son,
-                                        analiz.map_or_else(|| yedek_terim(parca.metin), |a| a.kok),
+                                        analiz.map_or_else(
+                                            || yedek_arama_koku(parca.metin),
+                                            |a| a.kok,
+                                        ),
                                     )
                                 })
                         });
@@ -752,6 +746,109 @@ mod testler {
         let ayristirici = sorgu_ayristirici(&index, vec![tr, ozel]);
         assert_eq!(belge_nolari(&index, &ayristirici, "doğa")?, vec![1]);
         assert_eq!(belge_nolari(&index, &ayristirici, "ozel:merkez")?, vec![1]);
+        Ok(())
+    }
+
+    #[test]
+    fn kesmesiz_sozluk_disi_yedek_kokler_ve_bozulmama() -> tantivy::Result<()> {
+        let secimli = KokekTokenizer::secimli();
+        let esnek = KokekTokenizer::esnek();
+        let tum = KokekTokenizer::tum_kokler();
+
+        // Yüksek kesinlikli kesmesiz OOV isim çekim soyma:
+        for (girdi, beklenen) in [
+            ("Dockerdan", "docker"),
+            ("podcastleri", "podcast"),
+            ("finteklerin", "fintek"),
+        ] {
+            assert_eq!(secimli.secilen_terim(girdi), beklenen, "{girdi}");
+            assert_eq!(esnek.esnek_terim(girdi), beklenen, "{girdi}");
+        }
+
+        // Kısa saf ASCII sonekli yalın teknik terimler seçimli/esnek kipte bozulmaz;
+        // iki aşamalı kipte de tam gövde ilk terim olarak korunur:
+        for yalin in ["claude", "vscode", "sqlite", "kotlin"] {
+            assert_eq!(secimli.secilen_terim(yalin), yalin, "{yalin}");
+            assert_eq!(esnek.esnek_terim(yalin), yalin, "{yalin}");
+            assert_eq!(tum.terimler(yalin)[0], yalin, "{yalin}");
+        }
+
+        // İki aşamalı kipte kısa ekli OOV kelimeler aynı pozisyonda birden çok aday üretir:
+        let togg_terimler = tum.terimler("Toggun");
+        assert!(togg_terimler.contains(&"toggun".to_string()), "{togg_terimler:?}");
+        assert!(togg_terimler.contains(&"togg".to_string()), "{togg_terimler:?}");
+
+        let kotlin_terimler = tum.terimler("Kotlinde");
+        assert!(kotlin_terimler.contains(&"kotlinde".to_string()), "{kotlin_terimler:?}");
+        assert!(kotlin_terimler.contains(&"kotlin".to_string()), "{kotlin_terimler:?}");
+
+        let akis = akis_detay(KokekTokenizer::tum_kokler(), "Toggun Kotlinde");
+        assert!(akis.iter().any(|t| t.text == "togg" && t.position == 0), "{akis:?}");
+        assert!(akis.iter().any(|t| t.text == "toggun" && t.position == 0), "{akis:?}");
+        assert!(akis.iter().any(|t| t.text == "kotlin" && t.position == 1), "{akis:?}");
+        assert!(akis.iter().any(|t| t.text == "kotlinde" && t.position == 1), "{akis:?}");
+
+        // Özel sözlük eklemeden gerçek Tantivy araması:
+        let belgeler = [
+            "Dockerdan konteyner imajı indirdik.",
+            "Sabah yürüyüşünde podcastleri dinledik.",
+            "Yerli finteklerin büyümesi hızlandı.",
+            "Toggun menzili uzadı.",
+            "Kotlinde mikroservis yazdık.",
+            "Claude, vscode ve sqlite kuruldu.",
+        ];
+
+        let (secimli_index, secimli_alan) = ornek_indeks(
+            &belgeler,
+            Kip::Secimli,
+            IndexRecordOption::WithFreqsAndPositions,
+        )?;
+        let secimli_esnek = sorgu_ayristirici_esnek(&secimli_index, vec![secimli_alan]);
+        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "docker")?, vec![0]);
+        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "podcast")?, vec![1]);
+        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "fintek")?, vec![2]);
+        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "claude")?, vec![5]);
+        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "vscode")?, vec![5]);
+        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "sqlite")?, vec![5]);
+
+        let (tum_index, tum_alan) = ornek_indeks(
+            &belgeler,
+            Kip::TumKokler,
+            IndexRecordOption::WithFreqsAndPositions,
+        )?;
+        let tum_esnek = sorgu_ayristirici_esnek(&tum_index, vec![tum_alan]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "docker")?, vec![0]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "podcast")?, vec![1]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "fintek")?, vec![2]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "togg")?, vec![3]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "kotlin")?, vec![4]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "claude")?, vec![5]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "vscode")?, vec![5]);
+        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "sqlite")?, vec![5]);
+        Ok(())
+    }
+
+    #[test]
+    fn cok_kelimeli_ascii_esnek_sorgu_yuzey_baglami() -> tantivy::Result<()> {
+        let belgeler = [
+            "Yeni gözlük aldı.",
+            "Parlak ışıktan gözlerimiz kamaştı.",
+            "Okuldaki öğrenciler sınava girdi.",
+        ];
+
+        for kayit_kipi in [Kip::Secimli, Kip::TumKokler] {
+            let (index, metin) = ornek_indeks(
+                &belgeler,
+                kayit_kipi,
+                IndexRecordOption::WithFreqsAndPositions,
+            )?;
+            let mut ayristirici = sorgu_ayristirici_esnek(&index, vec![metin]);
+            assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);
+            assert_eq!(belge_nolari(&index, &ayristirici, "\"yeni gozluk\"")?, vec![0]);
+
+            ayristirici.set_conjunction_by_default();
+            assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);
+        }
         Ok(())
     }
 }
