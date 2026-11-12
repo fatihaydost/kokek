@@ -1,0 +1,116 @@
+# kokek sürekli entegrasyon iş akışı:
+# Rust çekirdek + Tantivy, WebAssembly (WASM/Node) ve Python (PyO3) kanallarını paralel doğrular.
+name: Sürekli Entegrasyon (CI)
+
+"on":
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Aynı çekme isteğine (PR) yeni commit geldiğinde önceki devam eden koşuyu iptal et;
+# main dalındaki koşuları yarıda kesme.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: Rust Çekirdek ve Tantivy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Kararlı Rust araç zincirini kur
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo bağımlılıklarını önbellekle
+        uses: Swatinem/rust-cache@v2
+
+      - name: Çalışma alanı testlerini çalıştır
+        run: cargo test --workspace
+
+      - name: Varsayılan özellikler kapalıyken testleri çalıştır
+        run: cargo test --no-default-features --lib --tests
+
+      - name: Tantivy kıyas örneğini çalıştır
+        run: cargo run --release -p kokek-tantivy --example kiyas
+
+      - name: Crate paketleme içeriğini doğrula
+        run: cargo package --no-verify --allow-dirty -p kokek
+
+  wasm:
+    name: WebAssembly (WASM ve Node)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: WASM hedefli Rust araç zincirini kur
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Node.js 22 ortamını kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cargo bağımlılıklarını önbellekle
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: WASM ikilisini ve paket dosyalarını derle
+        run: ./tools/wasm.sh
+
+      - name: WASM birim ve paket testlerini çalıştır
+        working-directory: wasm
+        run: npm test
+
+  python:
+    name: Python Bağlayıcısı (PyO3)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Kararlı Rust araç zincirini kur
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Python 3.12 ortamını kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Python Cargo çalışma alanını önbellekle
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "python"
+
+      # maturin develop aktif bir sanal ortam (.venv / VIRTUAL_ENV) gerektirir.
+      - name: Sanal ortam oluştur ve etkinleştir
+        run: |
+          python -m venv .venv
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
+
+      - name: Python derleme ve test araçlarını yükle
+        run: python -m pip install --upgrade pip maturin pytest mypy
+
+      - name: Python eklentisini derle ve kur
+        run: maturin develop --release --manifest-path python/Cargo.toml
+
+      - name: Pytest testlerini çalıştır
+        run: pytest python/tests
+
+      - name: Paket tip bildirimlerini sıkı kipte denetle
+        run: mypy --strict python/python/kokek
+
+      - name: Test dosyası tiplerini denetle
+        run: mypy python/tests/test_kokek.py

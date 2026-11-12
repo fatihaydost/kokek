@@ -1,0 +1,74 @@
+# kokek statik canlı vitrin (demo/) dağıtım iş akışı.
+# Not: demo/kokek_wasm.wasm ve demo/kokek.js dosyaları .gitignore içindedir;
+# bu nedenle demo/ dizini yüklenmeden önce mutlaka wasm32-unknown-unknown hedefiyle
+# ./tools/wasm.sh çalıştırılarak güncel vitrin dosyaları üretilmelidir.
+name: Canlı Vitrin (GitHub Pages)
+
+"on":
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "data/**"
+      - "wasm/**"
+      - "demo/**"
+      - "tools/wasm.sh"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Devam eden bir Pages dağıtımını yarıda kesme; sıradaki dağıtım beklesin.
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  derle:
+    name: Vitrin Dosyalarını Derle ve Hazırla
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: WASM hedefli Rust araç zincirini kur
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cargo bağımlılıklarını önbellekle
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: GitHub Pages yapılandırmasını hazırla
+        uses: actions/configure-pages@v5
+
+      - name: WASM ikilisini derle ve demo dizinini doldur
+        run: ./tools/wasm.sh
+
+      - name: Vitrin çıktı dosyalarını doğrula
+        run: test -s demo/index.html && test -s demo/kokek.js && test -s demo/kokek_wasm.wasm
+
+      - name: Vitrin paketini Pages çıktısı olarak yükle
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: demo
+
+  yayinla:
+    name: GitHub Pages Üzerine Dağıt
+    needs: derle
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: GitHub Pages dağıtımını gerçekleştir
+        id: deployment
+        uses: actions/deploy-pages@v4

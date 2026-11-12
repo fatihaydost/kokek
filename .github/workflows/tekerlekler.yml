@@ -1,0 +1,123 @@
+# Çok platformlu Python abi3 tekerlek (wheel) ve kaynak arşivi (sdist) derleme iş akışı.
+# Yalnızca paket dosyalarını üretip iş akışı çıktısı (artifact) olarak saklar;
+# dış paket depolarına otomatik yükleme adımı yoktur (canlı yayın insan onayına bağlıdır).
+name: Python Tekerlekleri
+
+"on":
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux Tekerlekleri (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64
+          - aarch64
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Python ortamını kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Linux abi3 tekerleğini derle
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --out dist --manifest-path python/Cargo.toml
+
+      - name: Üretilen Linux tekerleğini sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: tekerlek-linux-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  macos:
+    name: macOS Tekerlekleri (${{ matrix.target }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64
+          - aarch64
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Python ortamını kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: macOS abi3 tekerleğini derle
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --manifest-path python/Cargo.toml
+
+      - name: Üretilen macOS tekerleğini sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: tekerlek-macos-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  windows:
+    name: Windows Tekerleği (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Python ortamını kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Windows abi3 tekerleğini derle
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist --manifest-path python/Cargo.toml
+
+      - name: Üretilen Windows tekerleğini sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: tekerlek-windows-x64
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Kaynak Dağıtım Paketi (sdist)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Kaynak dağıtım arşivini oluştur
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist --manifest-path python/Cargo.toml
+
+      - name: Üretilen sdist paketini sakla
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaynak-paketi-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
