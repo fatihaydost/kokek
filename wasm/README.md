@@ -74,8 +74,8 @@ c.sozlukSifirla(); // varsayılan yerleşik sözlüğe döner
 ## API Özeti
 
 - `await yukle(kaynak?, { sozluk? })` / `await Cozumleyici.yukle(kaynak?, { sozluk? })`: WASM ikilisini, Zemberek tabanlı sözlüğü ve bağlamsal seçim modelini hazırlar.
-- `c.metin(girdi, { esnek? })` / `c.metinToplu(metinler, { esnek? })`: Metni karakter konumlu (`bas`, `son`) cümle ve parçalara ayırır; her parça için seçilen okumayı (`secim`) ve olası tüm çözümlemeleri (`adaylar`) döndürür.
-- `c.kokler(girdi, { kip?, esnek? })` / `c.kokler(girdi, kip?, { esnek? })`: Metindeki kelime ve sayı parçalarından tekilleştirilmiş arama köklerini çıkarır (`"secimli"` varsayılan bağlamsal tek kök; `"tum_kokler"` tüm morfolojik kök adayları).
+- `c.metin(girdi, { esnek? })` / `c.metinToplu(metinler, { esnek? })`: Metni karakter konumlu (`bas`, `son`) cümle ve parçalara ayırır; her parça için seçilen okumayı (`secim`), olası tüm çözümlemeleri (`adaylar`) ve sözlük dışı kelimeler için yedek arama köklerini (`yedek_kok`, `yedek_kokler`) döndürür.
+- `c.kokler(girdi, { kip?, esnek? })` / `c.kokler(girdi, kip?, { esnek? })`: Metindeki kelime ve sayı parçalarından tekilleştirilmiş arama köklerini çıkarır (`"secimli"` varsayılan bağlamsal tek kök + yüksek kesinlikli OOV ek soyma; `"tum_kokler"` tüm morfolojik ve OOV kök adayları).
 - `c.cozumle(kelime)` / `c.cozumleAscii(kelime)` / `c.cozumleToplu(kelimeler, { esnek? })`: Tekil kelimelerin olası morfolojik çözümlemelerini (`bolutleme`, `kok`, `lemma`, `tur`, `son_tur`, `ekler`) döndürür.
 - `c.sozlukEkle(satirlar)` / `c.sozlukSifirla()` / `c.kokSayisi`: Zemberek `.dict` biçiminde çalışma zamanı kökleri ekler, sıfırlar ve toplam kök sayısını verir.
 

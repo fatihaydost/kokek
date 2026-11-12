@@ -42,6 +42,10 @@ export interface Parca {
   readonly secim: Analiz | null;
   /** Parçanın olası bütün morfolojik çözümlemeleri. */
   readonly adaylar: readonly Analiz[];
+  /** Sözlük dışı kelime/sayı parçaları için yüksek kesinlikli yedek arama kökü; çözülen parçalarda ve noktalamada `null`. */
+  readonly yedek_kok: string | null;
+  /** Sözlük dışı kelime/sayı parçaları için iki aşamalı yedek arama kökleri; çözülen parçalarda ve noktalamada boş dizi. */
+  readonly yedek_kokler: readonly string[];
 }
 
 /** Bölütlenmiş tek bir cümle ve parçaları. */

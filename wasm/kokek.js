@@ -234,13 +234,21 @@ export class Cozumleyici {
       for (const parca of cumle.parcalar) {
         if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
         if (etkinKip === "secimli") {
-          kume.add(parca.secim ? parca.secim.kok : yedekAramaGovdesi(parca.metin));
+          kume.add(
+            parca.secim
+              ? parca.secim.kok
+              : parca.yedek_kok || yedekAramaGovdesi(parca.metin)
+          );
         } else if (parca.adaylar.length > 0) {
           for (const aday of parca.adaylar) {
             kume.add(aday.kok);
           }
+        } else if (Array.isArray(parca.yedek_kokler) && parca.yedek_kokler.length > 0) {
+          for (const yedek of parca.yedek_kokler) {
+            kume.add(yedek);
+          }
         } else {
-          kume.add(yedekAramaGovdesi(parca.metin));
+          kume.add(parca.yedek_kok || yedekAramaGovdesi(parca.metin));
         }
       }
     }

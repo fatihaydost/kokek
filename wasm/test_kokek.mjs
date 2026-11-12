@@ -150,6 +150,52 @@ test("cozumleAscii, metin({ esnek: true }), kokler seçenek nesnesi ve sozlukEkl
   assert.deepEqual(c.cozumle("Docker"), []);
 });
 
+test("sözlük dışı (OOV) yedek arama kökleri ve esnek Türkçe yüzey bağlam onarımı", async () => {
+  const c = await yukle(wasmYolu);
+
+  // Kesmesiz OOV çekim ekleri: Zemberek cozumle() boş kalırken arama kökleri yüksek kesinlikle soyulur
+  assert.deepEqual(c.cozumle("Dockerdan"), []);
+  assert.deepEqual(c.cozumle("podcastleri"), []);
+  assert.deepEqual(c.cozumle("Toggun"), []);
+
+  const oovSonuc = c.metin("Dockerdan konteyner indirdik ve podcastleri dinledik.");
+  const oovParcalar = oovSonuc.cumleler[0].parcalar;
+  const dockerParca = oovParcalar.find((p) => p.metin === "Dockerdan");
+  const podcastParca = oovParcalar.find((p) => p.metin === "podcastleri");
+  const konteynerParca = oovParcalar.find((p) => p.metin === "konteyner");
+  assert.equal(dockerParca.secim, null);
+  assert.equal(dockerParca.yedek_kok, "docker");
+  assert.ok(dockerParca.yedek_kokler.includes("dockerdan") && dockerParca.yedek_kokler.includes("docker"));
+  assert.equal(podcastParca.secim, null);
+  assert.equal(podcastParca.yedek_kok, "podcast");
+  assert.equal(konteynerParca.yedek_kok, null);
+  assert.deepEqual(konteynerParca.yedek_kokler, []);
+
+  const oovSecimli = c.kokler("Dockerdan konteyner indirdik ve podcastleri dinledik.");
+  assert.ok(oovSecimli.includes("docker"), `beklenen 'docker': ${oovSecimli}`);
+  assert.ok(oovSecimli.includes("podcast"), `beklenen 'podcast': ${oovSecimli}`);
+
+  // İki aşamalı (tum_kokler) kipte kısa 2 harfli çekim sonekleri ("Toggun" -> ["toggun", "togg"])
+  const toggSecimli = c.kokler("Toggun bataryası");
+  assert.ok(toggSecimli.includes("toggun"), `secimli 'toggun' korumalı: ${toggSecimli}`);
+  const toggTumu = c.kokler("Toggun bataryası", { kip: "tum_kokler" });
+  assert.ok(
+    toggTumu.includes("toggun") && toggTumu.includes("togg"),
+    `tum_kokler hem 'toggun' hem 'togg' içermeli: ${toggTumu}`
+  );
+
+  // Yalın teknik kelimelerin bozulmama garantisi
+  for (const yalin of ["claude", "sqlite", "vscode", "kotlin"]) {
+    assert.deepEqual(c.kokler(yalin), [yalin], `${yalin} bozulmamalı`);
+  }
+
+  // Esnek cümlede Türkçe yüzey bağlam onarımı ("yeni gozluk aldi." -> 'gözlük')
+  const gozlukMetin = c.metin("yeni gozluk aldi.", { esnek: true });
+  const gozlukParca = gozlukMetin.cumleler[0].parcalar.find((p) => p.metin === "gozluk");
+  assert.equal(gozlukParca.secim.kok, "gözlük");
+  assert.deepEqual(c.kokler("yeni gozluk aldi.", { esnek: true }), ["yeni", "gözlük", "al"]);
+});
+
 test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan çalışır", async () => {
   const paketKoku = path.dirname(fileURLToPath(import.meta.url));
   const geciciKok = fs.mkdtempSync(path.join(os.tmpdir(), "kokek-npm-test-"));

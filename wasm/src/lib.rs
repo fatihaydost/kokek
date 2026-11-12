@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock};
 
 use kokek::bolutleme::{self, ParcaTuru};
-use kokek::{Analiz, Cozumleyici};
+use kokek::{Analiz, Cozumleyici, yedek_arama_kokleri, yedek_arama_koku};
 
 static COZUMLEYICI: OnceLock<Mutex<Cozumleyici>> = OnceLock::new();
 static SONUC: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -167,7 +167,8 @@ pub unsafe extern "C" fn kokek_cozumle_ascii(ptr: usize, len: usize) -> usize {
 }
 
 /// Ham metni tek geçişte cümlelere ve parçalara ayırır; her parçanın karakter konumlarını, türünü,
-/// bağlamsal seçilmiş çözümlemesini (`secim`) ve tüm `adaylar` listesini JSON olarak yazar.
+/// bağlamsal seçilmiş çözümlemesini (`secim`), tüm `adaylar` listesini ve sözlük dışı kelimeler
+/// için yedek arama köklerini (`yedek_kok`, `yedek_kokler`) JSON olarak yazar.
 ///
 /// # Safety
 /// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
@@ -379,6 +380,20 @@ fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
             }
             s.push_str(",\"adaylar\":");
             analiz_dizisi_yaz(&mut s, &adaylar);
+            if cozumlenebilir && adaylar.is_empty() {
+                s.push_str(",\"yedek_kok\":");
+                json_kacis(&mut s, &yedek_arama_koku(parca.metin));
+                s.push_str(",\"yedek_kokler\":[");
+                for (yi, yk) in yedek_arama_kokleri(parca.metin).iter().enumerate() {
+                    if yi > 0 {
+                        s.push(',');
+                    }
+                    json_kacis(&mut s, yk);
+                }
+                s.push(']');
+            } else {
+                s.push_str(",\"yedek_kok\":null,\"yedek_kokler\":[]");
+            }
             s.push('}');
         }
 
@@ -547,6 +562,58 @@ mod testler {
             let p3 = kokek_cozumle_ascii(0, 0) as *const u8;
             let j3 = std::str::from_utf8(std::slice::from_raw_parts(p3, sonuc_uzunluk())).unwrap();
             assert_eq!(j3, "[]");
+        }
+    }
+
+    #[test]
+    fn yedek_kok_ve_esnek_yuzey_onarimi_json() {
+        let _kilit = TEST_KILIDI.lock().unwrap();
+        let _ = kokek_sozluk_sifirla();
+
+        let girdi = "Dockerdan podcastleri Toggun okudu.";
+        let gb = girdi.as_bytes();
+        let gp = ayir(gb.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(gb.as_ptr(), gp, gb.len());
+            let ptr = kokek_metin(gp as usize, gb.len()) as *const u8;
+            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
+            assert!(
+                j.contains(
+                    "\"metin\":\"Dockerdan\",\"bas\":0,\"son\":9,\"tur\":\"kelime\",\"secim\":null,\"adaylar\":[],\"yedek_kok\":\"docker\",\"yedek_kokler\":[\"dockerdan\",\"docker\"]"
+                ),
+                "{j}"
+            );
+            assert!(
+                j.contains(
+                    "\"metin\":\"podcastleri\",\"bas\":10,\"son\":21,\"tur\":\"kelime\",\"secim\":null,\"adaylar\":[],\"yedek_kok\":\"podcast\",\"yedek_kokler\":[\"podcastleri\",\"podcast\"]"
+                ),
+                "{j}"
+            );
+            assert!(
+                j.contains(
+                    "\"metin\":\"Toggun\",\"bas\":22,\"son\":28,\"tur\":\"kelime\",\"secim\":null,\"adaylar\":[],\"yedek_kok\":\"toggun\",\"yedek_kokler\":[\"toggun\",\"togg\"]"
+                ),
+                "{j}"
+            );
+            assert!(
+                j.contains("\"metin\":\"okudu\"") && j.contains("\"yedek_kok\":null,\"yedek_kokler\":[]"),
+                "{j}"
+            );
+            birak(gp, gb.len());
+        }
+
+        let esnek_girdi = "yeni gozluk aldi.";
+        let eb = esnek_girdi.as_bytes();
+        let ep = ayir(eb.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(eb.as_ptr(), ep, eb.len());
+            let ptr = kokek_metin_esnek(ep as usize, eb.len()) as *const u8;
+            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
+            assert!(
+                j.contains("\"metin\":\"gozluk\"") && j.contains("\"secim\":{\"bolutleme\":\"gözlük\""),
+                "{j}"
+            );
+            birak(ep, eb.len());
         }
     }
 }

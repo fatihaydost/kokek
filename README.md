@@ -25,7 +25,7 @@ Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin
 - **Bağlamalar ve canlı vitrin:**
   - **Tantivy (`tantivy/`):** seçimli tek kök, iki aşamalı tüm kökler ve Türkçe klavyesiz ASCII `esnek` sorgu kipleri.
   - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), PEP 561 `.pyi` tip bildirimleri, GIL bırakan toplu API (`cozumle_toplu`, `metin_toplu`), `esnek=True` ve `sozluk_ekle`.
-  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; `demo/kokek_wasm.wasm`: **2.308.740 bayt / ~2,20 MB**, **gzip 1.257.450 bayt / ~1,20 MB**), `demo/index.html` canlı laboratuvar vitrini.
+  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; `demo/kokek_wasm.wasm`: **2.323.477 bayt / ~2,22 MB**, **gzip 1.263.268 bayt / ~1,20 MB**), `demo/index.html` canlı laboratuvar vitrini.
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -90,9 +90,9 @@ cargo run --release --example olc_kume -- veri/fiil_tur_kume.tsv
 
 `kokek-tantivy` (`tantivy/`, `default-features = false` ile %100 `MIT OR Apache-2.0`), Tantivy 0.27 için üç arama kipi sunar:
 
-1. **Seçimli tek kök (`kaydet`, varsayılan):** metni tek geçişli `cumle_parcalari` ile böler ve `Cozumleyici::cumle` ile bağlama göre belirsizliği giderilmiş **tek** kök yazar; `QueryParser::for_index` ve öbek sorgularıyla doğrudan çalışır.
-2. **İki aşamalı tüm kökler (`kaydet_iki_asamali` + `sorgu_ayristirici`):** indekse kelimenin olası tüm köklerini aynı pozisyonda yazar, sorguda tek kök arar (%100 duyarlılık).
-3. **Klavye / ASCII esnek sorgu (`sorgu_ayristirici_esnek`):** İngilizce klavyeyle yazılmış sorguları (`"isiktan"`, `"gonlumuzden"`, `"kitabini"`, `"bakanligin"`) ses uyumu doğrulamasıyla gerçek Türkçe köklerine indirger; `kaydet_ile` / `kaydet_iki_asamali_ile` ile özel sözlük (`sozluk_ekle`) destekler.
+1. **Seçimli tek kök (`kaydet`, varsayılan):** metni tek geçişli `cumle_parcalari` ile böler ve `Cozumleyici::cumle` ile bağlama göre belirsizliği giderilmiş **tek** kök yazar; sözlük dışı kesmesiz çekimli kelimelerde (`"Dockerdan"` → `docker`, `"podcastleri"` → `podcast`) yalın teknik terimleri (`"claude"`, `"vscode"`, `"sqlite"`) bozmadan `yedek_arama_koku` ile yüksek kesinlikli yedek kök üretir; `QueryParser::for_index` ve öbek sorgularıyla doğrudan çalışır.
+2. **İki aşamalı tüm kökler (`kaydet_iki_asamali` + `sorgu_ayristirici`):** indekse kelimenin olası tüm köklerini (sözlük dışılarda `yedek_arama_kokleri` adaylarını) aynı pozisyonda yazar, sorguda tek kök arar (%100 duyarlılık).
+3. **Klavye / ASCII esnek sorgu (`sorgu_ayristirici_esnek`):** İngilizce klavyeyle yazılmış tek ve çok kelimeli sorguları (`"isiktan"`, `"gonlumuzden"`, `"yeni gozluk"`, `"kitabini"`, `"bakanligin"`) ses uyumu doğrulaması ve Türkçe yüzey bağlam onarımıyla gerçek Türkçe köklerine indirger; `kaydet_ile` / `kaydet_iki_asamali_ile` ile özel sözlük (`sozluk_ekle`) destekler.
 
 ```rust
 kokek_tantivy::kaydet(&index); // şemada .set_tokenizer(kokek_tantivy::AD)
@@ -200,7 +200,7 @@ console.log(c.metin("Ogrencilerimiz kitabini isikta okudu.", { esnek: true }));
 console.log(c.kokler("Doğadan ilham alan bakanlık, 1923'te kuruldu."));
 ```
 
-`kokek-wasm` (`wasm/`), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — %100 `MIT OR Apache-2.0`; `demo/kokek_wasm.wasm`: **2.308.740 bayt / ~2,20 MB**, **gzip 1.257.450 bayt / ~1,20 MB**) sunar: `ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin` / `kokek_metin_esnek` (tek geçişli cümle/parça bölütleme, bağlamsal `secim` ve tüm `adaylar`), `kokek_cozumle` / `kokek_cozumle_ascii` (tek kelime aday dizisi) veya `kokek_sozluk_ekle` / `kokek_sozluk_sifirla` (özel sözlük) ile işler, JSON çıktısının uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
+`kokek-wasm` (`wasm/`), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — %100 `MIT OR Apache-2.0`; `demo/kokek_wasm.wasm`: **2.323.477 bayt / ~2,22 MB**, **gzip 1.263.268 bayt / ~1,20 MB**) sunar: `ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin` / `kokek_metin_esnek` (tek geçişli cümle/parça bölütleme, bağlamsal `secim` ve tüm `adaylar`), `kokek_cozumle` / `kokek_cozumle_ascii` (tek kelime aday dizisi) veya `kokek_sozluk_ekle` / `kokek_sozluk_sifirla` (özel sözlük) ile işler, JSON çıktısının uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
 
 ## UPOS
 
