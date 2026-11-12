@@ -1,5 +1,8 @@
 # kokek
 
+> **English:** Zero-dependency Turkish morphological analyzer, tokenizer, and contextual disambiguator
+> for Rust, Tantivy, Python, and WebAssembly — **[README.en.md](README.en.md)**
+
 Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal belirsizlik giderici (Rust, Python, WASM, Tantivy). Kelimeyi köküne ve eklerine ayırır:
 
 ```
@@ -24,8 +27,8 @@ Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin
 - **İsteğe bağlı `ud` Cargo özelliği (`--no-default-features`):** varsayılan `ud` özelliği kapatıldığında CC BY-SA 4.0 lisanslı `lemma.bin` ve `upos.bin` ikiliye dahil edilmez; çekirdek, `kokek-tantivy` ve `kokek-wasm` %100 `MIT OR Apache-2.0` kalır.
 - **Bağlamalar ve canlı vitrin:**
   - **Tantivy (`tantivy/`):** seçimli tek kök, iki aşamalı tüm kökler ve Türkçe klavyesiz ASCII `esnek` sorgu kipleri.
-  - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), PEP 561 `.pyi` tip bildirimleri, GIL bırakan toplu API (`cozumle_toplu`, `metin_toplu`), `esnek=True` ve `sozluk_ekle`.
-  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; `demo/kokek_wasm.wasm`: **2.323.477 bayt / ~2,22 MB**, **gzip 1.263.268 bayt / ~1,20 MB**), `demo/index.html` canlı laboratuvar vitrini.
+  - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), PEP 561 `.pyi` tip bildirimleri, GIL bırakan toplu API (`cozumle_toplu`, `metin_toplu`), BM25/FTS5 arama köprüleri (`arama_kokleri`, `arama_kokleri_toplu`, `kok`), `esnek=True` ve `sozluk_ekle`.
+  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; `aramaTerimleri`, `kok`, `kokler`; `demo/kokek_wasm.wasm`: **2.324.515 bayt / ~2,22 MB**, **gzip 1.263.618 bayt / ~1,21 MB**), `demo/index.html` canlı laboratuvar vitrini.
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -182,7 +185,7 @@ Kısaltma listesi Zemberek'in TDK kısaltmalarından alınmıştır; küçük ha
 maturin build --release --manifest-path python/Cargo.toml -o target/wheels
 ```
 
-API ve lisans ayrıntıları için bkz. `python/README.md`. Tekerlek PEP 561 tip bildirimlerini (`__init__.pyi`, `py.typed`), türemiş sözcük türünü (`Analiz.son_tur`), özel sözlük yüklemeyi (`Cozumleyici(sozluk=...)`, `sozluk_ekle`), klavye/ASCII hoşgörüsünü (`cozumle_ascii`, `esnek=True`) ve tek GIL bırakma geçişli toplu metotları (`cozumle_toplu`, `metin_toplu`) içerir; karakter konumları (`bas`, `son`) tek geçişli `cumle_parcalari` + `BaytKarakterImleci` ile `O(1)` ek bellekle hesaplanır (`metin[k.bas:k.son] == k.metin`). Pakete gömülü `lemma.bin` ve `upos.bin` ağırlıkları CC BY-SA 4.0 lisanslıdır (`NOTICE`).
+API, arama/RAG örnekleri (`bm25s`, `rank-bm25`, `SQLite FTS5`) ve lisans ayrıntıları için bkz. [python/README.md](python/README.md). Tekerlek PEP 561 tip bildirimlerini (`__init__.pyi`, `py.typed`), türemiş sözcük türünü (`Analiz.son_tur`), özel sözlük yüklemeyi (`Cozumleyici(sozluk=...)`, `sozluk_ekle`), klavye/ASCII hoşgörüsünü (`cozumle_ascii`, `esnek=True`), tek GIL bırakma geçişli toplu metotları (`cozumle_toplu`, `metin_toplu`) ve UD/UPOS katmanı olmadan terim sıklığını (`TF`) koruyan hızlı arama/BM25 yardımcılarını (`arama_kokleri`, `arama_kokleri_toplu`, `kok`, `yedek_arama_koku`) içerir; karakter konumları (`bas`, `son`) tek geçişli `cumle_parcalari` + `BaytKarakterImleci` ile `O(1)` ek bellekle hesaplanır (`metin[k.bas:k.son] == k.metin`). Pakete gömülü `lemma.bin` ve `upos.bin` ağırlıkları CC BY-SA 4.0 lisanslıdır (`NOTICE`).
 TrMor kelime listesinde tek çekirdek Python hızı (`kiyas/python_hiz.py`): tek kelime ~93 bin/sn (akana 0.9.1: 51 bin); tam `cumle_tam` hattında (`examples/hiz`) ~50 bin token/sn.
 
 ## Tarayıcı ve Node.js (WASM)
@@ -197,10 +200,12 @@ import { yukle } from "./wasm/kokek.js";
 
 const c = await yukle(undefined, { sozluk: "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]" });
 console.log(c.metin("Ogrencilerimiz kitabini isikta okudu.", { esnek: true }));
+console.log(c.aramaTerimleri("Kitap aldı, kitabı okudu.")); // BM25 için TF koruyan kök dizisi
+console.log(c.kok("isiktan", { esnek: true }));             // tek terimli hızlı kök ("ışık")
 console.log(c.kokler("Doğadan ilham alan bakanlık, 1923'te kuruldu."));
 ```
 
-`kokek-wasm` (`wasm/`), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — %100 `MIT OR Apache-2.0`; `demo/kokek_wasm.wasm`: **2.323.477 bayt / ~2,22 MB**, **gzip 1.263.268 bayt / ~1,20 MB**) sunar: `ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin` / `kokek_metin_esnek` (tek geçişli cümle/parça bölütleme, bağlamsal `secim` ve tüm `adaylar`), `kokek_cozumle` / `kokek_cozumle_ascii` (tek kelime aday dizisi) veya `kokek_sozluk_ekle` / `kokek_sozluk_sifirla` (özel sözlük) ile işler, JSON çıktısının uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
+`kokek-wasm` (`wasm/`, ayrıntılar ve `MiniSearch` / `Orama` / `FlexSearch` kancaları için bkz. [wasm/README.md](wasm/README.md)), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — %100 `MIT OR Apache-2.0`; `demo/kokek_wasm.wasm`: **2.324.515 bayt / ~2,22 MB**, **gzip 1.263.618 bayt / ~1,21 MB**) sunar: `ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin` / `kokek_metin_esnek` (tek geçişli cümle/parça bölütleme, bağlamsal `secim` ve tüm `adaylar`), `kokek_cozumle` / `kokek_cozumle_ascii` (tek kelime aday dizisi), `kokek_kok` / `kokek_kok_esnek` (JSON ayrıştırmasız ham UTF-8 tek-terim arama kökü) veya `kokek_sozluk_ekle` / `kokek_sozluk_sifirla` (özel sözlük) ile işler, çıktının uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
 
 ## UPOS
 

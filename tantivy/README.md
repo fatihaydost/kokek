@@ -51,7 +51,7 @@ fn main() -> tantivy::Result<()> {
     let arayici = okuyucu.searcher();
 
     let sorgu = ayristirici.parse_query("isiktan bakanligin")?;
-    let sonuclar = arayici.search(&sorgu, &TopDocs::with_limit(5))?;
+    let sonuclar = arayici.search(&sorgu, &TopDocs::with_limit(5).order_by_score())?;
     assert_eq!(sonuclar.len(), 1);
     Ok(())
 }
