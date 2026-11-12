@@ -118,12 +118,30 @@ class Cozumleyici:
         """Metin listesini tek GIL bırakma geçişiyle topluca çözümler."""
         ...
 
+    def kok(self, kelime: str, esnek: bool = False) -> str | None:
+        """Tek bir kelimenin veya sayının arama kökünü döndürür; kelime/sayı parçası yoksa `None`."""
+        ...
+
+    def arama_kokleri(self, metin: str, esnek: bool = False) -> list[str]:
+        """Metindeki kelime ve sayıların bağlamsal arama köklerini sırasını ve tekrar sıklığını (TF) koruyarak döndürür."""
+        ...
+
+    def arama_kokleri_toplu(
+        self, metinler: Sequence[str], esnek: bool = False
+    ) -> list[list[str]]:
+        """Belge listesini tek GIL bırakma geçişiyle BM25 arama kökü dizilerine çevirir."""
+        ...
+
 def parcalar(metin: str) -> list[Parca]:
     """Metni karakter konumlarıyla (`metin[p.bas:p.son] == p.metin`) parçalara böler."""
     ...
 
 def cumleler(metin: str) -> list[str]:
     """Metni cümle dilimlerine böler."""
+    ...
+
+def yedek_arama_koku(kelime: str) -> str:
+    """Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir."""
     ...
 
 __all__: list[str]

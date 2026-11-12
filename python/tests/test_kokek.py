@@ -1,5 +1,6 @@
 import ast
 import pathlib
+import sqlite3
 import threading
 
 import kokek
@@ -227,7 +228,16 @@ def test_pep561_tip_bildirimleri():
         for dugum in agac.body
         if isinstance(dugum, (ast.ClassDef, ast.FunctionDef))
     }
-    assert {"Analiz", "Parca", "Kelime", "Cozumleyici", "parcalar", "cumleler"} <= ust_adlar
+    assert {
+        "Analiz",
+        "Parca",
+        "Kelime",
+        "Cozumleyici",
+        "parcalar",
+        "cumleler",
+        "yedek_arama_koku",
+    } <= ust_adlar
+    assert "yedek_arama_koku" in kokek.__all__
 
     analiz_sinif = next(
         d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Analiz"
@@ -248,7 +258,92 @@ def test_pep561_tip_bildirimleri():
         "cozumle_toplu",
         "metin",
         "metin_toplu",
+        "kok",
+        "arama_kokleri",
+        "arama_kokleri_toplu",
     } <= metotlar
+
+
+def test_arama_kokleri_ve_tek_terim_kok():
+    assert c.kok("kitaplarımızdan") == "kitap"
+    assert c.kok("Dockerdan") == "docker"
+    assert c.kok("claude") == "claude"
+    assert c.kok("1923'te") == "1923"
+    assert c.kok("isiktan", esnek=True) == "ışık"
+    assert c.kok("gonlumuzden", esnek=True) == "gönül"
+    assert c.kok("...") is None
+    assert c.kok("") is None
+    assert c.kok("   ") is None
+    assert c.kok("https://ornek.tr") is None
+    assert c.kok("iletisim@ornek.tr", esnek=True) is None
+
+    assert kokek.yedek_arama_koku("Dockerdan") == "docker"
+    assert kokek.yedek_arama_koku("Docker'dan") == "docker"
+    assert kokek.yedek_arama_koku("podcastleri") == "podcast"
+    assert kokek.yedek_arama_koku("claude") == "claude"
+
+    # BM25 terim sıklığı (TF) korunumu ve OOV yedek kökü; metin() içindeki Kelime.kok OOV'de None kalır
+    assert c.metin("Dockerdan indirdik.")[0][0].kok is None
+    assert c.arama_kokleri("Kitap aldı, kitabı okudu.") == ["kitap", "al", "kitap", "oku"]
+    assert c.arama_kokleri("yeni gozluk aldi.", esnek=True) == ["yeni", "gözlük", "al"]
+    assert c.arama_kokleri("Dockerdan 2 konteyner https://ornek.tr...") == [
+        "docker",
+        "2",
+        "konteyner",
+    ]
+    assert c.arama_kokleri("") == []
+    assert c.arama_kokleri("...") == []
+
+    kulliyat = (
+        "Kitap aldı, kitabı okudu.",
+        "Dockerdan konteyner indirdik.",
+        "",
+    )
+    assert c.arama_kokleri_toplu(kulliyat) == [c.arama_kokleri(b) for b in kulliyat]
+    ascii_sorgular = ["isiktan", "yeni gozluk aldi."]
+    assert c.arama_kokleri_toplu(ascii_sorgular, esnek=True) == [
+        c.arama_kokleri(s, esnek=True) for s in ascii_sorgular
+    ]
+    assert c.arama_kokleri_toplu([]) == []
+
+
+def test_sqlite_fts5_tam_metin_arama():
+    belgeler = [
+        (1, "Kitap aldı, kitabı okudu ve kitapları rafa dizdi."),
+        (2, "Kitap kulübünde çay içildi ve uzun sohbet edildi."),
+        (3, "Akşam karanlığında ışıklarımızdan süzülen parıltı odayı aydınlattı."),
+        (4, "Yeni gözlüklerini çalışma masasının üstüne bıraktı."),
+        (5, "Dockerdan konteyner imajı indirdik, claude aracını kurduk."),
+    ]
+
+    vt = sqlite3.connect(":memory:")
+    try:
+        vt.execute(
+            "CREATE VIRTUAL TABLE arama USING fts5(kimlik UNINDEXED, ozgun, kokler, tokenize='unicode61')"
+        )
+        vt.executemany(
+            "INSERT INTO arama(kimlik, ozgun, kokler) VALUES (?, ?, ?)",
+            [(kimlik, metin, " ".join(c.arama_kokleri(metin))) for kimlik, metin in belgeler],
+        )
+
+        def fts_ara(sorgu: str) -> list[int]:
+            ifade = " ".join(c.arama_kokleri(sorgu, esnek=True))
+            if not ifade:
+                return []
+            satirlar = vt.execute(
+                "SELECT kimlik FROM arama WHERE kokler MATCH ? ORDER BY bm25(arama)",
+                (ifade,),
+            ).fetchall()
+            return [int(s[0]) for s in satirlar]
+
+        assert fts_ara("isiktan") == [3]
+        assert fts_ara("yeni gozluk") == [4]
+        assert fts_ara("docker") == [5]
+        assert fts_ara("claude") == [5]
+        assert fts_ara("kitaplarimizdan") == [1, 2]
+        assert fts_ara("...") == []
+    finally:
+        vt.close()
 
 
 def test_is_parcaciklari():

@@ -196,6 +196,147 @@ test("sözlük dışı (OOV) yedek arama kökleri ve esnek Türkçe yüzey bağl
   assert.deepEqual(c.kokler("yeni gozluk aldi.", { esnek: true }), ["yeni", "gözlük", "al"]);
 });
 
+test("kok() tek terimli arama kökü, aramaTerimleri() TF korunumu ve MiniSearch BM25 simülasyonu", async () => {
+  const c = await yukle(wasmYolu);
+
+  // Hızlı tek terim C ABI kökü (JSON ayrıştırmasız)
+  assert.equal(c.kok("kitaplarımızdan"), "kitap");
+  assert.equal(c.kok("Dockerdan"), "docker");
+  assert.equal(c.kok("claude"), "claude");
+  assert.equal(c.kok("1923'te"), "1923");
+  assert.equal(c.kok("isiktan", { esnek: true }), "ışık");
+  assert.equal(c.kok("gonlumuzden", { esnek: true }), "gönül");
+  assert.equal(c.kok("..."), null);
+  assert.equal(c.kok(""), null);
+  assert.equal(c.kok("   "), null);
+  assert.equal(c.kok("https://ornek.tr"), null);
+  assert.equal(c.kok("iletisim@ornek.tr", { esnek: true }), null);
+
+  // BM25 için terim sırası ve tekrar sıklığı (TF) korunumu; kokler() geriye uyumlu tekilleştirir
+  const tekrarliMetin = "Kitap aldı, kitabı okudu.";
+  assert.deepEqual(c.aramaTerimleri(tekrarliMetin), ["kitap", "al", "kitap", "oku"]);
+  assert.deepEqual(c.kokler(tekrarliMetin), ["kitap", "al", "oku"]);
+
+  assert.deepEqual(c.aramaTerimleri("yeni gozluk aldi.", { esnek: true }), [
+    "yeni",
+    "gözlük",
+    "al",
+  ]);
+  assert.deepEqual(
+    c.aramaTerimleri("Dockerdan 2 konteyner, Docker'dan 1 imaj https://ornek.tr..."),
+    ["docker", "2", "konteyner", "docker", "1", "imaj"]
+  );
+  assert.deepEqual(c.aramaTerimleri("..."), []);
+  assert.deepEqual(c.aramaTerimleri(""), []);
+
+  // MiniSearch tarzı tokenize + processTerm kancalarıyla uçtan uca BM25 arama simülasyonu
+  function miniAramaKur({ tokenize, processTerm }) {
+    const belgeler = new Map();
+    const belgeSikligi = new Map();
+    let toplamUzunluk = 0;
+
+    function terimleriCikar(metin, secenekler = {}) {
+      const etkinTokenize = secenekler.tokenize || tokenize || ((m) => m.split(/\s+/).filter(Boolean));
+      const etkinProcess = secenekler.processTerm !== undefined ? secenekler.processTerm : processTerm;
+      const ham = etkinTokenize(metin);
+      if (!etkinProcess) return ham;
+      const islenmis = [];
+      for (const t of ham) {
+        const sonuc = etkinProcess(t);
+        if (sonuc) islenmis.push(sonuc);
+      }
+      return islenmis;
+    }
+
+    return {
+      ekleAll(liste) {
+        for (const belge of liste) {
+          const terimler = terimleriCikar(belge.icerik);
+          const tf = new Map();
+          for (const t of terimler) tf.set(t, (tf.get(t) || 0) + 1);
+          belgeler.set(belge.kimlik, { belge, tf, uzunluk: terimler.length });
+          toplamUzunluk += terimler.length;
+          for (const t of tf.keys()) belgeSikligi.set(t, (belgeSikligi.get(t) || 0) + 1);
+        }
+      },
+      ara(sorgu, aramaSecenekleri = {}) {
+        const sorguTerimleri = terimleriCikar(sorgu, aramaSecenekleri);
+        if (sorguTerimleri.length === 0) return [];
+        const n = belgeler.size;
+        const ortUzunluk = toplamUzunluk / Math.max(1, n);
+        const k1 = 1.2;
+        const b = 0.75;
+        const sonuclar = [];
+        for (const [kimlik, kayit] of belgeler.entries()) {
+          let puan = 0;
+          for (const t of sorguTerimleri) {
+            const f = kayit.tf.get(t) || 0;
+            if (f === 0) continue;
+            const df = belgeSikligi.get(t) || 0;
+            const idf = Math.log(1 + (n - df + 0.5) / (df + 0.5));
+            puan += (idf * f * (k1 + 1)) / (f + k1 * (1 - b + (b * kayit.uzunluk) / ortUzunluk));
+          }
+          if (puan > 0) sonuclar.push({ kimlik, puan });
+        }
+        return sonuclar.sort((a, d) => d.puan - a.puan);
+      },
+    };
+  }
+
+  const ornekBelgeler = [
+    { kimlik: 1, icerik: "Kitap aldı, kitabı okudu ve kitapları rafa dizdi." },
+    { kimlik: 2, icerik: "Kitap kulübünde çay içildi ve uzun sohbet edildi." },
+    { kimlik: 3, icerik: "Yeni gözlüklerini masanın üstüne bıraktı." },
+    { kimlik: 4, icerik: "Dockerdan konteyner imajı indirdik, ışıkları kapattık." },
+  ];
+
+  // 1) Bağlamsal tokenize kancası (aramaTerimleri)
+  const baglamsalMotor = miniAramaKur({
+    tokenize: (metin) => c.aramaTerimleri(metin),
+  });
+  baglamsalMotor.ekleAll(ornekBelgeler);
+
+  const kitapSonuc = baglamsalMotor.ara("kitaplarimizdan", {
+    tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+  });
+  assert.equal(kitapSonuc.length, 2);
+  assert.equal(kitapSonuc[0].kimlik, 1, "TF korunduğu için 3 kez 'kitap' geçen belge üstte olmalı");
+  assert.ok(kitapSonuc[0].puan > kitapSonuc[1].puan);
+
+  const gozlukSonuc = baglamsalMotor.ara("yeni gozluk", {
+    tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+  });
+  assert.equal(gozlukSonuc[0].kimlik, 3);
+
+  const dockerSonuc = baglamsalMotor.ara("docker isiktan", {
+    tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+  });
+  assert.equal(dockerSonuc[0].kimlik, 4);
+
+  assert.deepEqual(
+    baglamsalMotor.ara("...", { tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }) }),
+    []
+  );
+
+  // 2) Tek terimli processTerm kancası (c.kok)
+  const tekTerimMotor = miniAramaKur({
+    processTerm: (terim) => c.kok(terim),
+  });
+  tekTerimMotor.ekleAll(ornekBelgeler);
+
+  const tekTerimKitap = tekTerimMotor.ara("kitaplarimizdan", {
+    processTerm: (terim) => c.kok(terim, { esnek: true }),
+  });
+  assert.equal(tekTerimKitap[0].kimlik, 1);
+  assert.ok(tekTerimKitap[0].puan > tekTerimKitap[1].puan);
+
+  const tekTerimIsik = tekTerimMotor.ara("isiktan ...", {
+    processTerm: (terim) => c.kok(terim, { esnek: true }),
+  });
+  assert.equal(tekTerimIsik.length, 1);
+  assert.equal(tekTerimIsik[0].kimlik, 4);
+});
+
 test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan çalışır", async () => {
   const paketKoku = path.dirname(fileURLToPath(import.meta.url));
   const geciciKok = fs.mkdtempSync(path.join(os.tmpdir(), "kokek-npm-test-"));
@@ -238,6 +379,13 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan ç
     const izoleModul = await import(pathToFileURL(path.join(acilanPaket, "kokek.js")).href);
     const c = await izoleModul.yukle();
     assert.ok(c.kokSayisi >= 66769);
+    assert.equal(c.kok("kitaplarımızdan"), "kitap");
+    assert.deepEqual(c.aramaTerimleri("Kitap aldı, kitabı okudu."), [
+      "kitap",
+      "al",
+      "kitap",
+      "oku",
+    ]);
     assert.deepEqual(c.kokler("Ogrencilerimiz kitabini okudu.", { esnek: true }), [
       "öğrenci",
       "kitap",

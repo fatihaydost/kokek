@@ -218,6 +218,34 @@ export class Cozumleyici {
     return sonuc;
   }
 
+  kok(kelime, secenekler) {
+    if (kelime === null || kelime === undefined) return null;
+    const islev = esnekMi(secenekler)
+      ? this.#ihrac.kokek_kok_esnek || this.#ihrac.kok_esnek
+      : this.#ihrac.kokek_kok || this.#ihrac.kok;
+    const sonucUzunluk = this.#ihrac.kokek_sonuc_uzunluk || this.#ihrac.sonuc_uzunluk;
+    const sonucPtr = this.#utf8IleCagir(islev, kelime) >>> 0;
+    const ciktiBayt = sonucUzunluk() >>> 0;
+    if (ciktiBayt === 0) return null;
+    return cozucu.decode(new Uint8Array(this.#ihrac.memory.buffer, sonucPtr, ciktiBayt));
+  }
+
+  aramaTerimleri(girdi, secenekler) {
+    const { cumleler } = this.metin(girdi, secenekler);
+    const terimler = [];
+    for (const cumle of cumleler) {
+      for (const parca of cumle.parcalar) {
+        if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
+        terimler.push(
+          parca.secim
+            ? parca.secim.kok
+            : parca.yedek_kok || yedekAramaGovdesi(parca.metin)
+        );
+      }
+    }
+    return terimler;
+  }
+
   kokler(girdi, kip = "secimli", secenekler) {
     let etkinKip = kip;
     let etkinSecenekler = secenekler;

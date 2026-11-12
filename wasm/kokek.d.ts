@@ -127,6 +127,12 @@ export declare class Cozumleyici {
   /** Metin dizisini sırayla çözümleyip sonuç listesini döndürür. */
   metinToplu(metinler: Iterable<string>, secenekler?: MetinSecenekleri): MetinSonucu[];
 
+  /** Tek kelimenin arama kökünü JSON ayrıştırma yükü olmadan döndürür; kelime veya sayı parçası yoksa `null`. */
+  kok(kelime: string, secenekler?: MetinSecenekleri): string | null;
+
+  /** Metindeki kelime ve sayıların bağlamsal arama köklerini sırasını ve tekrar sıklığını (TF) koruyarak döndürür. */
+  aramaTerimleri(girdi: string, secenekler?: MetinSecenekleri): string[];
+
   /** Metindeki tekilleştirilmiş arama köklerini çıkarır (`"secimli"` veya `"tum_kokler"`). */
   kokler(girdi: string, secenekler?: KoklerSecenekleri): string[];
   kokler(girdi: string, kip?: AramaKipi, secenekler?: MetinSecenekleri): string[];

@@ -1,8 +1,9 @@
 //! Tarayıcı bağlayıcısı. `wasm-bindgen` yerine bağımlılıksız düz C ABI:
 //! - Çağıran `ayir` (`kokek_ayir`) ile ayrılan belleğe UTF-8 baytlarını yazar,
-//! - Tek kelime için `kokek_cozumle` / `kokek_cozumle_ascii`, tam metin için `kokek_metin` /
-//!   `kokek_metin_esnek`, özel sözlük için `kokek_sozluk_ekle` çağırır,
-//! - Dönen işaretçiden itibaren `sonuc_uzunluk` (`kokek_sonuc_uzunluk`) baytlık UTF-8 JSON okur,
+//! - Tek kelime adayları için `kokek_cozumle` / `kokek_cozumle_ascii`, tek terim arama kökü için
+//!   `kokek_kok` / `kokek_kok_esnek`, tam metin için `kokek_metin` / `kokek_metin_esnek`, özel
+//!   sözlük için `kokek_sozluk_ekle` çağırır,
+//! - Dönen işaretçiden itibaren `sonuc_uzunluk` (`kokek_sonuc_uzunluk`) baytlık UTF-8 çıktıyı okur,
 //! - Girdi belleğini `birak` (`kokek_birak`) ile geri verir.
 
 use std::fmt::Write as _;
@@ -26,9 +27,9 @@ fn girdi_dilimi<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
-fn sonuc_yaz(json: String) -> *const u8 {
+fn sonuc_yaz(cikti: String) -> *const u8 {
     let mut s = SONUC.lock().unwrap();
-    *s = json.into_bytes();
+    *s = cikti.into_bytes();
     s.as_ptr()
 }
 
@@ -164,6 +165,67 @@ pub unsafe extern "C" fn cozumle_ascii(p: *const u8, len: usize) -> *const u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kokek_cozumle_ascii(ptr: usize, len: usize) -> usize {
     (unsafe { cozumle_ascii(ptr as *const u8, len) }) as usize
+}
+
+fn tek_terim_koku(girdi_metin: &str, esnek: bool) -> String {
+    let Some(parca) = bolutleme::parcalar(girdi_metin)
+        .into_iter()
+        .find(|p| matches!(p.tur, ParcaTuru::Kelime | ParcaTuru::Sayi))
+    else {
+        return String::new();
+    };
+    let c = cozumleyici().lock().unwrap();
+    let mut secimler = if esnek {
+        c.cumle_esnek(&[parca.metin])
+    } else {
+        c.cumle(&[parca.metin])
+    };
+    match secimler.pop().flatten() {
+        Some(a) => a.kok,
+        None => yedek_arama_koku(parca.metin),
+    }
+}
+
+/// Tek bir kelimenin arama kökünü JSON tırnağı olmadan ham UTF-8 baytları olarak `SONUC`
+/// tamponuna yazar ve işaretçisini döner. Kelime veya sayı parçası yoksa boş bayt (`uzunluk = 0`) yazar.
+///
+/// # Safety
+/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kok(p: *const u8, len: usize) -> *const u8 {
+    let girdi = girdi_dilimi(p, len);
+    let kelime = String::from_utf8_lossy(girdi);
+    sonuc_yaz(tek_terim_koku(&kelime, false))
+}
+
+/// `kok` fonksiyonunun `usize` imzalı C ABI karşılığı.
+///
+/// # Safety
+/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_kok(ptr: usize, len: usize) -> usize {
+    (unsafe { kok(ptr as *const u8, len) }) as usize
+}
+
+/// Tek bir kelimenin klavye / ASCII hoşgörülü (`cumle_esnek`) arama kökünü ham UTF-8 baytları
+/// olarak `SONUC` tamponuna yazar ve işaretçisini döner. Kelime veya sayı parçası yoksa boş bayt yazar.
+///
+/// # Safety
+/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kok_esnek(p: *const u8, len: usize) -> *const u8 {
+    let girdi = girdi_dilimi(p, len);
+    let kelime = String::from_utf8_lossy(girdi);
+    sonuc_yaz(tek_terim_koku(&kelime, true))
+}
+
+/// `kok_esnek` fonksiyonunun `usize` imzalı C ABI karşılığı.
+///
+/// # Safety
+/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_kok_esnek(ptr: usize, len: usize) -> usize {
+    (unsafe { kok_esnek(ptr as *const u8, len) }) as usize
 }
 
 /// Ham metni tek geçişte cümlelere ve parçalara ayırır; her parçanın karakter konumlarını, türünü,
@@ -614,6 +676,54 @@ mod testler {
                 "{j}"
             );
             birak(ep, eb.len());
+        }
+    }
+
+    #[test]
+    fn tek_terim_ham_utf8_kok_ve_kok_esnek() {
+        let _kilit = TEST_KILIDI.lock().unwrap();
+        let _ = kokek_sozluk_sifirla();
+
+        fn cagir(girdi: &str, esnek: bool) -> String {
+            let b = girdi.as_bytes();
+            let p = ayir(b.len());
+            unsafe {
+                if !b.is_empty() {
+                    std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
+                }
+                let cikti_ptr = if esnek {
+                    kokek_kok_esnek(p as usize, b.len()) as *const u8
+                } else {
+                    kokek_kok(p as usize, b.len()) as *const u8
+                };
+                let uz = sonuc_uzunluk();
+                let metin = std::str::from_utf8(std::slice::from_raw_parts(cikti_ptr, uz))
+                    .unwrap()
+                    .to_string();
+                birak(p, b.len());
+                metin
+            }
+        }
+
+        assert_eq!(cagir("kitaplarımızdan", false), "kitap");
+        assert_eq!(cagir("Dockerdan", false), "docker");
+        assert_eq!(cagir("claude", false), "claude");
+        assert_eq!(cagir("1923'te", false), "1923");
+        assert_eq!(cagir("isiktan", true), "ışık");
+        assert_eq!(cagir("gonlumuzden", true), "gönül");
+        assert_eq!(cagir("...", false), "");
+        assert_eq!(cagir("...", true), "");
+        assert_eq!(cagir("", false), "");
+        assert_eq!(cagir("", true), "");
+        assert_eq!(cagir("   ", false), "");
+        assert_eq!(cagir("https://ornek.tr", false), "");
+        assert_eq!(cagir("iletisim@ornek.tr", true), "");
+
+        unsafe {
+            let _ = kok(std::ptr::null(), 0);
+            assert_eq!(sonuc_uzunluk(), 0);
+            let _ = kok_esnek(std::ptr::null(), 0);
+            assert_eq!(sonuc_uzunluk(), 0);
         }
     }
 }

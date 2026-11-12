@@ -164,11 +164,63 @@ fn cumleler(py: Python<'_>, metin: &str) -> Vec<String> {
     })
 }
 
+/// Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir.
+#[pyfunction]
+fn yedek_arama_koku(py: Python<'_>, kelime: &str) -> String {
+    py.detach(|| kokek_cekirdek::yedek_arama_koku(kelime))
+}
+
 /// Çözümleyici. İlk oluşturma sözlüğü yükler (~100 ms); nesne yeniden kullanılmalı.
 #[pyclass(frozen)]
 struct Cozumleyici(RwLock<kokek_cekirdek::Cozumleyici>);
 
 impl Cozumleyici {
+    fn tek_kok(
+        ic: &kokek_cekirdek::Cozumleyici,
+        kelime: &str,
+        esnek: bool,
+    ) -> Option<String> {
+        let parca = bolutleme::parcalar(kelime)
+            .into_iter()
+            .find(|p| matches!(p.tur, ParcaTuru::Kelime | ParcaTuru::Sayi))?;
+        let mut secimler = if esnek {
+            ic.cumle_esnek(&[parca.metin])
+        } else {
+            ic.cumle(&[parca.metin])
+        };
+        Some(match secimler.pop().flatten() {
+            Some(a) => a.kok,
+            None => kokek_cekirdek::yedek_arama_koku(parca.metin),
+        })
+    }
+
+    fn metin_arama_kokleri(
+        ic: &kokek_cekirdek::Cozumleyici,
+        metin: &str,
+        esnek: bool,
+    ) -> Vec<String> {
+        let cumle_listesi = bolutleme::cumle_parcalari(metin);
+        let mut terimler = Vec::new();
+        for (_cumle, parca_listesi) in cumle_listesi {
+            let yuzeyler: Vec<&str> = parca_listesi.iter().map(|p| p.metin).collect();
+            let secimler = if esnek {
+                ic.cumle_esnek(&yuzeyler)
+            } else {
+                ic.cumle(&yuzeyler)
+            };
+            for (parca, secim) in parca_listesi.into_iter().zip(secimler) {
+                if !matches!(parca.tur, ParcaTuru::Kelime | ParcaTuru::Sayi) {
+                    continue;
+                }
+                match secim {
+                    Some(a) => terimler.push(a.kok),
+                    None => terimler.push(kokek_cekirdek::yedek_arama_koku(parca.metin)),
+                }
+            }
+        }
+        terimler
+    }
+
     fn kelime_cozumle(ic: &kokek_cekirdek::Cozumleyici, kelime: &str, esnek: bool) -> Vec<Analiz> {
         let liste = if esnek {
             ic.cozumle_ascii(kelime)
@@ -300,6 +352,42 @@ impl Cozumleyici {
                 .collect()
         })
     }
+
+    /// Tek kelimenin arama kökünü döndürür; kelime veya sayı parçası yoksa `None`.
+    #[pyo3(signature = (kelime, esnek = false))]
+    fn kok(&self, py: Python<'_>, kelime: &str, esnek: bool) -> Option<String> {
+        py.detach(|| {
+            let ic = self.0.read().unwrap();
+            Self::tek_kok(&ic, kelime, esnek)
+        })
+    }
+
+    /// Ham metindeki kelime ve sayıların bağlamsal arama köklerini (ve sözlük dışı yedek köklerini)
+    /// sırasını ve tekrar sıklığını (`TF`) koruyarak döndürür.
+    #[pyo3(signature = (metin, esnek = false))]
+    fn arama_kokleri(&self, py: Python<'_>, metin: &str, esnek: bool) -> Vec<String> {
+        py.detach(|| {
+            let ic = self.0.read().unwrap();
+            Self::metin_arama_kokleri(&ic, metin, esnek)
+        })
+    }
+
+    /// Belge listesini tek GIL bırakma geçişiyle BM25 arama kökü dizilerine çevirir.
+    #[pyo3(signature = (metinler, esnek = false))]
+    fn arama_kokleri_toplu(
+        &self,
+        py: Python<'_>,
+        metinler: Vec<String>,
+        esnek: bool,
+    ) -> Vec<Vec<String>> {
+        py.detach(|| {
+            let ic = self.0.read().unwrap();
+            metinler
+                .iter()
+                .map(|m| Self::metin_arama_kokleri(&ic, m, esnek))
+                .collect()
+        })
+    }
 }
 
 #[pymodule]
@@ -310,5 +398,6 @@ fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Parca>()?;
     m.add_function(wrap_pyfunction!(parcalar, m)?)?;
     m.add_function(wrap_pyfunction!(cumleler, m)?)?;
+    m.add_function(wrap_pyfunction!(yedek_arama_koku, m)?)?;
     Ok(())
 }
