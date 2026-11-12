@@ -4,8 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "kokek ile Tantivy tokenizer'ı: Türkçe kelimeyi sözlük köküne indirger"
 license = "MIT OR Apache-2.0"
-publish = false
+readme = "README.md"
+keywords = ["tantivy", "turkish", "search", "stemmer", "tokenizer"]
+categories = ["text-processing"]
+include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
 
 [dependencies]
-kokek = { path = "..", default-features = false }
+kokek = { version = "0.1.0", path = "..", default-features = false }
 tantivy = "0.27.0"

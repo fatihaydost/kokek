@@ -3,8 +3,25 @@ name = "kokek"
 version = "0.1.0"
 edition = "2024"
 description = "Türkçe morfolojik çözümleyici: kök + ek bölütleme, Zemberek uyumlu, tarayıcı hedefli"
-license = "MIT OR Apache-2.0"
-publish = false
+# `--no-default-features` derlemesinde yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü (Apache-2.0)
+# + MIT lisanslı `secim.bin` gömülür; `ud` varsayılan özelliğindeki `lemma.bin`/`upos.bin`
+# ağırlıkları CC BY-SA 4.0 lisanslıdır, bkz. `NOTICE`.
+license = "(MIT OR Apache-2.0) AND CC-BY-SA-4.0"
+readme = "README.md"
+keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]
+categories = ["text-processing", "algorithms"]
+include = [
+    "src/**",
+    "data/**",
+    "examples/hiz.rs",
+    "examples/upos_cikti.rs",
+    "tests/**",
+    "README.md",
+    "NOTICE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "Cargo.toml",
+]
 
 [features]
 default = ["ud"]
