@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 kokek = { path = ".." }
-akana-core = "=0.10.0"
+akana-core = "=0.11.0"
 
 [profile.release]
 debug = false

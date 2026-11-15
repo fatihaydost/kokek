@@ -53,18 +53,27 @@ def oku():
     return cumleler
 
 
-def oku_ud(yollar):
-    cumleler = []
+def oku_ud_belgeli(yollar):
+    kayitlar = []
+    cumle_sira = 0
+    son_belge_taban = 0
     for yol in yollar:
+        satirlar = open(yol, encoding="utf-8").read().splitlines()
+        newdoc_var = any(s.startswith("# newdoc") for s in satirlar)
+        aktif_belge = son_belge_taban - 1
         cumle, atla = [], set()
-        for satir in open(yol, encoding="utf-8"):
-            satir = satir.rstrip("\n")
+        for satir in [*satirlar, ""]:
             if not satir:
                 if cumle:
-                    cumleler.append(cumle)
+                    toklar = [(w, norm(l) if l and HARF.match(w) else None) for w, l, _ in cumle]
+                    b_id = max(aktif_belge, son_belge_taban) if newdoc_var else (son_belge_taban + cumle_sira)
+                    kayitlar.append((b_id, cumle_sira, toklar))
+                    cumle_sira += 1
                 cumle, atla = [], set()
                 continue
             if satir.startswith("#"):
+                if newdoc_var and satir.startswith("# newdoc"):
+                    aktif_belge += 1
                 continue
             p = satir.split("\t")
             if "-" in p[0]:
@@ -78,16 +87,37 @@ def oku_ud(yollar):
                 cumle[-1][1] = p[2]
                 continue
             cumle.append([p[1], p[2], None])
-        if cumle:
-            cumleler.append(cumle)
-    return [[(w, norm(l) if l and HARF.match(w) else None) for w, l, _ in c] for c in cumleler]
+        son_belge_taban = (kayitlar[-1][0] + 1) if kayitlar else 0
+    return kayitlar
 
+
+def oku_ud(yollar):
+    return [c for _, _, c in oku_ud_belgeli(yollar)]
+
+
+def ikili_bul(varsayilan):
+    ctd = os.environ.get("CARGO_TARGET_DIR")
+    if ctd:
+        aday = os.path.join(ctd, "release", os.path.basename(varsayilan))
+        if os.path.exists(aday):
+            return aday
+    return varsayilan
+
+
+KIYAS_BIN = ikili_bul("kiyas/target/release/kiyas")
+Z018_DIR = os.path.expanduser("~/.cache/kokek-deney/zemberek-0.18.0")
 
 ARACLAR = {
-    "kokek": ["kiyas/target/release/kiyas", "{kip}", "kokek", "{girdi}"],
-    "kokek (lemma)": ["kiyas/target/release/kiyas", "{kip}", "kokek-lemma", "{girdi}"],
-    "akana-core 0.10": ["kiyas/target/release/kiyas", "{kip}", "akana", "{girdi}"],
+    "kokek": [KIYAS_BIN, "{kip}", "kokek", "{girdi}"],
+    "kokek (acgozlu)": [KIYAS_BIN, "{kip}", "kokek-acgozlu", "{girdi}"],
+    "kokek (lemma)": [KIYAS_BIN, "{kip}", "kokek-lemma", "{girdi}"],
+    "kokek (UD zero-shot)": [KIYAS_BIN, "{kip}", "kokek-ud-kok", "{girdi}"],
+    "akana-core 0.11": [KIYAS_BIN, "{kip}", "akana", "{girdi}"],
     "Zemberek 0.17.1 (Java)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/Zemberek.java", "{kip}", "{girdi}"],
+    "Zemberek 0.17.1 (Önbellekli)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/Zemberek.java", "{kip}", "{girdi}", "cached"],
+    **({"Zemberek 0.18.0 (Java)": ["java", "-Xmx2g", "-cp", f"{Z018_DIR}/*", "kiyas/Zemberek.java", "{kip}", "{girdi}"],
+        "Zemberek 0.18.0 (Önbellekli)": ["java", "-Xmx2g", "-cp", f"{Z018_DIR}/*", "kiyas/Zemberek.java", "{kip}", "{girdi}", "cached"]}
+       if os.path.isdir(Z018_DIR) else {}),
     "zemberek-python": ["uv", "run", "-q", "--no-project", "--python", "3.11", "--with", "zemberek-python",
                         "--with", "setuptools<81", "python", "-I", "kiyas/python_arac.py", "zemberek-python",
                         "{kip}", "{girdi}"],
@@ -127,19 +157,34 @@ def calistir(arac, kip, girdi):
     return r.stdout.splitlines(), {k: float(v) for k, v in olcu.items()}
 
 
+ARAC_SLUG = {
+    "kokek": "kokek",
+    "kokek (acgozlu)": "kokek_acgozlu",
+    "kokek (lemma)": "kokek_lemma",
+    "kokek (UD zero-shot)": "kokek_ud_zeroshot",
+    "akana-core 0.11": "akana",
+    "Zemberek 0.17.1 (Java)": "zemberek_017",
+    "Zemberek 0.17.1 (Önbellekli)": "zemberek_017_cached",
+    "Zemberek 0.18.0 (Java)": "zemberek_018",
+    "Zemberek 0.18.0 (Önbellekli)": "zemberek_018_cached",
+}
+
+
 def main():
     os.makedirs(VERI, exist_ok=True)
     ud = len(sys.argv) > 2 and sys.argv[1] == "ud"
     if ud:
-        cumleler = oku_ud(sys.argv[2:])
-        test = cumleler
+        kayitli = oku_ud_belgeli(sys.argv[2:])
+        cumleler = [c for _, _, c in kayitli]
+        test_kayitli = kayitli
     else:
         belgeli = oku()
         cumleler = [c for _, c in belgeli]
         if os.environ.get("BOLME") == "cumle":
-            test = [c for i, (_, c) in enumerate(belgeli) if i % 10 == 9]
+            test_kayitli = [(b, i, c) for i, (b, c) in enumerate(belgeli) if i % 10 == 9]
         else:
-            test = [c for b, c in belgeli if b % 10 == 9]
+            test_kayitli = [(b, i, c) for i, (b, c) in enumerate(belgeli) if b % 10 == 9]
+    test = [c for _, _, c in test_kayitli]
     tekil = list(dict.fromkeys(w for c in cumleler for w, a in c if a))
     sayac = {}
     for c in cumleler:
@@ -157,6 +202,11 @@ def main():
     print(f"{'UD ' + ' '.join(os.path.basename(y) for y in sys.argv[2:]) if ud else 'TrMor2018'}: {len(cumleler)} cümle, {sum(sayac.values())} harf tokenı, {len(tekil)} tekil kelime; "
           f"yük ortalaması {yuk:.1f}\n", file=sys.stderr)
     satirlar = []
+    vektor_npz = os.environ.get("VEKTOR_NPZ")
+    vektor_onek = os.environ.get("VEKTOR_ONEK", "d1")
+    tam_belge_ids = [b for b, _, c in test_kayitli for _, a in c if a]
+    tam_cumle_ids = [ci for _, ci, c in test_kayitli for _, a in c if a]
+    arac_vektorleri = {}
     secili = os.environ.get("ARAC")  # virgülle ayrılmış araç adları; yoksa hepsi
     for arac in ARACLAR:
         if secili and arac not in secili.split(","):
@@ -184,15 +234,35 @@ def main():
         if cikti_s is None:
             continue
         dogru = say = 0
-        for c, secim in zip(cl, cikti_s):
-            secim = secim.split(" ")
+        ikili = []
+        for idx_c, c in enumerate(cl):
+            secim_satir = cikti_s[idx_c] if idx_c < len(cikti_s) else ""
+            secim = secim_satir.split(" ") if secim_satir else []
             if len(secim) != len(c):
+                ikili.extend(0 for _, a in c if a)
                 continue  # aracın kendi bölütlemesi tutmadı
             for (w, a), k in zip(c, secim):
                 if a:
                     say += 1
-                    dogru += a in varyant(k) if k else 0
+                    ok = 1 if (k and a in varyant(k)) else 0
+                    dogru += ok
+                    ikili.append(ok)
+        if ad == "tam" and vektor_npz:
+            slug = ARAC_SLUG.get(arac, re.sub(r"[^a-z0-9]+", "_", arac.lower()).strip("_"))
+            assert len(ikili) == len(tam_cumle_ids), f"{arac}: {len(ikili)} != {len(tam_cumle_ids)}"
+            arac_vektorleri[f"{vektor_onek}__{slug}"] = ikili
         satirlar.append((arac, ad, o, toplam, kapsam, aday, dogru, say, len(kelimeler), o_s))
+    if vektor_npz and arac_vektorleri:
+        import numpy as np
+        os.makedirs(os.path.dirname(os.path.abspath(vektor_npz)), exist_ok=True)
+        np.savez_compressed(
+            vektor_npz,
+            **{
+                f"{vektor_onek}__belge_id": np.asarray(tam_belge_ids, dtype=np.int32),
+                f"{vektor_onek}__cumle_id": np.asarray(tam_cumle_ids, dtype=np.int32),
+                **{k: np.asarray(v, dtype=np.uint8) for k, v in arac_vektorleri.items()},
+            },
+        )
     print("| Araç | Veri | Kapsam | Aday içinde | Seçim (test) | Hız (kelime/sn) | Cümle hızı (token/sn) | Yükleme | Bellek |")
     print("|---|---|---|---|---|---|---|---|---|")
     for arac, ad, o, toplam, kapsam, aday, dogru, say, nk, o_s in satirlar:

@@ -1,0 +1,54 @@
+# Rakip Kıyas Düzeneği (`kiyas/`)
+
+`kokek` ile Rust, Java ve Python tabanlı Türkçe morfoloji / bölütleme / UPOS araçlarını aynı girdi üzerinde tek çekirdekte (`taskset`) karşılaştıran ikililer ve betikler.
+
+## Ön Hazırlık
+
+Depo kökünden:
+
+```bash
+./tools/veri-indir.sh                                    # veri/trmor/ ve veri/ud/
+./tools/altin-veri.sh                                    # veri/lib/ (Zemberek 0.17.1 JAR'ları)
+cargo build --release --examples                         # target/release/examples/{bolut,upos_cikti}
+(cd kiyas && cargo build --release)                      # kiyas/target/release/{kiyas,akana_bolut,akana_upos}
+```
+
+İsteğe bağlı olarak `~/.cache/kokek-deney/zemberek-0.18.0/` dizininde Zemberek `0.18.0` JAR'ları varsa betikler `0.18.0` kolunu otomatik ekler (indirme adımı için bkz. `makale/deneyler/README.md`).
+
+## Betikler ve Kullanım
+
+- **`olc.py` — Kök aday kapsamı, belirsizlik giderme ve hız kıyası:**
+  - `TrMor2018` (`veri/trmor/trmor2018.train`) üzerinde kapsam, aday kök isabeti, cümle içi seçim doğruluğu (`<DOC>` belge sırası `% 10 == 9`; `BOLME=cumle` ile cümle sırası `% 10 == 9`), tek çekirdek hızı ve doruk belleği (`BELLEK_KB`) ölçer. Yavaş Python araçları varsayılan olarak örneklemde (`2.000` kelime / `300` cümle), Rust ve Java araçları tam kümede koşar.
+  - Kullanım:
+    ```bash
+    python3 kiyas/olc.py
+    python3 kiyas/olc.py ud veri/ud/BOUN-test.conllu veri/ud/IMST-test.conllu
+    ```
+  - Ortam değişkenleri: `ARAC="kokek,akana-core 0.11"` (araç süzgeci), `BOLME=cumle`, `HEPSI_ORNEK=1` (hızlı araçları da aynı örneklemde ölçer), `CEKIRDEK=3`, `KOSU=ad` (paralel koşu dizini), `VEKTOR_NPZ=cikti.npz`.
+
+- **`bolut_olc.py` — Kelime ve cümle bölütleme kıyası:**
+  - UD CoNLL-U dosyalarındaki `# text` satırları üzerinde kelime ve cümle sınırlarını kesinlik, duyarlılık ve F1 ile karşılaştırır (`kokek`, `akana-core 0.11`, `Zemberek 0.17.1` / `0.18.0`).
+  - Kullanım:
+    ```bash
+    python3 kiyas/bolut_olc.py veri/ud/BOUN-test.conllu veri/ud/IMST-test.conllu veri/ud/Kenet-test.conllu veri/ud/Penn-test.conllu
+    ```
+
+- **`upos_olc.py` — UPOS etiketleme kıyası:**
+  - Verilen UD CoNLL-U dosyalarının ilk `300` cümlesinde noktalama dahil tüm tokenlar üzerinde UPOS doğruluğunu ve hızını ölçer (`kokek`, `akana-core 0.11`, `Zemberek`, `Stanza`, `spaCy`, `VNLP`, `Trankit`).
+  - Kullanım:
+    ```bash
+    ARAC=kokek,stanza CEKIRDEK=5 python3 kiyas/upos_olc.py veri/ud/IMST-test.conllu
+    ```
+
+- **`python_hiz.py` — Python bağlaması hız kıyası (`kokek` vs `akana`):**
+  - Yüklü Python ortamında `kokek` ve `akana` paketlerinin yükleme süresini, tekil kelime hızını ve cümle akış hızını ölçer:
+    ```bash
+    python3 kiyas/python_hiz.py kokek veri/kiyas/kelimeler_tam.txt veri/kiyas/cumleler_tam.txt
+    python3 kiyas/python_hiz.py akana veri/kiyas/kelimeler_tam.txt veri/kiyas/cumleler_tam.txt
+    ```
+
+## Alt İkililer ve Yardımcılar (`olc.py` / `upos_olc.py` tarafından çağrılır)
+
+- `src/main.rs` (`kiyas` ikilisi): `kiyas <aday|cumle> <kokek|kokek-acgozlu|kokek-lemma|kokek-ud-kok|akana> <girdi>`.
+- `Zemberek.java`, `ZemberekBolut.java`, `ZemberekUpos.java`: Zemberek `0.17.1` / `0.18.0` için tek süreçli Java sarmalayıcıları (`cached` argümanıyla önbellekli kip).
+- `python_arac.py`, `upos_arac.py`: `uv run --python 3.11` ile yalıtık çağrılan Python rakip sarmalayıcıları (`zeyrek`, `zemberek-python`, `stanza`, `spacy`, `snowball`, `vnlp`, `trankit`, `trnlp`, `lemmaturk`).

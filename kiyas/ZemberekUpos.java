@@ -31,6 +31,7 @@ public class ZemberekUpos {
   }
 
   public static void main(String[] a) throws Exception {
+    zemberek.core.logging.Log.setError();
     TurkishMorphology m = TurkishMorphology.builder()
         .setLexicon(RootLexicon.getDefault()).disableCache().build();
     List<String> satirlar = Files.readAllLines(Path.of(a[0]));

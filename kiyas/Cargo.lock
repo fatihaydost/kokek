@@ -32,9 +32,9 @@ dependencies = [
 
 [[package]]
 name = "akana-core"
-version = "0.10.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b81643a818be41964973c9059326ac0432b87da02e8a718456a7cbc6d08ea8c8"
+checksum = "24be15688babf08b8c36f56436530e4a405638c3777ef7e89aa0ac090be4124e"
 dependencies = [
  "ahash",
  "bitflags",

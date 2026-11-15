@@ -6,6 +6,7 @@ import zemberek.tokenization.*;
 // `java -cp "veri/lib/*" kiyas/ZemberekBolut.java tok|cumle dosya`: examples/bolut.rs ile aynı çıktı.
 public class ZemberekBolut {
   public static void main(String[] a) throws Exception {
+    zemberek.core.logging.Log.setError();
     if (a[0].equals("tok")) {
       TurkishTokenizer t = TurkishTokenizer.DEFAULT;
       for (String s : Files.readAllLines(Path.of(a[1])))

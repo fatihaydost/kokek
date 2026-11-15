@@ -7,9 +7,9 @@ cum = open(cf, encoding="utf-8").read().splitlines()
 t = time.perf_counter()
 if arac == "kokek":
     import kokek
-    c = kokek.Cozumleyici()
-    kelime = c.cozumle
-    cumle = c.metin
+    c = kokek.Analyzer() if hasattr(kokek, "Analyzer") else kokek.Cozumleyici()
+    kelime = getattr(c, "analyze", None) or c.cozumle
+    cumle = getattr(c, "analyze_text", None) or c.metin
 else:
     import akana
     m = akana.Morphology()

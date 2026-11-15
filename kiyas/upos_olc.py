@@ -16,10 +16,25 @@ def uv(arac, *paketler):
     return komut + ["python", "-I", "kiyas/upos_arac.py", arac, "{girdi}"]
 
 
+Z018_DIR = os.path.expanduser("~/.cache/kokek-deney/zemberek-0.18.0")
+
+
+def ikili_bul(varsayilan):
+    ctd = os.environ.get("CARGO_TARGET_DIR")
+    if ctd:
+        for alt in (os.path.join(ctd, "release", "examples", os.path.basename(varsayilan)),
+                    os.path.join(ctd, "release", os.path.basename(varsayilan))):
+            if os.path.exists(alt):
+                return alt
+    return varsayilan
+
+
 ARACLAR = {
-    "kokek": ["target/release/examples/upos_cikti", "{girdi}"],
-    "akana-core 0.10": ["kiyas/target/release/akana_upos", "{girdi}"],
+    "kokek": [ikili_bul("target/release/examples/upos_cikti"), "{girdi}"],
+    "akana-core 0.11": [ikili_bul("kiyas/target/release/akana_upos"), "{girdi}"],
     "Zemberek 0.17.1 (Java)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/ZemberekUpos.java", "{girdi}"],
+    **({"Zemberek 0.18.0 (Java)": ["java", "-Xmx2g", "-cp", f"{Z018_DIR}/*", "kiyas/ZemberekUpos.java", "{girdi}"]}
+       if os.path.isdir(Z018_DIR) else {}),
     "Stanza 1.15 (UD IMST)": uv("stanza", "stanza"),
     "spaCy tr_core_news_md": uv("spacy", "spacy>=3.8,<3.9",
                                 "https://huggingface.co/turkish-nlp-suite/tr_core_news_md/resolve/main/"

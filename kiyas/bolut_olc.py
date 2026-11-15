@@ -6,10 +6,25 @@ Kullanım: python3 kiyas/bolut_olc.py veri/ud/BOUN-test.conllu ..."""
 import os, subprocess, sys, tempfile
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+Z018_DIR = os.path.expanduser("~/.cache/kokek-deney/zemberek-0.18.0")
+
+
+def ikili_bul(varsayilan):
+    ctd = os.environ.get("CARGO_TARGET_DIR")
+    if ctd:
+        for alt in (os.path.join(ctd, "release", "examples", os.path.basename(varsayilan)),
+                    os.path.join(ctd, "release", os.path.basename(varsayilan))):
+            if os.path.exists(alt):
+                return alt
+    return varsayilan
+
+
 ARAC = {
-    "kokek": ["target/release/examples/bolut"],
-    "akana-core 0.10": ["kiyas/target/release/akana_bolut"],
+    "kokek": [ikili_bul("target/release/examples/bolut")],
+    "akana-core 0.11": [ikili_bul("kiyas/target/release/akana_bolut")],
     "Zemberek 0.17.1": ["java", "-cp", "veri/lib/*", "kiyas/ZemberekBolut.java"],
+    **({"Zemberek 0.18.0": ["java", "-cp", f"{Z018_DIR}/*", "kiyas/ZemberekBolut.java"]}
+       if os.path.isdir(Z018_DIR) else {}),
 }
 
 
