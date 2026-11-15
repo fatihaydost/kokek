@@ -7,3 +7,9 @@ wasm/LICENSE-MIT
 wasm/LICENSE-APACHE
 wasm/NOTICE
 __pycache__/
+.taste-skill/
+python/python/kokek/*.so
+makale/*.log
+makale/*.blg
+makale/*.aux
+makale/*.out

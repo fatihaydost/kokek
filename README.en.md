@@ -2,10 +2,11 @@
 
 > **Türkçe:** Bu belgenin Türkçe aslı için bkz. **[Türkçe README](README.md)** · **Live Browser Laboratory:** **[fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)**
 
-**kokek** is a zero-dependency Turkish morphological analyzer, single-pass tokenizer, and contextual disambiguator written from scratch in Rust, with native bindings for **Tantivy**, **Python (PyO3 `abi3`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into dictionary roots and morpheme chains, resolves sentence-level ambiguity, tolerates English-keyboard (ASCII) queries, and delivers high-recall, high-precision stemming for Turkish full-text search and RAG pipelines:
+**kokek** is a zero-dependency Turkish morphological analyzer, single-pass tokenizer, derivation-preserving stemmer, and exact-Viterbi contextual disambiguator written from scratch in Rust, with native bindings for **Tantivy**, **Python (PyO3 `abi3`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into both deep dictionary roots and derivation-preserving stems, resolves sentence-level ambiguity, tolerates English-keyboard (ASCII) queries, and powers high-recall, high-precision Turkish full-text search and RAG pipelines:
 
 ```text
-kitaplarımızdan → kitap+lar+ımız+dan   (A3pl, P1pl, Abl)
+kitaplarımızdan → kitap+lar+ımız+dan   (root: kitap · stem: kitap · A3pl, P1pl, Abl)
+kulaklığım      → kulak+lığ+ım         (root: kulak · stem: kulaklık · P1sg)
 Kitapları       → kitap+lar+ı          (in sentence: "Kitapları okuyamadım." → A3pl, Acc)
 ```
 
@@ -15,24 +16,25 @@ Kitapları       → kitap+lar+ı          (in sentence: "Kitapları okuyamadım
 
 Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping stemmers struggle on real Turkish search workloads not because they over-stem, but because surface mutations and complex verb morphology cause massive **under-stemming**:
 
-- **Consonant lenition (*ünsüz yumuşaması*):** Voiceless stops soften before vowel-initial suffixes (`kitap` + `-ı` → **`kitabı`**, `bakanlık` + `-ın` → **`bakanlığın`**, `ağaç` + `-tan` vs `ağacın`). Without morphophonemic root recovery, a query for `kitap` misses `kitabı`.
+- **Consonant lenition (*ünsüz yumuşaması*):** Voiceless stops soften before vowel-initial suffixes (`kitap` + `-ı` → **`kitabı`**, `kulaklık` + `-ım` → **`kulaklığım`**, `ağaç` + `-tan` vs `ağacın`). Without morphophonemic recovery, a query for `kitap` misses `kitabı`.
 - **Vowel syncope (*ünlü düşmesi*):** High vowels in two-syllable stems drop under inflection (`gönül` → **`gönlümüzden`**, `ağız` → **`ağzı`**).
 - **Complex verbal inflection & negation:** Negation, inability, causative, passive, tense, and person stack onto verb roots (**`okuyamadım`** → `oku+yama+dı+m` → root **`oku`**; **`okutturdu`** → `oku`).
-- **Contextual morphological ambiguity:** Surface forms routinely admit multiple roots or analyses. In `"Kitapları okuyamadım."` (*I couldn't read the books*), `Kitapları` is plural accusative (`kitap+lar+ı`, `A3pl+Acc`) rather than 3rd-person possessive; homographs like **`yüz`** (*face* / *100* / *swim* / *flay*) or **`doğadan`** (`doğa`, *nature*) vs **`doğdu`** (`doğ`, *rise/be born*) require sentence context (`Cozumleyici::cumle`) to pick the right root.
-- **English-keyboard / ASCII queries (`esnek`):** Users frequently type Turkish search queries without diacritics (**`"isiktan"`** → `ışık`, **`"gonlumuzden"`** → `gönül`, **`"yeni gozluk"`** → `yeni gözlük`). `kokek` resolves ASCII-folded tokens via an indexed `ascii_govdeler` stem table, full Turkish vowel/consonant harmony verification, and surface context restoration—without $2^k$ character branching.
-- **Unapostrophized foreign & technical terms (OOV):** Real-world developer and product text attaches Turkish case suffixes directly to foreign names (**`"Dockerdan"`** → `docker`, **`"podcastleri"`** → `podcast`). `kokek::yedek_arama_koku` strips high-precision Turkish nominal suffix chains while leaving bare technical identifiers (**`"claude"`**, **`"vscode"`**, **`"sqlite"`**, **`"kotlin"`**) intact, and `sozluk_ekle` registers custom domain roots (`"Togg [P:Prop]"`, `"fintek"`, `"logla [P:Verb]"`) at runtime.
+- **Deep roots (`root` / `kok`) vs. derivation-preserving stems (`stem` / `govde`):** Deep root extraction maximizes recall (`okuyucular → oku`), whereas derivation-preserving stemming strips inflectional suffixes while keeping derivational meaning intact (**`kulaklığım`** → stem **`kulaklık`** *headphones* vs. root **`kulak`** *ear*; **`gözlükçüler`** → stem **`gözlükçü`** *opticians* vs. root **`gözlük`** *glasses*; **`okuyucular`** → stem **`okuyucu`** *readers* vs. root **`oku`** *read*). `kokek` provides both natively across Rust, Tantivy, Python, and WebAssembly.
+- **Exact Viterbi contextual disambiguation:** Surface forms routinely admit multiple roots or analyses. In `"Kitapları okuyamadım."` (*I couldn't read the books*), `Kitapları` is plural accusative (`kitap+lar+ı`, `A3pl+Acc`) rather than 3rd-person possessive; homographs like **`yüz`** (*face* / *100* / *swim* / *flay*) or **`doğadan`** (`doğa`, *nature*) vs **`doğdu`** (`doğ`, *rise/be born*) are jointly disambiguated across the sentence via exact Viterbi decoding (`Cozumleyici::cumle`).
+- **English-keyboard / ASCII queries (`flexible` / `esnek`):** Users frequently type Turkish search queries without diacritics (**`"yeni urun fiyatlari"`** → `["yeni", "ürün", "fiyat"]`, **`"kitabini"`** → `kitap+ı+nı`, **`"gözluk"`** → `gözlük`, **`"isiktan"`** → `ışık`, **`"kulakligim"`** → root `kulak` / stem `kulaklık`, **`"gonlumuzden"`** → `gönül`). `kokek` resolves ASCII-folded tokens via an indexed `ascii_govdeler` stem table, full Turkish vowel/consonant harmony verification, and surface context restoration—without $2^k$ character branching (`93.16%` on `TrMor2018 <DOC>` `100% ASCII`, and `98.24%` @ `33.4 µs` on `TrMorphTester` hard `k ≥ 7` words).
+- **Unapostrophized foreign & technical terms (OOV):** Real-world developer and product text attaches Turkish case suffixes directly to foreign names (**`"Dockerdan"`** → `docker`, **`"podcastleri"`** → `podcast`). `fallback_root` (`yedek_arama_koku`) strips high-precision Turkish nominal suffix chains while leaving bare technical identifiers (**`"claude"`**, **`"vscode"`**, **`"sqlite"`**, **`"kotlin"`**) intact, and `add_dictionary` (`sozluk_ekle`) registers custom domain roots (`"Togg [P:Prop]"`, `"fintek"`, `"logla [P:Verb]"`) at runtime.
 
-> **Measured note on Turkish Snowball:** Across `163,078` inflected words in `TrMorphTester` (`136,517` unambiguous single-root words), Tantivy's Turkish Snowball stemmer keeps `"bal"` (*honey*) and `"balık"` (*fish*) separate (`99.3%` pair precision / `0.7%` false merges), **yet reduces only `3.0%` of same-root word pairs to a common term—missing `97.0%` of valid morphological matches**.
+> **Measured note on Turkish Snowball:** Across `163,078` inflected words in `TrMorphTester` (`136,531` unambiguous single-root words), Tantivy's Turkish Snowball stemmer maintains `99.3%` pair precision (only `0.7%` false merges), **yet reduces only `3.0%` of same-root word pairs to a common term—missing `97.0%` of valid morphological matches**.
 
 ---
 
 ## Key Highlights & Zero-Dependency WASM Live Demo
 
-- **Zemberek 0.17.1 morphotactic parity:** Exact candidate-set match (`0` extra, `0` missing) across all `163,112` words (`269,957` segmentations) in `TrMorphTester`, plus `1.13M+` generated nominal and verbal forms, at ~137k CPU instructions/word (`perf stat -e instructions:u`, vs `akana-core 0.10` at ~151k).
-- **Dual root conventions:** Deep dictionary roots (`Cozumleyici::cumle`, Oflazer/Zemberek style) optimized for search recall, alongside optional Universal Dependencies lexicalized lemmas (`cumle_lemma`), UPOS tags (`cumle_upos`), joint disambiguation (`cumle_tam`), and derived part-of-speech tracking (`Analiz::son_tur`, e.g., `önem+li`: `Isim → Sifat`).
+- **Zemberek 0.17.1 morphotactic parity:** Exact candidate-set match (`0` extra, `0` missing) across all `163,112` words (`269,957` segmentations) in `TrMorphTester`, plus `1.13M+` generated nominal and verbal forms, at **`139,606.2` (`~139.6k`) CPU instructions/word** (`perf stat -e instructions:u` on `Intel Core i5-11400H` Tiger Lake-H / Willow Cove, `IPC = 1.79`, vs `akana-core 0.11` at `153,058.2` instructions/word, `IPC = 1.49`).
+- **Three indexing granularities:** Deep dictionary roots (`kok` / `root`: **`81.03` 4-dataset micro nDCG@10**; Two-Stage **`81.04`**), derivation-preserving stems (`govde` / `stem`: **`88.01` nDCG@10 on `TQuAD-2`**), and optional Universal Dependencies lexicalized lemmas (`cumle_lemma`), UPOS tags (`cumle_upos`), joint disambiguation (`cumle_tam`), and derived part-of-speech tracking (`Analiz::son_tur`, e.g., `önem+li`: `Isim → Sifat`).
 - **Single-pass segmentation:** `bolutleme::cumle_parcalari`, `parcalar`, and `cumleler` preserve Turkish/TDK abbreviations (`Dr.`, `Prof.`, `T.C.'nin`, `5.'si`), lowercase homograph abbreviations (`bul.`, `öl.`, `kim.`), URLs, emails, and byte/character spans in a single pass.
 - **Clean `MIT OR Apache-2.0` search builds:** Disabling the default `ud` feature (`default-features = false`) strips out `CC BY-SA 4.0` UD weights (`lemma.bin`, `upos.bin`), keeping `kokek` core, `kokek-tantivy`, and `kokek-wasm` 100% `MIT OR Apache-2.0`.
-- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`demo/kokek_wasm.wasm`: **2,324,515 bytes / ~2.22 MB**, **gzip 1,263,618 bytes / ~1.21 MB**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (comparing exact match, Turkish Snowball, and `kokek` side by side on live queries), or run it locally:
+- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`demo/kokek_wasm.wasm`: **3,659,177 bytes / ~3.49 MB**, **`gzip -9`: 2,492,186 bytes / ~2.38 MB**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (comparing exact match, Turkish Snowball, and `kokek` in both deep-root and derivation-preserving stem modes), or run it locally:
 
 ```bash
 ./tools/wasm.sh && python3 -m http.server -d demo 8080
@@ -43,7 +45,7 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 
 ## Quickstart
 
-> **API Naming Note:** All crate, Python, and JS/TS identifiers retain their canonical Turkish names (`Cozumleyici`, `cumle`, `esnek`, `kaydet`, `yukle`, etc.). Inline comments below map each call to English.
+> **Bilingual API Note:** Python (`kokek`) and WebAssembly/JS/TS (`kokek-wasm`) provide an **idiomatic English primary API** (`Analyzer`, `load`, `analyze_text` / `analyzeText`, `root`, `stem`, `search_roots_batch` / `searchRoots`, `search_stems_batch` / `searchStems`) while retaining 100% backward-compatible Turkish aliases (`Cozumleyici`, `yukle`, `aramaTerimleri`, etc.). Rust crates (`kokek`, `kokek-tantivy`) use canonical Turkish identifiers documented inline below.
 
 ### 1. Rust (`kokek`)
 
@@ -51,7 +53,7 @@ For search indexing or applications requiring pure `MIT OR Apache-2.0` licensing
 
 ```toml
 [dependencies]
-# Pure MIT OR Apache-2.0 build (dictionary + morphotactics + deep-root disambiguator):
+# Pure MIT OR Apache-2.0 build (dictionary + morphotactics + exact-Viterbi disambiguator):
 kokek = { version = "0.1", default-features = false }
 
 # Default build (adds `cumle_lemma`, `cumle_upos`, `cumle_tam` with CC BY-SA 4.0 UD models):
@@ -64,14 +66,32 @@ let mut c = kokek::Cozumleyici::new(); // Load analyzer + embedded dictionary
 // Add custom runtime dictionary entries (Zemberek .dict format):
 c.sozluk_ekle("Togg [P:Prop]\nfintek\nlogla [P:Verb]");
 
-// Inspect all morphological candidates and derived POS (`Isim` -> `Sifat`):
-for a in c.cozumle("önemli") {
-    println!("{} ({:?} -> {:?})", a.bolutleme(), a.tur, a.son_tur());
+// Inspect candidates, deep root (`kok`), derivation-preserving stem (`govde`), & derived POS:
+for a in c.cozumle("kulaklığım") {
+    println!(
+        "{} | root={} stem={} ({:?} -> {:?})",
+        a.bolutleme(),
+        a.kok,
+        a.govde(),
+        a.tur,
+        a.son_tur()
+    );
 }
+assert_eq!(c.kok("kulaklığım"), "kulak");
+assert_eq!(c.govde("kulaklığım"), "kulaklık");
 
-// Contextual disambiguation with English-keyboard / ASCII tolerance (`cumle_esnek`):
-let esnek = c.cumle_esnek(&["Ogrencilerimiz", "kitabini", "isikta", "okudu", "."]);
-assert_eq!(esnek[1].as_ref().unwrap().kok, "kitap"); // "kitabini" -> root "kitap"
+// Exact Viterbi disambiguation with English-keyboard / ASCII tolerance (`cumle_esnek`):
+let esnek = c.cumle_esnek(&["Gozlukculer", "kulakligimi", "isikta", "onardi", "."]);
+assert_eq!(esnek[0].as_ref().unwrap().kok, "gözlük");
+assert_eq!(esnek[0].as_ref().unwrap().govde(), "gözlükçü");
+assert_eq!(esnek[1].as_ref().unwrap().kok, "kulak");
+assert_eq!(esnek[1].as_ref().unwrap().govde(), "kulaklık");
+assert_eq!(c.kok_esnek("kitabini"), "kitap");
+assert_eq!(c.kok_esnek("gözluk"), "gözlük");
+assert_eq!(
+    c.cumle_esnek(&["yeni", "urun", "fiyatlari"]).iter().map(|o| o.as_ref().unwrap().kok.as_str()).collect::<Vec<_>>(),
+    ["yeni", "ürün", "fiyat"]
+);
 
 // High-precision OOV suffix stripping for unapostrophized technical terms:
 assert_eq!(kokek::yedek_arama_koku("Dockerdan"), "docker");
@@ -80,11 +100,11 @@ assert_eq!(kokek::yedek_arama_koku("claude"), "claude"); // bare ASCII identifie
 
 ### 2. Tantivy (`kokek-tantivy`)
 
-`kokek-tantivy` (`MIT OR Apache-2.0`, built with `default-features = false`) provides three indexing and query modes for Tantivy `0.27`:
+`kokek-tantivy` (`MIT OR Apache-2.0`, built with `default-features = false`) provides both **deep-root** and **derivation-preserving stem** indexing and query modes for Tantivy `0.27`:
 
-1. **Disambiguated single root (`kaydet`, default):** Emits one contextually disambiguated root per token (plus `yedek_arama_koku` for OOV words like `"Dockerdan" → docker`); works directly with phrase queries (`"devlet bakanlığı"`) and `QueryParser::for_index`.
-2. **Two-stage all-roots (`kaydet_iki_asamali` + `sorgu_ayristirici`):** Indexes all valid morphological and OOV root candidates at the same token position and queries with a single root for maximum recall (`100%`).
-3. **ASCII-tolerant query parser (`sorgu_ayristirici_esnek`):** Matches both standard Turkish queries and ASCII-typed queries (`"isiktan"`, `"yeni gozluk"`, `"bakanligin"`) against either single-root or two-stage indexes.
+1. **Disambiguated single root (`kaydet`) & derivation-preserving stem (`kaydet_govde`):** Emits one exact-Viterbi disambiguated root (`kulaklığım → kulak`) or derivation-preserving stem (`kulaklığım → kulaklık`, `okuyucular → okuyucu`) per token, plus `yedek_arama_koku` for OOV words (`"Dockerdan" → docker`); works directly with phrase queries and `QueryParser::for_index`.
+2. **Two-stage all-roots / all-stems (`kaydet_iki_asamali` / `kaydet_govde_iki_asamali`):** Indexes all valid morphological and OOV root/stem candidates at the same token position and queries with a single term (`sorgu_ayristirici` / `sorgu_ayristirici_govde`) for maximum recall (`100%`).
+3. **ASCII-tolerant query parsers (`sorgu_ayristirici_esnek` / `sorgu_ayristirici_govde_esnek`):** Match both standard Turkish queries and ASCII-typed queries (`"yeni urun fiyatlari"`, `"isiktan"`, `"kulakligim"`, `"gözluk"`, `"kitabini"`, `"bakanligin"`) against single-term or two-stage indexes.
 
 ```rust
 use tantivy::collector::TopDocs;
@@ -102,37 +122,37 @@ fn main() -> tantivy::Result<()> {
     let baslik = sb.add_text_field("baslik", STORED);
     let index = Index::create_in_ram(sb.build());
 
-    // Register single-root contextual analyzer (or `kaydet_iki_asamali(&index)` for all-roots):
-    kokek_tantivy::kaydet(&index);
+    // Register derivation-preserving stem analyzer (or `kaydet(&index)` for deep roots):
+    kokek_tantivy::kaydet_govde(&index);
 
     let mut writer = index.writer(50_000_000)?;
     writer.add_document(doc!(
-        baslik => "Circular",
-        metin => "Parlak ışıktan sonra devlet bakanlığı yeni açıklama yaptı."
+        baslik => "Service Note",
+        metin => "Parlak ışıktan sonra gözlükçüler kablosuz kulaklığımı onardı."
     ))?;
     writer.commit()?;
 
     // Parse queries with English-keyboard / ASCII tolerance (`esnek`):
-    let parser = kokek_tantivy::sorgu_ayristirici_esnek(&index, vec![metin]);
+    let parser = kokek_tantivy::sorgu_ayristirici_govde_esnek(&index, vec![metin]);
     let reader = index.reader()?;
     let searcher = reader.searcher();
 
-    let query = parser.parse_query("isiktan bakanligin")?; // Matches "ışıktan" & "bakanlığı"
+    let query = parser.parse_query("isiktan kulakligim")?; // Matches "ışıktan" & "kulaklığımı"
     let hits = searcher.search(&query, &TopDocs::with_limit(5).order_by_score())?;
     assert_eq!(hits.len(), 1);
     Ok(())
 }
 ```
 
-**Measured Tantivy Retrieval (`cargo run --release -p kokek-tantivy --example kiyas`):**
+**Measured Tantivy Retrieval (`cargo run --release -p kokek-tantivy --example kiyas`, `Intel Core i5-11400H`):**
 
-- **Standard Turkish queries (`25` queries):** `kokek` single-root **`24/25`** (`96.0%` recall, `100.0%` precision) · `kokek` two-stage **`25/25`** (`100.0%` recall, `92.6%` precision) vs Tantivy Turkish `Snowball` **`17/25`** (`68.0%` recall, `94.4%` precision; misses verbal inflections like `okumak ↛ okuyamadı` and uppercase `Irmak → irmak`).
+- **Standard Turkish queries (`25` queries):** `kokek` single-root **`24/25`** (`96.0%` recall, `100.0%` precision; `148,896` docs/s, `532,591` words/s) · `kokek` two-stage **`25/25`** (`100.0%` recall, `92.6%` precision; `447,894` docs/s, `1,602,082` words/s) vs Tantivy Turkish `Snowball` **`17/25`** (`68.0%` recall, `94.4%` precision; `328,345` docs/s, `1,174,467` words/s; misses verbal inflections like `okumak ↛ okuyamadı` and uppercase `Irmak → irmak`).
 - **ASCII / English-keyboard queries (`14` queries):** `kokek` (`esnek`) **`14/14` (`100.0%` recall, `100.0%` precision)** vs Tantivy Turkish `Snowball` **`5/14` (`35.7%`)**.
-- **`TrMorphTester` lexicon benchmark (`examples/kume_kiyas`, `163,078` words):** `kokek` reaches **`100.0% / 100.0%`** pair recall/precision on `136,517` single-root words and **`85.4%`** (`secimli`, ~50k words/s) / **`100.0%`** (`iki aşamalı`, ~57k words/s) gold root coverage across all words, vs `Snowball` **`3.0%`** same-root pair recall (`99.3%` precision).
+- **`TrMorphTester` lexicon benchmark (`examples/kume_kiyas`, `163,078` words):** `kokek` reaches **`100.0% / 100.0%`** pair recall/precision on `136,531` single-root words and **`85.4%`** (`secimli`, `47,629` words/s) / **`100.0%`** (`iki aşamalı`, `53,718` words/s) gold root coverage across all words, vs `Snowball` **`3.0%`** same-root pair recall (`99.3%` precision, `523,005` words/s).
 
 ### 3. Python (`kokek`)
 
-Built with PyO3 (`abi3`, Python ≥ 3.10) and embedded PEP 561 `.pyi` stubs (`mypy --strict` clean). All calls release the GIL (`Cozumleyici` is thread-safe), `metin_toplu` / `arama_kokleri_toplu` process entire corpora in a single GIL-release pass, and `arama_kokleri` / `kok` bypass UD/UPOS tagging for high-throughput BM25, RAG, and `SQLite FTS5` indexing while preserving term frequency (`TF`):
+Built with PyO3 (`abi3`, Python ≥ 3.10) and embedded PEP 561 `.pyi` stubs (`mypy --strict` clean). All calls release the GIL (`Analyzer` is thread-safe), `analyze_text_batch` / `search_roots_batch` / `search_stems_batch` process entire corpora in a single GIL-release pass (`195,744` root tokens/s / `196,077` stem tokens/s on `TrMor2018 <DOC>`, `i5-11400H` single-core; `analyze_text`: `94,497` tok/s; single-word `analyze`: `79,350` words/s, `106.8 ms` load vs `akana 0.11.0`: `57,015` words/s, `85,363` tok/s, `60.4 ms`), and `search_roots` / `search_stems` / `root` / `stem` bypass UD/UPOS tagging for high-throughput BM25, RAG, and `SQLite FTS5` indexing while preserving term frequency (`TF`):
 
 ```bash
 maturin build --release --manifest-path python/Cargo.toml -o target/wheels
@@ -140,86 +160,90 @@ maturin build --release --manifest-path python/Cargo.toml -o target/wheels
 
 ```python
 import sqlite3
-import kokek
+from kokek import Analyzer, fallback_root
 
 # Initialize with optional custom dictionary entries:
-c = kokek.Cozumleyici(sozluk="Trendyol [P:Prop]\nTogg [P:Prop]\nfintek")
+a = Analyzer(dictionary="Trendyol [P:Prop]\nTogg [P:Prop]\nfintek")
 
-# 1. Full sentence segmentation, contextual root, UD lemma, UPOS & O(1) char spans:
-text = "Kitapları okuyamadım. Ankara'ya 1923'te gittik."
-for sent in c.metin(text):
-    for k in sent:
-        assert text[k.bas:k.son] == k.metin  # Exact Python character offsets
-        print(k.metin, k.kok, k.lemma, k.upos, k.analiz.bolutleme if k.analiz else None)
+# 1. Full sentence segmentation, contextual root, stem, UD lemma, UPOS & O(1) char spans:
+text = "Gözlükçüler kulaklığımı onardı. Ankara'ya 1923'te gittik."
+for sent in a.analyze_text(text):
+    for tok in sent:
+        assert text[tok.start:tok.end] == tok.text  # Exact Python character offsets
+        print(tok.text, tok.root, tok.stem, tok.lemma, tok.upos)
 
-# 2. GIL-free batch processing for multi-document NLP & BM25 corpora:
-nlp_docs = c.metin_toplu(["Doğadan ilham aldı.", "Cumhuriyet 1923'te kuruldu."])
-bm25_tokens = c.arama_kokleri_toplu(
-    ["Dockerdan konteyner indirdik, kitabı okuduk.", "Yeni gözlük aldı."]
-)  # Fast contextual roots + OOV fallback, preserving order & TF (e.g. for bm25s / rank-bm25)
+# 2. Deep root (`root`) vs. derivation-preserving stem (`stem`) + GIL-free batch BM25 streams:
+assert a.root("kulakligim", flexible=True) == "kulak"
+assert a.stem("kulakligim", flexible=True) == "kulaklık"
+assert fallback_root("Dockerdan") == "docker"
 
-# 3. Single-term search root (`kok`), OOV helper, & SQLite FTS5 with ASCII query tolerance:
-assert c.kok("kitaplarımızdan") == "kitap"
-assert c.kok("isiktan", esnek=True) == "ışık"
-assert kokek.yedek_arama_koku("Dockerdan") == "docker"
+docs = ["Dockerdan konteyner indirdik, kitabı okuduk.", "Okuyucular yeni kulaklığımı beğendi."]
+bm25_roots = a.search_roots_batch(docs)  # ~195.7k tok/s
+bm25_stems = a.search_stems_batch(docs)  # ~196.1k tok/s (preserves "okuyucu", "kulaklık")
 
+# 3. SQLite FTS5 with derivation-preserving stems + ASCII query tolerance:
 db = sqlite3.connect(":memory:")
-db.execute("CREATE VIRTUAL TABLE docs USING fts5(ozgun, kokler, tokenize='unicode61')")
-doc = "Parlak ışıktan yeni gözlük aldı."
-db.execute("INSERT INTO docs VALUES (?, ?)", (doc, " ".join(c.arama_kokleri(doc))))
-query = " ".join(c.arama_kokleri("isiktan yeni gozluk", esnek=True))  # -> "ışık yeni gözlük"
-hits = db.execute("SELECT ozgun FROM docs WHERE kokler MATCH ? ORDER BY bm25(docs)", (query,)).fetchall()
+db.execute("CREATE VIRTUAL TABLE docs USING fts5(raw_text, stems, tokenize='unicode61')")
+doc = "Parlak ışıktan sonra gözlükçüler kulaklığımı onardı."
+db.execute("INSERT INTO docs VALUES (?, ?)", (doc, " ".join(a.search_stems(doc))))
+query = " ".join(a.search_stems("isiktan kulakligim", flexible=True))  # -> "ışık kulaklık"
+hits = db.execute("SELECT raw_text FROM docs WHERE stems MATCH ? ORDER BY bm25(docs)", (query,)).fetchall()
 assert len(hits) == 1
 ```
 
-See [python/README.md](python/README.md) for full `bm25s`, `rank-bm25`, and `SQLite FTS5` recipes.
+See [python/README.md](python/README.md) for `bm25s` / `rank-bm25` / `SQLite FTS5` recipes and the complete English ↔ Turkish alias reference.
 
 ### 4. WebAssembly / JS & TS (`kokek-wasm`)
 
-Zero `wasm-bindgen` and zero runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`) and compiled binary (`kokek_wasm.wasm`):
+Zero `wasm-bindgen` and zero runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`) and compiled binary (`kokek_wasm.wasm`: **3,659,177 bytes / ~3.49 MB**, **`gzip -9`: 2,492,186 bytes / ~2.38 MB**):
 
 ```js
-import { yukle } from "kokek-wasm"; // or "./wasm/kokek.js" in static browser setups
+import { load } from "kokek-wasm"; // or "./wasm/kokek.js" in static browser setups (alias: `yukle`)
 
 // Load WASM + dictionary (auto-resolves bundled kokek_wasm.wasm in Node.js / bundlers):
-const c = await yukle(undefined, {
-  sozluk: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
+const a = await load(undefined, {
+  dictionary: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
 });
 
-// Full contextual disambiguation with ASCII keyboard tolerance (`esnek: true`):
-const analysis = c.metin("Ogrencilerimiz kitabini isikta okudu.", { esnek: true });
+// Full contextual disambiguation with ASCII keyboard tolerance (`flexible: true`):
+const analysis = a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true });
+console.log(a.searchRoots("yeni urun fiyatlari", { flexible: true })); // -> ["yeni", "ürün", "fiyat"]
 
-// Deduplicated roots (`kokler`), TF-preserving BM25 stream (`aramaTerimleri`), & raw UTF-8 `kok`:
-console.log(c.kokler("Kitap aldı, kitabı okudu."));          // -> ["kitap", "al", "oku"]
-console.log(c.aramaTerimleri("Kitap aldı, kitabı okudu."));  // -> ["kitap", "al", "kitap", "oku"]
-console.log(c.kok("isiktan", { esnek: true }));              // -> "ışık" (`...` -> null)
+// Deep roots vs. derivation-preserving stems (TF-preserving streams & raw UTF-8 single terms):
+console.log(a.roots("Kitap aldı, kitabı okudu."));              // -> ["kitap", "al", "oku"]
+console.log(a.searchRoots("Kitap aldı, kitabı okudu."));        // -> ["kitap", "al", "kitap", "oku"]
+console.log(a.searchStems("Gözlükçüler kulaklığımı onardı."));  // -> ["gözlükçü", "kulaklık", "onar"]
+console.log(a.root("kulakligim", { flexible: true }));          // -> "kulak"
+console.log(a.stem("kulakligim", { flexible: true }));          // -> "kulaklık"
 
-// One-liner hooks for MiniSearch (contextual BM25 indexing + ASCII-tolerant queries):
+// One-liner hooks for MiniSearch (contextual stem BM25 indexing + ASCII-tolerant queries):
 const miniSearch = new MiniSearch({
-  fields: ["baslik", "icerik"],
-  tokenize: (text) => c.aramaTerimleri(text),                               // Preserves TF & context
-  searchOptions: { tokenize: (q) => c.aramaTerimleri(q, { esnek: true }) }, // ASCII query support
-  // Or single-term raw UTF-8 stemmer hook: processTerm: (term) => c.kok(term)
+  fields: ["title", "body"],
+  tokenize: (text) => a.searchStems(text),                                  // Preserves TF & derivations
+  searchOptions: { tokenize: (q) => a.searchStems(q, { flexible: true }) }, // ASCII query support
+  // Or single-term raw UTF-8 hook: processTerm: (term) => a.stem(term)
 });
 
 // One-liner custom tokenizer hook for Orama (`@orama/orama`):
 const oramaDb = await create({
-  schema: { baslik: "string", icerik: "string" },
+  schema: { title: "string", body: "string" },
   components: {
     tokenizer: {
       language: "turkish",
       normalizationCache: new Map(),
-      tokenize: (text) => c.aramaTerimleri(text, { esnek: true }),
+      tokenize: (text) => a.searchStems(text, { flexible: true }),
     },
   },
 });
 ```
 
-See [wasm/README.md](wasm/README.md) for complete `MiniSearch`, `Orama`, and `FlexSearch` integration snippets, and **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** for the live in-browser WASM showcase.
+See [wasm/README.md](wasm/README.md) for complete `MiniSearch`, `Orama`, and `FlexSearch` integration snippets plus English ↔ Turkish aliases, and **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** for the live in-browser WASM showcase.
 
 ---
 
 ## Benchmarks & Evaluation
+
+All latency, memory, and throughput measurements were collected on an **11th Gen Intel Core i5-11400H** (**Tiger Lake-H / Willow Cove**, single-core pinned via `taskset -c 5`), with GPU neural baselines evaluated on an **NVIDIA GeForce RTX 3050 Laptop GPU**.
 
 ### 1. Zemberek 0.17.1 Candidate-Set Parity (`tools/altin-veri.sh`)
 
@@ -233,97 +257,163 @@ Per-word candidate-set equivalence measured directly against `Zemberek 0.17.1` (
 | Verb derivation (generator, 200 roots) | 166,391 | 255,575 | 0 | 0 |
 | Closed classes (roots × suffix patterns, `tools/kapali_aday.py`) | 88,515 | 11,350 | 0 | 7 (`#111` circumflex) |
 | `TrMor2018` unique corpus words (real text) | 77,409 | 110,467 | 16 | 8 |
-| Numeric tokens (number × suffix, `tools/sayi_aday.py`; corpus tokens) | 23,315 | 5,700 | 5 | 15 |
+| Numeric tokens (number × suffix, `tools/sayi_aday.py`; corpus tokens) | 23,315 | 5,700 | 5 | 16 |
 
 - Parity also holds at `100%` on larger generated sweeps (`2.17M` verbs, `620k` nouns, `482k` verb derivations), except for Zemberek's own generator/analyzer asymmetry on `âdemelma…` (`184` forms generated by Zemberek's generator that its own analyzer rejects).
+- Hardware efficiency (`perf stat -e instructions:u` on `Intel Core i5-11400H` Tiger Lake-H / Willow Cove, single-core `taskset -c 5`, net of dictionary load): across `163,112` `TrMorphTester` words, **`139,606.2` (`~139.6k`) instructions/word** (`78,089.4` cycles/word, **`IPC = 1.79`**, `57,252` words/s), vs `akana-core 0.11` at **`153,058.2` instructions/word** (`102,664.9` cycles/word, **`IPC = 1.49`**, `43,485` words/s). Across `TrMor2018 <DOC>` sentences (`2,905` sentences, `40,644` total tokens): `kokek` runs at **`36,609.1` instructions/token** (`IPC = 1.43`, `176,704` tok/s) vs `akana-core 0.11` at `61,519.4` instructions/token (`IPC = 1.35`, `97,230` tok/s).
 - Remaining corpus diffs are single-letter apostrophe forms (`O'nu`, `Z'ye`, not split by Zemberek's tokenizer), OOV circumflex proper nouns (`Mevlânâ'nın`), and `#111` (`hâlâ ≠ hal+a`, our sole intentional divergence from Zemberek 0.17.1).
-- *Note:* This table measures compatibility with Zemberek 0.17.1's candidate lattice, not independent linguistic accuracy.
 
 ### 2. Contextual Morphological Disambiguation (`TrMor2018`)
 
 Evaluated on `TrMor2018` (`ai-ku`, MIT; Oflazer gold analyses: `34,673` sentences, `379,525` alphabetic tokens, `77,409` unique words; `python3 kiyas/olc.py`):
 
-- **Primary document split (`<DOC>` index `% 10 == 9`, `32,784` tokens — zero intra-document context leakage):**
-  Selected root accuracy: **`95.81%`** · Full morphological reading (root + POS + entire morpheme sequence): **`93.55%`**.
-- **Sentence split (`BOLME=cumle`, sentence index `% 10 == 9`, `37,720` tokens):**
-  Selected root accuracy: **`96.81%`** · Full morphological reading: **`94.40%`**.
+- **Primary document split (`<DOC>` index `% 10 == 9`, `32,784` tokens, `2,905` sentences — zero intra-document context leakage):**
+  Exact Viterbi selected root accuracy: **`95.87%`** · LCS-aligned full morphological reading: **`93.63%`** (strict exact tag chain: **`90.63%`**; `cumle_acgozlu` greedy: `95.85%` root).
+- **Sentence split (`BOLME=cumle`, sentence index `% 10 == 9`, `37,720` tokens — `+1.01` pt optimistic shift from intra-document leakage):**
+  Exact Viterbi selected root accuracy: **`96.88%`** (`cumle_acgozlu` greedy: `96.85%`).
 
-Competitor comparison on the `37,720`-token sentence test split (single-core `taskset` throughput and RSS measured on 2026-11-08; `kokek` accuracy reflects current `data/secim.bin`):
+Single-core (`taskset -c 5`, `Intel Core i5-11400H`) `TrMor2018` comparison (`deney1_morfoloji` full run + isolated warm-cache/uncached JVM pass):
 
-| Tool | Coverage | Gold Root in Candidates | Selected Root Correct (Sentence Split) | Words/sec | Tokens/sec (in Sentence) | Load Time | Memory (RSS) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **kokek** | 98.89% | 97.09% | **96.81%** (`<DOC>` split: **95.81%**) | **87,271** | **~60k–105k** | 94 ms | 58 MB |
-| `Zemberek 0.17.1` (Java) | 98.89% | 97.09% | 93.96% | 47,345 | 21,267 | 1,313 ms | 251 MB |
-| `akana-core 0.10` (Rust) | 98.88% | 96.92% | 92.89% | 59,775 | 76,503 | 69 ms | 54 MB |
-| `zeyrek` (Python, sample) | 98.45% | 97.07% | 86.72% | 663 | 981 | 1,812 ms | 149 MB |
-| `zemberek-python` (sample) | 99.79% | 99.48% | n/a | 1,291 | 256 | 5,264 ms | 198 MB |
+| Tool | Coverage | Oracle Ceiling | Selected Root (`<DOC>` Leak-Free) | Selected Root (Sentence Split) | Words/sec (`<DOC>`) | Tokens/sec (in Sentence) | Load Time | Memory (RSS) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **kokek (Exact Viterbi, in-domain `secim.bin`)** | 98.88% | 97.09% | **95.87%** (93.63% aligned / 90.63% strict) | **96.88%** | **101,988** *(iso: 107,304)* | **180,640** *(iso: 213,019)* | 88 ms | 66 MB *(79 MB)* |
+| **kokek (`cumle_acgozlu`)** | 98.88% | 97.09% | 95.85% | 96.85% | 100,141 | **188,167** | 110 ms | 66 MB |
+| **kokek (`UD zero-shot`, out-of-domain weights)** | 98.88% | 97.09% | **93.01%** | 92.91% | **104,325** | 170,773 | 88 ms | 66 MB |
+| `Zemberek 0.17.1` (Java, uncached / cached) | 98.89% | 97.09% | 93.61% | 93.96% | 61,387 / 42,185 | 27,934 / 26,845 | 996 / 1,181 ms | 247 / 278 MB |
+| `akana-core 0.11` (Rust) | 98.88% | 96.92% | 92.93% | 92.89% | 72,890 | 101,104 | 54 ms | 54 MB |
+| `Zemberek 0.18.0` (Java, Viterbi, uncached / cached) | 98.90% | 97.11% | 92.65% | 92.92% | 74,147 / 49,845 | 26,341 / 25,562 | 1,073 / 1,174 ms | 259 / 338 MB |
+| `Zemberek 0.18.0 ignoreDiacritics` *(clean / 100% ASCII)* | 98.73% / 98.66% | 96.68% / 95.85% | 90.95% / 89.53% | — | 50,298 / 31,908 *(cached)* | 18,325 / 19,512 *(cached)* | 1,269 / 1,237 ms | 323 / 355 MB |
 
-> **Training-Scope Transparency (`data/secim.bin`, ~800 KB, MIT):** `kokek`'s averaged perceptron disambiguator is trained on the document-level `TrMor2018` `<DOC>` training split (`% 10 < 8`, with the `handtagged` subset strictly excluded via lock). `Zemberek 0.17.1` and `akana-core 0.10` ship their own external models and were not trained on `TrMor2018`; **`kokek` therefore holds an in-domain advantage on `TrMor2018`**. Candidate-lattice oracle ceiling on the test split is `97.01%` (remaining gap is primarily Oflazer vs. Zemberek root convention differences such as `uygulama`/`yönetici` vs. `uygula`/`yönet`).
+> **Training-Scope Transparency & Out-of-Domain `UD zero-shot` Control (`data/secim.bin`, ~1.99 MB, MIT):** `kokek`'s structured Viterbi averaged perceptron disambiguator is trained on the document-level `TrMor2018` `<DOC>` training split (`% 10 < 8`, with `handtagged` strictly excluded via lock). `Zemberek 0.17.1`, `Zemberek 0.18.0`, and `akana-core 0.11` ship their own external models and were not trained on `TrMor2018`; **`kokek` therefore holds an in-domain advantage on `TrMor2018`** (`95.87%`, $p < 10^{-37}$). When we run the **exact same `kokek` analyzer and lexicon with out-of-domain UD weights (`kokek UD zero-shot`)**, `<DOC>` root accuracy is **`93.01%`**—statistically tied with `akana-core 0.11` (`92.93%`) and outperforming `Zemberek 0.18.0` (`92.65%`, Holm $p < 10^{-4}$). In single-core `taskset -c 5` `<DOC>` throughput, `kokek` runs at **`180,640–213,019` sent tok/s (`101,988–107,304` word/s, `88–106 ms`, `66–79 MB` RSS)**—**`6.8×–8.3×` faster** than both warm-cache `Zemberek 0.18.0` (**`25,562–26,273` tok/s, `336–338 MB` RSS**) and uncached `Zemberek 0.18.0` (**`25,773–26,341` tok/s, `259–313 MB` RSS**), as well as `Zemberek 0.18.0 ignoreDiacritics` (warm-cache `19,512` tok/s / `355 MB`, uncached `18,325` tok/s / `323 MB`).
 
-### 3. Universal Dependencies Lemma (`UD_Turkish`)
+### 3. Flexible ASCII / English-Keyboard Tolerance (`TrMor2018 <DOC>` & `TrMorphTester k ≥ 7`)
 
-Full UD test splits (`40,738` tokens, `LEMMA` column; `python3 kiyas/olc.py ud veri/ud/<name>-test.conllu`):
+- **Clean vs. `100% ASCII` (`TrMor2018 <DOC>`, `32,784` tokens):** `kokek (+flexible)` preserves **`95.77%`** accuracy on clean Turkish (only **`0.16%`** clean root corruption) and recovers **`93.16%`** on `100% ASCII` (`90.36%` on diacritic-bearing tokens; **`85.19%`** on `k ≥ 7`), accurately handling short and homograph ASCII forms (`"yeni urun fiyatlari"` → `["yeni", "ürün", "fiyat"]`, `"kitabini"` → `kitap`, `"gözluk"` → `gözlük`). Baselines on the same split:
+  - `Zemberek 0.18.0 + GPA Deasciifier`: `91.68%` clean (`1.02%` corruption) → `91.64%` ASCII-100 (`77.78%` on `k ≥ 7`).
+  - `akana-core 0.11 + Deasciifier`: `92.76%` clean → `91.20%` ASCII-100 (`57.04%` on `k ≥ 7`).
+  - `Zemberek 0.18.0 ignoreDiacritics`: `90.95%` clean (corrupts `462` / **`3.033%`** of clean diacritic-bearing tokens, e.g., `üç → uç`, `iş → is`) → `89.53%` ASCII-100 (`77.78%` on `k ≥ 7`).
+  - Non-tolerant (`100% ASCII`): standard `kokek` `51.63%`, standard `Zemberek 0.18.0` `50.37%`.
+- **Hard `k ≥ 7` ambiguity slice (`TrMorphTester 163k`, `39,325` words with ≥7 ASCII-ambiguous letters, mean `k = 7.99`):** `kokek (+flexible)` maintains **`100.0%` candidate coverage and `98.24%` ASCII root recovery** at **`33.4 µs`/word** (`kok_esnek`: `33.41 µs`, `cozumle_ascii`: `21.31 µs`), whereas `akana-core 0.11 + Deasciifier` (capped at 64 combinations) drops to **`51.42%`** (`13.36%` at `k ≥ 10`) at **`475.8 µs`/word** (`475.81 µs`); `Zemberek 0.18.0 ignoreDiacritics` runs in `37.10 / 45.01 µs` while corrupting `3.033%` of clean diacritic tokens.
 
-| Selected Lemma Accuracy | BOUN | IMST *(unseen / out-of-domain)* | Kenet | Penn | Weighted Total / 4-Set Macro Avg |
-|---|---:|---:|---:|---:|---:|
-| **kokek (`lemma`, `data/lemma.bin`)** | **93.91%** | **95.12%** | **93.15%** | **94.13%** | **93.90%** / **94.08%** |
-| `kokek` (deep root, `TrMor` model) | 92.13% | 93.58% | 89.40% | 88.28% | — |
-| `akana-core 0.10` | 91.22% | 93.58% | 90.34% | 91.68% | — |
-| `Zemberek 0.17.1` | 91.92% | 93.10% | 89.84% | 88.05% | — |
+### 4. Universal Dependencies 2.18 Full Test (`40,738` Lemma / `49,637` UPOS) & Neural Baselines (`Stanza`, `Trankit`)
 
-Cross-ecosystem benchmark on the shared first 300 test sentences per dataset (`HEPSI_ORNEK=1 python3 kiyas/olc.py ...`; UD evaluates lexicalized `LEMMA`, TrMor evaluates Oflazer deep root; measured 2026-11-08):
+`data/lemma.bin` (~1.66 MB, `CC BY-SA 4.0`) and `data/upos.bin` (~1.49 MB, `CC BY-SA 4.0`) were trained **exclusively on `BOUN`, `Kenet`, and `Penn`** train/dev splits (`IMST` and `handtagged` are locked out by `assert!` at training time; **`UD_Turkish-IMST` is completely unseen / out-of-domain**). Conversely, `Stanza 1.15.0` (`tr/imst`, pretokenized) and `Trankit 1.1` (`turkish` `xlm-roberta-base`) are trained on `IMST` (`i5-11400H` `taskset -c 5` & `RTX 3050` GPU):
 
-| Tool | BOUN | IMST | Kenet | Penn | UD Total (`10,101` tok) | TrMor (`2,334` tok) |
-|---|---:|---:|---:|---:|---:|---:|
-| **kokek (`lemma`, 11-08)** | **94.40%** | **94.97%** | **92.41%** | **92.41%** | **93.57%** | 91.35% |
-| `kokek` (deep root, 11-08) | 91.73% | 92.72% | 88.68% | 88.38% | 90.42% | 96.40% |
-| `VNLP 0.2.4` (`evaluate=True`) | 91.82% | 92.45% | 89.55% | 91.40% | 91.27% | **97.43%** |
-| `akana-core 0.10` | 90.78% | 93.14% | 89.77% | 90.39% | 90.94% | 93.14% |
-| `Zemberek 0.17.1` | 91.43% | 92.77% | 89.44% | 87.88% | 90.43% | 94.56% |
-| `zemberek-python` | 91.40% | 92.72% | 89.44% | 87.88% | 90.41% | 94.52% |
-| `Stanza 1.15` (IMST model) | 90.81% | 92.77% | 87.07% | 85.41% | 89.08% | 88.39% |
-| `zeyrek` | 83.65% | 87.41% | 83.72% | 80.97% | 83.90% | 87.15% |
-| `Trankit 1.1` (IMST model) | 79.22% | 90.85% | 75.94% | 76.40% | 80.26% | 77.55% |
-| `spaCy tr_core_news_md` | 81.82% | 77.30% | 77.33% | 80.24% | 79.32% | 78.45% |
-| `lemmaturk 0.1` | 77.56% | 80.23% | 79.36% | 70.91% | 77.17% | 75.32% |
-| `trnlp 0.2.3` | 74.98% | 77.53% | 78.53% | 71.13% | 75.63% | 76.09% |
+| System | Hardware / Regime | Lemma (4-Set Micro) | IMST Lemma *(unseen by kokek)* | UPOS (4-Set Micro) | IMST UPOS | Throughput (tok/s) | Speedup (`kokek`) | Memory (RSS) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **kokek (`cumle_tam`, clean)** | 1-CPU (`i5-11400H`) | **93.90%** *(macro 94.08%)* | **95.12%** | **91.36%** *(macro 91.33%)* | 90.09% | **92,589** | baseline | **81.7 MB** |
+| **kokek (`cumle_tam +flexible`, clean)** | 1-CPU (`i5-11400H`) | 93.70% | 95.00% | 91.27% | 90.00% | 84,103 | baseline | 81.9 MB |
+| **kokek (`cumle_tam +flexible`, 100% ASCII)** | 1-CPU (`i5-11400H`) | **91.34%** | **92.58%** | **90.90%** | 89.60% | **47,552** | `110.1x` vs Stanza CPU | **79.5 MB** |
+| `Stanza 1.15.0` (`imst` model) | 1-CPU (`i5-11400H`) | 89.54% | 93.28% | 87.91% | 93.15% | 432.0 | **`214.3x`** *(flex: `194.7x`)* | 2,321.8 MB |
+| `Stanza 1.15.0` (`imst` model, clean / ASCII) | RTX 3050 GPU | 89.54% / 58.57% | 93.28% / 60.60% | 87.91% / 85.05% | 93.15% / 89.09% | 4,018.3 / 3,335.1 | **`23.0x`** *(flex: `20.9x`)* | 1,720.7 MB |
+| `Trankit 1.1` (`turkish` IMST, XLM-R, clean / ASCII) | RTX 3050 GPU | 80.25% / 49.22% | 90.87% / 52.96% | 86.27% / 82.97% | **94.35%** / 88.10% | 4,275.1 / 4,005.7 | **`21.7x`** *(flex: `19.7x`)* | 2,545.9 MB |
+| `Trankit 1.1` (`turkish` IMST, IMST-only) | 1-CPU (`i5-11400H`) | — | 90.87% *(IMST only)* | — | **94.36%** | 150.0 | **`656.5x`** *(IMST: 98,471 / 150)* | 2,626.2 MB |
 
-> **Training-Scope Transparency (`data/lemma.bin`, ~1.66 MB, CC BY-SA 4.0):** Trained exclusively on `UD_Turkish-BOUN`, `UD_Turkish-Kenet`, and `UD_Turkish-Penn` train/dev splits (`handtagged` and `IMST` are blocked by `assert!` at training time). `kokek` has an in-domain advantage on `BOUN`/`Kenet`/`Penn`, whereas **`UD_Turkish-IMST` (`95.12%` full test) is a strictly unseen out-of-domain benchmark**. Conversely, `Stanza 1.15` and `Trankit 1.1` are trained on `IMST`, and `VNLP 0.2.4` was trained on `TrMor` (with potential split overlap on the `TrMor` column). Approximate neural/Python sentence throughput: `VNLP` ~8 tok/s, `Stanza` ~30 tok/s, `Trankit` ~130 tok/s, `spaCy` ~225 tok/s.
+- **Rule/lexicon-based UD 2.18 full Lemma comparison (`40,738` tokens; BOUN / IMST / Kenet / Penn):**
+  - **kokek (`lemma`, `data/lemma.bin`):** `93.91%` / **`95.12%`** / `93.15%` / `94.13%` (micro **`93.90%`** / macro **`94.08%`**)
+  - `akana-core 0.11`: `91.22%` / `93.58%` / `90.34%` / `91.68%` (`91.44%` / `91.71%`)
+  - `Zemberek 0.18.0`: `91.48%` / `93.77%` / `90.48%` / `88.61%` (`90.98%` / `91.09%`)
+  - `kokek` (deep root, `TrMor` model): `92.14%` / `93.65%` / `89.54%` / `88.41%` (`90.73%` / `90.94%`)
+  - `Zemberek 0.17.1`: `91.92%` / `93.10%` / `89.84%` / `88.05%` (`90.61%` / `90.73%`)
+  (`IMST` is strictly out-of-domain for `kokek`, $p < 0.001$ vs all competitors; deep-root differs mainly on UD lexicalized conventions like `tarafından`/`içinde` vs `taraf`/`iç`. `Snowball` stems rather than lemmatizing.)
 
-### 4. Universal Dependencies UPOS Tagging (`UD_Turkish`)
+### 5. Universal Dependencies UPOS Tagging (`UD_Turkish` 2.18)
 
-Full UD test splits (`50,114` CoNLL-U tokens / `49,637` MWT surface tokens) with `data/upos.bin` (~2.25 MB, `CC BY-SA 4.0`):
+Full UD 2.18 test splits (`49,637` MWT surface tokens) with `data/upos.bin` (~1.49 MB, `CC BY-SA 4.0`; see Section 4 above for the full-corpus CPU/GPU comparison against `Stanza 1.15.0` at `87.91%` and `Trankit 1.1` at `86.27%`):
 
 | Metric | BOUN | IMST *(unseen / out-of-domain)* | Kenet | Penn | Weighted Total |
 |---|---:|---:|---:|---:|---:|
-| **kokek (CoNLL-U tokens)** | **89.48%** | **88.66%** | **92.02%** | **93.40%** | **91.00%** |
-| **kokek (MWT surface tokens)** | **89.73%** | **89.65%** | **92.02%** | **93.40%** | **91.28%** |
+| **kokek (MWT surface tokens, `49,637` tok)** | **89.80%** | **90.09%** | **91.86%** | **93.57%** | **91.36%** |
 
-Shared 300-sentence comparison (`python3 kiyas/upos_olc.py`, `12,296` tokens including punctuation, single-core):
+Supplementary 300-sentence morphological analyzer comparison (`deney1_morfoloji.json`, `12,296` tokens including punctuation):
 
-| Tool | BOUN | IMST | Kenet | Penn | Total (`12,296` tok) | Tokens/sec |
-|---|---:|---:|---:|---:|---:|---:|
-| **kokek** | **89.56%** | 90.42% | **91.71%** | **92.55%** | **~91.0%** | **~50k–68k** |
-| `Stanza 1.15` | 87.09% | 92.51% | 85.47% | 85.73% | 87.56% | ~50–80 |
-| `Trankit 1.1` | 85.06% | **94.67%** | 82.97% | 83.06% | 86.18% | ~50–70 |
-| `VNLP 0.2.4` | 85.17% | 90.94% | 84.43% | 82.88% | 85.74% | ~5 |
-| `spaCy tr_core_news_md` | 85.94% | 90.09% | 83.57% | 82.21% | 85.42% | ~230–310 |
-| `akana-core 0.10` *(mapped POS)* | 78.65% | 81.10% | 83.00% | 78.54% | 80.28% | ~55k–70k |
-| `Zemberek 0.17.1` *(mapped POS)* | 79.02% | 80.25% | 82.46% | 76.43% | 79.60% | ~5k–7k |
+| Tool | BOUN | IMST *(unseen)* | Kenet | Penn | Tokens/sec |
+|---|---:|---:|---:|---:|---:|
+| **kokek** | **89.78%** | **90.91%** | **91.58%** | **91.96%** | `51,596–57,785` |
+| `akana-core 0.11` *(mapped POS)* | 78.65% | 81.10% | 83.00% | 78.54% | `72,514–79,915` |
+| `Zemberek 0.17.1` *(mapped POS)* | 79.02% | 80.25% | 82.46% | 76.43% | `8,561–8,858` |
+| `Zemberek 0.18.0` *(mapped POS)* | 77.80% | 80.10% | 81.54% | 77.06% | `17,262–22,546` |
 
-> **Training-Scope Transparency (`data/upos.bin`, ~2.25 MB, CC BY-SA 4.0):** `kokek` was trained exclusively on `BOUN`, `Kenet`, and `Penn` train/dev splits; **`UD_Turkish-IMST` (`88.66%` CoNLL-U / `89.65%` MWT) is completely out-of-domain**. `Stanza` and `Trankit` use `IMST`-trained models (`Trankit` runs joint `posdep` dependency parsing), `spaCy` is `BOUN`-trained, and `VNLP` was trained across all four treebanks. `Zemberek` and `akana` do not emit native UD tags; their rows reflect approximate inventory mapping (`SCONJ`, `SYM`, and most `AUX` tags are never emitted).
+> **Training-Scope Transparency (`data/upos.bin`, ~1.49 MB, CC BY-SA 4.0):** `kokek` was trained exclusively on `BOUN`, `Kenet`, and `Penn` train/dev splits; **`UD_Turkish-IMST` (`90.09%` full MWT test) is completely out-of-domain**. `Stanza 1.15.0` and `Trankit 1.1` use `IMST`-trained models (`Trankit` runs joint `posdep` dependency parsing). `Zemberek` and `akana-core` do not emit native UD tags; their rows reflect approximate inventory mapping (`SCONJ`, `SYM`, and most `AUX` tags are never emitted).
 
-### 5. Token & Sentence Segmentation (`UD_Turkish`)
+### 6. Token & Sentence Segmentation (`UD_Turkish` 2.18)
 
-Token boundary / sentence boundary F1 across full UD test splits (`python3 kiyas/bolut_olc.py`):
+Token boundary / sentence boundary F1 across full UD 2.18 test splits (`python3 kiyas/bolut_olc.py`):
 
 | F1 (Token / Sentence) | BOUN | IMST | Kenet | Penn |
 |---|---:|---:|---:|---:|
-| **kokek** | **98.99% / 92.82%** | **99.41% / 98.55%** | **100.00% / 97.28%** | **98.16% / 90.46%** |
+| **kokek** | **98.96% / 92.96%** | **99.41% / 98.55%** | **100.00% / 97.28%** | **98.21% / 90.61%** |
+| `Zemberek 0.18.0` | 98.94% / 90.98% | 99.32% / 96.82% | 100.00% / 97.10% | 97.89% / 90.60% |
 | `Zemberek 0.17.1` | 98.94% / 90.82% | 99.32% / 97.04% | 100.00% / 97.10% | 97.95% / 90.42% |
-| `akana-core 0.10` | 98.38% / 89.51% | 97.07% / 96.01% | 100.00% / 97.10% | 97.14% / 88.23% |
+| `akana-core 0.11` | 98.38% / 89.51% | 97.07% / 96.01% | 100.00% / 97.10% | 97.14% / 88.23% |
 
 *Transparency note:* Abbreviation lists derive from Zemberek's TDK abbreviations; hyphenated and institutional edge cases in the UD test splits were inspected while refining boundary rules, giving `kokek` a slight rule-tuning advantage in this table.
+
+### 7. Extrinsic BM25 Information Retrieval (`TQuAD-1`, `TQuAD-2`, `SciFact-TR`, `NFCorpus-TR`)
+
+End-to-end BM25 (`nDCG@10`) across all `4` Turkish benchmarks (`11,596` documents, `4,024` queries: `TQuAD-1` `892` q / `275` docs, `TQuAD-2` `2,509` q / `2,505` docs, `SciFact-TR` `300` q / `5,183` docs, `NFCorpus-TR` `323` q / `3,633` biomedical docs) under clean Turkish and `100% ASCII` queries:
+
+| Method | TQuAD-1 (Clean / ASCII) | TQuAD-2 (Clean / ASCII) | SciFact-TR (Clean / ASCII) | NFCorpus-TR (Clean / ASCII) | 4-Set Macro (Clean / ASCII) | 4,024-Q Micro (Clean / ASCII) |
+|---|---:|---:|---:|---:|---:|---:|
+| `Prefix-5 + ASCII-Fold` | 87.68 / 87.68 | 87.12 / 87.12 | **62.21** / **62.21** | 25.96 / 25.96 | **65.74** / **65.74** | 80.47 / **80.47** |
+| `Prefix-5 (F5)` | 87.75 / 80.36 | 87.28 / 75.21 | 62.04 / 55.45 | 25.81 / 21.91 | 65.72 / 58.23 | 80.57 / 70.60 |
+| **kokek Two-Stage All-Roots** *(standard)* | 88.67 / 75.54 | 87.93 / 68.80 | 60.26 / 50.65 | 25.68 / 19.69 | 65.64 / 53.67 | **81.04** / 65.00 |
+| **kokek Two-Stage** *(`+flexible`)* | 88.16 / **86.95** | 87.47 / 85.92 | 60.42 / 59.17 | 25.21 / 24.84 | 65.31 / 64.22 | 80.61 / 79.25 |
+| **kokek Deep Root** *(standard)* | 88.64 / 75.52 | 87.91 / 68.73 | 60.46 / 50.48 | 25.74 / 19.77 | 65.69 / 53.62 | 81.03 / 64.94 |
+| **kokek Deep Root** *(`+flexible`)* | 88.03 / 86.57 | 87.47 / 85.82 | 60.58 / 59.33 | 25.26 / 24.89 | 65.33 / 64.15 | 80.60 / 79.12 |
+| **kokek Stem** *(standard)* | 88.30 / 75.43 | **88.01** / 68.74 | 59.80 / 50.07 | 25.81 / 19.45 | 65.48 / 53.42 | 80.98 / 64.88 |
+| **kokek Stem** *(`+flexible`)* | 87.71 / 86.50 | 87.59 / **86.00** | 60.09 / 58.44 | 25.34 / 24.98 | 65.18 / 63.98 | 80.57 / 79.16 |
+| **kokek UD Lemma** *(std / `+flex` ASCII)* | **88.81** / 86.61 | 87.76 / 85.63 | 59.99 / 58.09 | 25.31 / 24.53 | 65.47 / 63.72 | 80.91 / 78.89 |
+| `Zemberek 0.18.0` (Root) | 88.40 / 75.04 | 87.66 / 68.52 | 60.05 / 49.48 | **26.27** / 19.89 | 65.59 / 53.23 | 80.84 / 64.64 |
+| `Zemberek 0.18.0` `ignoreDiac sym` | 87.68 / 86.06 | 87.17 / 85.80 | 60.55 / 59.87 | 26.21 / **26.13** | 65.40 / 64.47 | 80.40 / 79.14 |
+| `akana 0.11.0` *(std / `+Deasciifier` ASCII)* | 88.51 / **87.33** | 87.43 / **86.06** | 60.44 / 59.26 | 25.23 / 24.32 | 65.40 / 64.24 | 80.66 / 79.39 |
+| `Snowball Stemmer 3.1` | 87.59 / 75.60 | 86.26 / 69.54 | 58.84 / 49.92 | 24.36 / 19.19 | 64.26 / 53.56 | 79.54 / 65.38 |
+| `TurkishStemmer 1.3` | 87.58 / 74.58 | 86.50 / 66.90 | 58.39 / 48.66 | 25.20 / 19.24 | 64.42 / 52.35 | 79.73 / 63.41 |
+| `BPE Subword (16k)` | 87.11 / 67.30 | 86.49 / 64.11 | 61.61 / 46.91 | 23.36 / 17.52 | 64.64 / 48.96 | 79.71 / 59.80 |
+| `Surface` (unnormalized) | 84.30 / 72.14 | 81.29 / 63.93 | 53.00 / 44.22 | 21.47 / 17.74 | 60.02 / 49.51 | 75.05 / 60.57 |
+
+- **Balanced summary (no overclaim):** On the unweighted 4-dataset macro average, **`Prefix-5 + ASCII-Fold`** (`65.74 / 65.74`) edges out morphological analyzers—mainly because fixed 5-character truncation handles foreign/biomedical loanwords on `SciFact-TR` (`62.21`) and `NFCorpus-TR` (`25.96`) without lexicon gaps. On the **4,024-query micro average (clean)**, `kokek Two-Stage` (**`81.04`**), `kokek Deep Root` (`81.03`), and `kokek Stem` (`80.98`)—as well as `TQuAD-1` (`88.81` / `88.67`) and `TQuAD-2` (`88.01` stem)—outperform `Prefix-5` (`80.57` / `+Fold` `80.47`), `Zemberek`, `akana`, and `Snowball`, while producing linguistically valid Turkish dictionary stems for phrase matching and preserving `63.98–64.22` macro / `79.12–79.25` micro nDCG@10 (`89.68%–89.76%` micro Recall@100) under `100% ASCII`.
+
+### 8. Hybrid RAG (`multilingual-e5-small` + BM25 RRF, $k = 60$, 4 Datasets / 4,024 Queries)
+
+Combining `multilingual-e5-small` dense embeddings with BM25 via Reciprocal Rank Fusion (`nDCG@10`):
+
+| Retriever | 4-Set Macro (Clean / 100% ASCII) | 4,024-Q Micro (Clean / 100% ASCII) |
+|---|---:|---:|
+| Dense only (`multilingual-e5-small`) | 64.07 / 56.67 | 76.94 / 68.75 |
+| RRF (`e5-small` + `Prefix-5 + ASCII-Fold`) | **68.88** / **65.54** | **81.80** / **78.42** |
+| RRF (`e5-small` + `kokek Stem +flexible`) | 68.02 / 64.69 | 81.42 / 77.81 *(R@100: 91.44 / 91.16)* |
+| RRF (`e5-small` + `kokek Root +flexible`) | 67.92 / 64.62 | 81.37 / 77.68 |
+| RRF (`e5-small` + `akana + Deasciifier`) | 67.99 / 64.78 | 81.43 / 77.88 |
+| RRF (`e5-small` + `Zemberek 0.18 ignoreDiac sym`) | 67.91 / 64.74 | 81.32 / 77.77 |
+| RRF (`e5-small` + `Snowball 3.1`) | 68.23 / 60.24 | 81.56 / 72.65 |
+| RRF (`e5-small` + `Zemberek 0.18 Root`) | 67.86 / 59.28 | 81.39 / 71.89 |
+| RRF (`e5-small` + `Surface`) | 66.98 / 59.12 | 80.36 / 71.35 |
+
+Hybrid RRF lifts dense retrieval (`multilingual-e5-small`) by `+4.0–4.9` micro nDCG@10 on clean queries and recovers **`+8.0` macro (`64.69` vs `56.67`) / `+9.1` micro (`77.81` vs `68.75`) nDCG@10** with `kokek Stem +flexible` under `100% ASCII` queries (`+8.9` macro / `+9.7` micro with `Prefix-5 + ASCII-Fold`); `Prefix-5 + ASCII-Fold` leads overall RRF `nDCG@10`, while `kokek (+flexible)` matches `akana+Deasciifier` and `Zemberek ignoreDiac` natively in Rust/WASM without external deasciifiers.
+
+### 9. Extrinsic Text Classification & Heaps' Law (`TTC-4900` 5-Seed × 5-Fold CV & `TR-NewsCat`)
+
+Vocabulary compression (Heaps' law $V = K \cdot N^\beta$), **5-seed × 5-fold stratified CV** `Macro-F1` ($n = 25$ runs; `4-Model Avg` over `MNB`, `LR`, `LinearSVM`, `χ²+MLP`, plus `LinearSVM`, clean-train → `100% ASCII`-test) on `TTC-4900` (`4,900` articles, 7 classes, `1.33M` tokens) and `TR-NewsCat` (`750/250`, 5 classes):
+
+| Method | Vocab $V$ (Reduction) | Test OOV | Heaps $\beta$ | `TTC-4900` 5×5 CV 4-Model (Clean → ASCII) | `TTC-4900` 5×5 CV `LinearSVM` (Clean → ASCII) | `TR-NewsCat` 4-Model (Clean → ASCII) |
+|---|---:|---:|---:|---:|---:|---:|
+| **kokek Deep Root** *(std / `+flexible`)* | 30,790 (-71.41%) | 1.78% | 0.5357 | 91.32% / `91.29% → 91.07%` | **92.05%** / `92.03% → 91.85%` | 94.61% → 94.01% |
+| **kokek Stem** *(std / `+flexible`)* | 34,676 (-67.80%) | 1.95% | 0.5465 | 91.29% / `91.27% → 91.05%` | 91.94% / `91.95% → 91.69%` | 95.11% → 94.71% |
+| **kokek UD Lemma** *(std / `+flexible`)* | 35,451 (-67.09%) | 1.98% | 0.5481 | 91.25% / `91.22% → 91.09%` | 91.96% / `91.99% → 91.78%` | 94.81% / 94.71% → 94.81% |
+| `Prefix-5 + ASCII-Fold` | **27,055 (-74.88%)** | **1.25%** | **0.4826** | 91.20% → **91.20%** | 91.88% → **91.88%** | — |
+| `Prefix-5 (F5)` | 28,696 (-73.36%) | 1.37% | 0.4907 | 91.25% → 89.80% | 91.89% → 90.60% | — |
+| `akana 0.11.0` *(std / `+Deasciifier`)* | 31,372 (-70.87%) | 1.81% | 0.5336 | 91.27% / `91.24% → 90.99%` | **92.05%** / `91.99% → 91.80%` | 95.11% → 95.11% |
+| `Zemberek 0.18.0` (Root / `+Deasciifier`) | 34,751 (-67.74%) | 2.03% | 0.5535 | 91.03% / `91.02% → 90.97%` | 91.79% / `91.76% → 91.72%` | 94.91% / 94.80% → 94.90% |
+| `Zemberek 0.18.0` `ignoreDiac sym` | 32,945 (-69.41%)* | 1.90%* | 0.5429* | 91.05% → 90.59% | 91.84% → 91.40% | — |
+| `Zemberek 0.18.0` (Stem / `+Deasciifier`) | 52,279 (-51.46%) | 2.76% | 0.5891 | 91.00% / `90.96% → 90.92%` | 91.68% / `91.69% → 91.65%` | **95.21%** → **95.21%** |
+| `Zemberek 0.17.1` (Root) | 34,804 (-67.69%) | 2.02% | 0.5554 | 91.06% → 88.52% | 91.80% → 89.30% | 94.20% → 92.09% |
+| `TurkishStemmer 1.3` | 48,946 (-54.56%) | 2.44% | 0.5694 | 91.24% → 89.30% | 91.88% → 90.08% | 94.71% → 92.92% |
+| `Snowball Stemmer 3.1` | 50,886 (-52.75%) | 2.53% | 0.5768 | **91.37%** → 89.63% | 91.90% → 90.36% | 94.81% → 93.21% |
+| `BPE Subword (16k)` | 14,867 (-86.20%) | 0.01% | 0.2802 | 91.06% → 85.07% | 91.73% → 85.41% | 94.91% → 89.01% |
+| `Surface` (`+ASCII-Fold`) | 107,705 (105,304) | 5.22% | 0.6670 | 91.06% → 89.13% (91.06%) | 91.77% → 89.80% (91.76%) | 94.12% → 91.40% |
+
+\* `Zemberek 0.18.0 ignoreDiacritics` vocabulary/Heaps stats correspond to `ek_tabanlar` `zemberek_018_ignore_diac_kok` ($V = 32,945$, $\beta = 0.5429$). Among morphological analyzers on `TTC-4900` 5×5 CV, `kokek Deep Root` achieves the smallest vocabulary (`30,790`, `-71.41%`, `1.78%` test OOV) and shares #1 on `LinearSVM` (`92.05%`, `92.03% → 91.85%` with `+flexible`), losing only `0.13–0.22` pts under `100% ASCII` while `BPE` drops `5.99` pts.
 
 ---
 
@@ -333,8 +423,8 @@ Token boundary / sentence boundary F1 across full UD test splits (`python3 kiyas
 |---|---|---|---|
 | Source code (`src/`, `tantivy/`, `wasm/`, `python/`) | `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) | Yes | Yes |
 | Lexicon & abbreviations (`data/zemberek/*`, from Zemberek-NLP) | `Apache-2.0` ([NOTICE](NOTICE)) | Yes | Yes |
-| Deep-root disambiguation model (`data/secim.bin`, ~800 KB, from `TrMor2018`) | `MIT` ([NOTICE](NOTICE)) | Yes | Yes |
-| UD lemma & UPOS models (`data/lemma.bin` ~1.66 MB, `data/upos.bin` ~2.25 MB, from `UD_Turkish-BOUN/Kenet/Penn`) | **`CC BY-SA 4.0`** ([NOTICE](NOTICE)) | **No** *(100% `MIT OR Apache-2.0`)* | **Yes** |
+| Exact-Viterbi disambiguation model (`data/secim.bin`, ~1.99 MB, from `TrMor2018`) | `MIT` ([NOTICE](NOTICE)) | Yes | Yes |
+| UD lemma & UPOS models (`data/lemma.bin` ~1.66 MB, `data/upos.bin` ~1.49 MB, from `UD_Turkish-BOUN/Kenet/Penn`) | **`CC BY-SA 4.0`** ([NOTICE](NOTICE)) | **No** *(100% `MIT OR Apache-2.0`)* | **Yes** |
 
 - Benchmark evaluation corpora (`TrMorphTester`, `CC BY-SA 4.0`) are not stored in the repository and are fetched on demand via `tools/altin-veri.sh`.
 - Full attribution and upstream license notices are documented in [NOTICE](NOTICE).
