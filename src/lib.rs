@@ -29,6 +29,8 @@ const YEDEK_ARAMA_EKLERI: &[&str] = &[
     "tekilerden",
     "ndakilerin",
     "ndekilerin",
+    "ndakilere",
+    "ndekilere",
     "larımızda",
     "lerimizde",
     "larınızda",
@@ -51,10 +53,18 @@ const YEDEK_ARAMA_EKLERI: &[&str] = &[
     "lerimizi",
     "larınızı",
     "lerinizi",
+    "larımıza",
+    "lerimize",
+    "larınıza",
+    "lerinize",
     "dakileri",
     "dekileri",
     "takileri",
     "tekileri",
+    "dakilere",
+    "dekilere",
+    "takilere",
+    "tekilere",
     "ndakiler",
     "ndekiler",
     "larından",
@@ -103,6 +113,14 @@ const YEDEK_ARAMA_EKLERI: &[&str] = &[
     "inizin",
     "unuzun",
     "ünüzün",
+    "ımızla",
+    "imizle",
+    "umuzla",
+    "ümüzle",
+    "ınızla",
+    "inizle",
+    "unuzla",
+    "ünüzle",
     "larda",
     "lerde",
     "ların",
@@ -117,6 +135,14 @@ const YEDEK_ARAMA_EKLERI: &[&str] = &[
     "inizi",
     "unuzu",
     "ünüzü",
+    "ımıza",
+    "imize",
+    "umuza",
+    "ümüze",
+    "ınıza",
+    "inize",
+    "unuza",
+    "ünüze",
     "ndaki",
     "ndeki",
     "ları",
@@ -184,6 +210,7 @@ pub fn yedek_arama_koku(kelime: &str) -> String {
     }
     for &ek in YEDEK_ARAMA_EKLERI {
         if let Some(govde) = kucuk.strip_suffix(ek)
+            && !(ek == "lar" && govde.ends_with('u'))
             && yedek_govde_gecerli_mi(govde)
         {
             return govde.to_string();
@@ -227,6 +254,37 @@ fn turkce_buyut_harf(c: char) -> char {
     }
 }
 
+/// Sıfır Türkçe harfli cümlelerde sözlükte doğrudan çözümlenen temiz yüzey adayları için eşitlik bozma önyargısı.
+const DELTA_ASCII: f32 = 0.75;
+
+fn turkce_harf_mi(c: char) -> bool {
+    matches!(
+        c,
+        'ç' | 'Ç'
+            | 'ğ' | 'Ğ'
+            | 'ı' | 'İ'
+            | 'ö' | 'Ö'
+            | 'ş' | 'Ş'
+            | 'ü' | 'Ü'
+            | 'â' | 'Â'
+            | 'î' | 'Î'
+            | 'û' | 'Û'
+    )
+}
+
+fn cumle_turkce_harfli(kelimeler: &[&str]) -> bool {
+    kelimeler.iter().any(|w| w.chars().any(turkce_harf_mi))
+}
+
+fn ascii_katlanabilir_mi(kelime: &str) -> bool {
+    kelime.bytes().any(|b| {
+        matches!(
+            b.to_ascii_lowercase(),
+            b'c' | b'g' | b'i' | b'o' | b's' | b'u'
+        )
+    })
+}
+
 /// Çözümlenecek tek kelimenin azami UTF-8 bayt uzunluğu.
 const AZAMI_KELIME_BAYT: usize = 256;
 /// Bir kelimede kabul edilen azami ek zinciri derinliği.
@@ -249,6 +307,55 @@ pub struct Analiz {
     pub ekler: Vec<Ek>,
 }
 
+/// Arama ve gövdelemede korunan sözlüksel yapım ekleri.
+#[inline]
+fn sozluksel_yapim_mi(kimlik: &str, onceki_ekler: &[Ek]) -> bool {
+    match kimlik {
+        "Ness" | "With" | "Without" | "Agt" | "Dim" | "Related" | "JustLike" | "FitFor"
+        | "Become" | "Acquire" | "Caus" | "Reflex" | "Recip" => true,
+        // `dünkü`, `bugünkü`, `şimdiki` korunur; `evdeki` (Loc+Rel), `benimki` (Gen+Rel) soyulur.
+        "Rel" => onceki_ekler.is_empty(),
+        _ => false,
+    }
+}
+
+struct GovdeTabanBilgi {
+    bilesik_kok: Option<Box<str>>,
+    unlu_govde: Option<Box<str>>,
+}
+
+/// Gömülü sözlükteki köklerden yalnızca yapım eki önünde gövdesi değişen küçük alt kümeyi
+/// ilk `Analiz::govde` çağrısında tek seferlik indeksler (`Analiz` alanlarını ve `PartialEq`'i bozmaz).
+fn govde_taban_haritasi() -> &'static sozluk::HizliMap<(String, Tur), GovdeTabanBilgi> {
+    static HARITA: std::sync::OnceLock<sozluk::HizliMap<(String, Tur), GovdeTabanBilgi>> =
+        std::sync::OnceLock::new();
+    HARITA.get_or_init(|| {
+        let sozluk = Sozluk::yukle();
+        let mut unlu_govdeler: Vec<Option<String>> = vec![None; sozluk.kokler.len()];
+        for (yuzey, gs) in &sozluk.govdeler {
+            for g in gs {
+                if g.unlu_ister == Some(true)
+                    && !matches!(g.fiil, sozluk::FiilGovde::DusmeDegisik)
+                {
+                    unlu_govdeler[g.kok] = Some(yuzey.clone());
+                }
+            }
+        }
+        let mut harita = sozluk::HizliMap::default();
+        for (idx, k) in sozluk.kokler.iter().enumerate() {
+            if k.bilesik_kok.is_some() || unlu_govdeler[idx].is_some() {
+                harita
+                    .entry((k.kok.clone(), k.tur))
+                    .or_insert_with(|| GovdeTabanBilgi {
+                        bilesik_kok: k.bilesik_kok.as_deref().map(Into::into),
+                        unlu_govde: unlu_govdeler[idx].as_deref().map(Into::into),
+                    });
+            }
+        }
+        harita
+    })
+}
+
 impl Analiz {
     /// `kitap+lar+ımız+dan` biçimi.
     pub fn bolutleme(&self) -> String {
@@ -256,6 +363,55 @@ impl Analiz {
         for e in &self.ekler {
             s.push('+');
             s.push_str(&e.yuzey);
+        }
+        s
+    }
+
+    /// Çekim eklerini soyup sözlüksel yapım eklerini kanonik biçimde koruyan gövde
+    /// (`gözlüğüm` → `"gözlük"`, `kulaklığım` → `"kulaklık"`, `okuyucular` → `"okuyucu"`,
+    /// `önemlidir` → `"önemli"`, `temizleşti` → `"temizleş"`, `kitaplarımızdan` → `"kitap"`,
+    /// `okuyamadım` → `"oku"`).
+    pub fn govde(&self) -> String {
+        let son_yapim = self
+            .ekler
+            .iter()
+            .enumerate()
+            .rfind(|(idx, e)| sozluksel_yapim_mi(e.kimlik, &self.ekler[..*idx]))
+            .map(|(idx, _)| idx);
+        let Some(son_idx) = son_yapim else {
+            return self.kok.clone();
+        };
+        let Some(ilk_acik) = self.ekler[..=son_idx].iter().find(|e| !e.yuzey.is_empty()) else {
+            return self.kok.clone();
+        };
+        let ilk_unlu = ilk_acik.yuzey.chars().next().is_some_and(ses::unlu_mu);
+
+        let taban: &str = if self.tur == Tur::Fiil
+            && matches!(self.kok.as_str(), "de" | "ye")
+            && ilk_acik.yuzey.starts_with('y')
+        {
+            if self.kok == "de" { "di" } else { "yi" }
+        } else if let Some(bilgi) = govde_taban_haritasi().get(&(self.kok.clone(), self.tur)) {
+            if let Some(bk) = &bilgi.bilesik_kok {
+                bk
+            } else if ilk_unlu && let Some(ug) = &bilgi.unlu_govde {
+                ug
+            } else {
+                &self.kok
+            }
+        } else {
+            &self.kok
+        };
+
+        let ek_bayt: usize = self.ekler[..=son_idx].iter().map(|e| e.yuzey.len()).sum();
+        let mut s = String::with_capacity(taban.len() + ek_bayt + 1);
+        s.push_str(taban);
+        for e in &self.ekler[..=son_idx] {
+            s.push_str(&e.yuzey);
+        }
+        if s.ends_with('ğ') && self.ekler[son_idx].yuzey.ends_with('ğ') {
+            s.pop();
+            s.push('k');
         }
         s
     }
@@ -326,8 +482,51 @@ pub struct Okuma {
     pub upos: &'static str,
 }
 
+#[cfg(target_arch = "wasm32")]
+const ONBELLEK_BOYUTU: usize = 4096;
+#[cfg(not(target_arch = "wasm32"))]
+const ONBELLEK_BOYUTU: usize = 8192;
+
+struct OnbellekYuvasi {
+    surum: u64,
+    karma: u64,
+    uzunluk: u8,
+    anahtar: [u8; 32],
+    adaylar: Vec<Analiz>,
+}
+
+impl Default for OnbellekYuvasi {
+    fn default() -> Self {
+        Self {
+            surum: 0,
+            karma: 0,
+            uzunluk: 0,
+            anahtar: [0u8; 32],
+            adaylar: Vec::new(),
+        }
+    }
+}
+
+thread_local! {
+    static KELIME_ONBELLEGI: std::cell::RefCell<Option<Box<[OnbellekYuvasi]>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+static SONRAKI_SOZLUK_SURUMU: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(2);
+
+#[inline]
+fn onbellek_karmasi(surum: u64, baytlar: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut h = sozluk::FxHasher::default();
+    h.write(&surum.to_le_bytes());
+    h.write(baytlar);
+    h.finish()
+}
+
 pub struct Cozumleyici {
     sozluk: Sozluk,
+    sozluk_surumu: u64,
 }
 
 impl Default for Cozumleyici {
@@ -340,17 +539,29 @@ impl Cozumleyici {
     pub fn new() -> Self {
         Cozumleyici {
             sozluk: Sozluk::yukle(),
+            sozluk_surumu: 1,
         }
     }
 
     /// Zemberek `.dict` biçimindeki kullanıcı satırlarını (`"Trendyol [P:Prop]"`, `"fintek"`,
     /// `"logla [P:Verb]"`) çalışma zamanında sözlüğe ekler; yeni eklenen kök sayısını verir.
     pub fn sozluk_ekle(&mut self, satirlar: &str) -> usize {
-        self.sozluk.ekle(satirlar)
+        let eklenen = self.sozluk.ekle(satirlar);
+        if eklenen > 0 {
+            self.sozluk_surumu =
+                SONRAKI_SOZLUK_SURUMU.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        eklenen
     }
 
-    /// Cümledeki her kelimenin en olası çözümlemesi (belirsizlik giderme; çözülemeyen kelime
-    /// `None`). Model TrMor2018'den eğitilmiş ortalamalı perceptrondur (`secim` modülü).
+    #[cfg(feature = "ud")]
+    #[inline]
+    fn ek_sozluk_turleri(&self) -> Option<&sozluk::HizliMap<u64, u32>> {
+        (!self.sozluk.ek_kok_turleri.is_empty()).then_some(&self.sozluk.ek_kok_turleri)
+    }
+
+    /// Cümledeki her kelimenin en olası çözümlemesi (Exact Viterbi dizi çözümlemesi; çözülemeyen
+    /// kelime `None`). Model TrMor2018'den eğitilmiş yapısal perceptrondur (`secim` modülü).
     pub fn cumle(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
         let c = secim::Cumle::new(kelimeler);
@@ -362,26 +573,150 @@ impl Cozumleyici {
             .collect()
     }
 
-    /// ASCII/klavye katlamalı esnek cümle çözümlemesi: önce normal `cozumle` adaylarına bakar;
-    /// boşsa ya da girdi tamamen ASCII olup Türkçe harfli kök/ek adayları varsa `cozumle_ascii`
-    /// adaylarıyla ve onarılmış Türkçe yüzey bağlamıyla belirsizliği giderir
-    /// (`"yeni gozluk aldi."` → `gözlük`, `"Onlarin kitabini aldi."` → `P3sg`).
-    pub fn cumle_esnek(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
-        let mut adaylar = Vec::with_capacity(kelimeler.len());
-        let mut yuzeyler = Vec::with_capacity(kelimeler.len());
-        for &w in kelimeler {
-            let (a, y, _) = self.esnek_adaylar_detay(w);
-            adaylar.push(a);
-            yuzeyler.push(y);
-        }
-        let dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
-        let c = secim::Cumle::new(&dilimler);
-        let secilen = secim_modeli().sec(&c, &adaylar);
+    /// Cümledeki her kelimenin soldan sağa açgözlü (greedy) adımla seçilmiş çözümlemesi.
+    pub fn cumle_acgozlu(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
+        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
+        let c = secim::Cumle::new(kelimeler);
+        let secilen = secim_modeli().sec_acgozlu(&c, &adaylar);
         adaylar
             .into_iter()
             .zip(secilen)
             .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
             .collect()
+    }
+
+    /// Cümledeki her kelime için seçilen aday dizinini ve tüm aday listesini tek geçişte döndürür.
+    pub fn cumle_detay(
+        &self,
+        kelimeler: &[&str],
+        esnek: bool,
+    ) -> Vec<(Option<usize>, Vec<Analiz>)> {
+        if esnek {
+            let (adaylar, _, _, secilen) = self.esnek_cumle_coz(kelimeler, DELTA_ASCII);
+            secilen.into_iter().zip(adaylar).collect()
+        } else {
+            let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
+            let c = secim::Cumle::new(kelimeler);
+            let secilen = secim_modeli().sec(&c, &adaylar);
+            secilen.into_iter().zip(adaylar).collect()
+        }
+    }
+
+    /// ASCII/klavye katlamalı esnek cümle çözümlemesi: önce normal `cozumle` adaylarına bakar;
+    /// boşsa ya da girdi Türkçe harf içermiyorsa `cozumle_ascii` adaylarını da aday havuzuna
+    /// katarak aday-bazlı onarılmış Türkçe yüzey bağlamıyla belirsizliği giderir
+    /// (`"yeni gozluk aldi."` → `gözlük`, `"is sagligi"` → `iş`, `"Onlarin kitabini aldi."` → `P3sg`).
+    pub fn cumle_esnek(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
+        let (adaylar, _, _, secilen) = self.esnek_cumle_coz(kelimeler, DELTA_ASCII);
+        adaylar
+            .into_iter()
+            .zip(secilen)
+            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
+            .collect()
+    }
+
+    /// Cümledeki her kelimenin bağlamsal olarak seçilmiş yapım-koruyan gövdesi.
+    pub fn cumle_govde(&self, kelimeler: &[&str]) -> Vec<Option<String>> {
+        self.cumle(kelimeler)
+            .into_iter()
+            .map(|o| o.map(|a| a.govde()))
+            .collect()
+    }
+
+    /// ASCII hoşgörülü cümle çözümlemesiyle her kelimenin yapım-koruyan gövdesi.
+    pub fn cumle_govde_esnek(&self, kelimeler: &[&str]) -> Vec<Option<String>> {
+        self.cumle_esnek(kelimeler)
+            .into_iter()
+            .map(|o| o.map(|a| a.govde()))
+            .collect()
+    }
+
+    /// Tek kelimenin en olası en derin sözlük kökü; çözülemezse `yedek_arama_koku`.
+    pub fn kok(&self, kelime: &str) -> String {
+        self.cumle(&[kelime])
+            .into_iter()
+            .next()
+            .flatten()
+            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
+    }
+
+    /// Tek kelimenin ASCII hoşgörülü en derin sözlük kökü; çözülemezse `yedek_arama_koku`.
+    pub fn kok_esnek(&self, kelime: &str) -> String {
+        self.cumle_esnek(&[kelime])
+            .into_iter()
+            .next()
+            .flatten()
+            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
+    }
+
+    /// Tek kelimenin en olası yapım-koruyan gövdesi; çözülemezse `yedek_arama_koku`.
+    pub fn govde(&self, kelime: &str) -> String {
+        self.cumle(&[kelime])
+            .into_iter()
+            .next()
+            .flatten()
+            .map_or_else(|| yedek_arama_koku(kelime), |a| a.govde())
+    }
+
+    /// Tek kelimenin ASCII hoşgörülü yapım-koruyan gövdesi; çözülemezse `yedek_arama_koku`.
+    pub fn govde_esnek(&self, kelime: &str) -> String {
+        self.cumle_esnek(&[kelime])
+            .into_iter()
+            .next()
+            .flatten()
+            .map_or_else(|| yedek_arama_koku(kelime), |a| a.govde())
+    }
+
+    /// Metindeki tüm kelime ve sayı parçalarının bağlamsal arama köklerini döndürür.
+    pub fn arama_kokleri(&self, metin: &str, esnek: bool) -> Vec<String> {
+        let mut terimler = Vec::new();
+        for (_cumle, parca_listesi) in bolutleme::cumle_parcalari(metin) {
+            let yuzeyler: Vec<&str> = parca_listesi.iter().map(|p| p.metin).collect();
+            let secimler = if esnek {
+                self.cumle_esnek(&yuzeyler)
+            } else {
+                self.cumle(&yuzeyler)
+            };
+            for (parca, secim) in parca_listesi.into_iter().zip(secimler) {
+                if !matches!(
+                    parca.tur,
+                    bolutleme::ParcaTuru::Kelime | bolutleme::ParcaTuru::Sayi
+                ) {
+                    continue;
+                }
+                match secim {
+                    Some(a) => terimler.push(a.kok),
+                    None => terimler.push(yedek_arama_koku(parca.metin)),
+                }
+            }
+        }
+        terimler
+    }
+
+    /// Metindeki tüm kelime ve sayı parçalarının bağlamsal yapım-koruyan arama gövdelerini döndürür.
+    pub fn arama_govdeleri(&self, metin: &str, esnek: bool) -> Vec<String> {
+        let mut terimler = Vec::new();
+        for (_cumle, parca_listesi) in bolutleme::cumle_parcalari(metin) {
+            let yuzeyler: Vec<&str> = parca_listesi.iter().map(|p| p.metin).collect();
+            let secimler = if esnek {
+                self.cumle_esnek(&yuzeyler)
+            } else {
+                self.cumle(&yuzeyler)
+            };
+            for (parca, secim) in parca_listesi.into_iter().zip(secimler) {
+                if !matches!(
+                    parca.tur,
+                    bolutleme::ParcaTuru::Kelime | bolutleme::ParcaTuru::Sayi
+                ) {
+                    continue;
+                }
+                match secim {
+                    Some(a) => terimler.push(a.govde()),
+                    None => terimler.push(yedek_arama_koku(parca.metin)),
+                }
+            }
+        }
+        terimler
     }
 
     /// Cümledeki her kelimenin UD tarzı lemması (sözlükleşmiş biçim: `tarafından`, `artış`,
@@ -391,7 +726,7 @@ impl Cozumleyici {
     pub fn cumle_lemma(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.lemma_adaylari(w)).collect();
         let mut c = secim::Cumle::new(kelimeler);
-        c.turleri_kur(&adaylar);
+        c.turleri_kur_ek(&adaylar, self.ek_sozluk_turleri());
         let secilen = lemma_modeli().sec_ile(&c, &adaylar, secim::ozellikler_lemma);
         adaylar
             .into_iter()
@@ -417,7 +752,7 @@ impl Cozumleyici {
             .map(|(w, a)| lemma_adaylari(w, a))
             .collect();
         let mut c = secim::Cumle::new(kelimeler);
-        c.turleri_kur(&lemma); // aday türleri lemma ve UPOS modellerinin girdisi
+        c.turleri_kur_ek(&lemma, self.ek_sozluk_turleri()); // aday türleri lemma ve UPOS modellerinin girdisi
         let ks = secim_modeli().sec(&c, &adaylar);
         let ls = lemma_modeli().sec_ile(&c, &lemma, secim::ozellikler_lemma);
         let kok: Vec<Option<Analiz>> = adaylar
@@ -446,30 +781,7 @@ impl Cozumleyici {
     /// kök (`analiz`), UD tarzı `lemma` ve `upos` birlikte döner.
     #[cfg(feature = "ud")]
     pub fn cumle_tam_esnek(&self, kelimeler: &[&str]) -> Vec<Okuma> {
-        let mut adaylar = Vec::with_capacity(kelimeler.len());
-        let mut yuzeyler = Vec::with_capacity(kelimeler.len());
-        let mut ascii_onarildi = Vec::with_capacity(kelimeler.len());
-        for &w in kelimeler {
-            let (a, y, onarildi) = self.esnek_adaylar_detay(w);
-            adaylar.push(a);
-            yuzeyler.push(y);
-            ascii_onarildi.push(onarildi);
-        }
-        let ilk_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
-        let c_ilk = secim::Cumle::new(&ilk_dilimler);
-        let ks = secim_modeli().sec(&c_ilk, &adaylar);
-
-        for i in 0..kelimeler.len() {
-            if !ascii_onarildi[i] {
-                continue;
-            }
-            if let Some(secilen_dizin) = ks[i] {
-                let secilen_yuzey = self.analiz_yuzeyi(kelimeler[i], &adaylar[i][secilen_dizin]);
-                if yuzeyler[i].as_ref() != secilen_yuzey {
-                    yuzeyler[i] = Cow::Owned(secilen_yuzey);
-                }
-            }
-        }
+        let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(kelimeler, DELTA_ASCII);
 
         let uyumlu_adaylar: Vec<Vec<Analiz>> = (0..kelimeler.len())
             .map(|i| {
@@ -493,7 +805,7 @@ impl Cozumleyici {
             .map(|(w, a)| lemma_adaylari(w, a))
             .collect();
         let mut c = secim::Cumle::new(&dilimler);
-        c.turleri_kur(&lemma);
+        c.turleri_kur_ek(&lemma, self.ek_sozluk_turleri());
         let ls = lemma_modeli().sec_ile(&c, &lemma, secim::ozellikler_lemma);
         let kok: Vec<Option<Analiz>> = adaylar
             .iter()
@@ -535,12 +847,54 @@ impl Cozumleyici {
         if kelime.len() > AZAMI_KELIME_BAYT {
             return Vec::new();
         }
+        let baytlar = kelime.as_bytes();
+        if !baytlar.is_empty() && baytlar.len() <= 32 {
+            let surum = self.sozluk_surumu;
+            let karma = onbellek_karmasi(surum, baytlar);
+            let idx = (karma as usize) & (ONBELLEK_BOYUTU - 1);
+            let bulundu = KELIME_ONBELLEGI.with(|huc| {
+                huc.try_borrow().ok().and_then(|opt| {
+                    let tablo = opt.as_ref()?;
+                    let y = &tablo[idx];
+                    (y.surum == surum
+                        && y.karma == karma
+                        && y.uzunluk as usize == baytlar.len()
+                        && &y.anahtar[..baytlar.len()] == baytlar)
+                        .then(|| y.adaylar.clone())
+                })
+            });
+            if let Some(adaylar) = bulundu {
+                return adaylar;
+            }
+            let sonuc = self.cozumle_ic(kelime);
+            KELIME_ONBELLEGI.with(|huc| {
+                if let Ok(mut opt) = huc.try_borrow_mut() {
+                    let tablo = opt.get_or_insert_with(|| {
+                        (0..ONBELLEK_BOYUTU)
+                            .map(|_| OnbellekYuvasi::default())
+                            .collect::<Vec<_>>()
+                            .into_boxed_slice()
+                    });
+                    let y = &mut tablo[idx];
+                    y.surum = surum;
+                    y.karma = karma;
+                    y.uzunluk = baytlar.len() as u8;
+                    y.anahtar[..baytlar.len()].copy_from_slice(baytlar);
+                    y.adaylar.clone_from(&sonuc);
+                }
+            });
+            return sonuc;
+        }
+        self.cozumle_ic(kelime)
+    }
+
+    fn cozumle_ic(&self, kelime: &str) -> Vec<Analiz> {
         let r = self.cozumle_sozluk(kelime);
         if !r.is_empty() {
             return r;
         }
         if kelime.bytes().any(|b| b.is_ascii_digit()) {
-            return self.cozumle_sayi(kelime);
+            return self.cozumle_sayi_ic(kelime, false);
         }
         if let Some(tiresiz) = harf_arasi_tiresiz(kelime) {
             return self.cozumle_sozluk(&tiresiz);
@@ -560,12 +914,102 @@ impl Cozumleyici {
             return r;
         }
         if kelime.bytes().any(|b| b.is_ascii_digit()) {
-            return self.cozumle_sayi(kelime);
+            return self.cozumle_sayi_ic(kelime, true);
         }
         if let Some(tiresiz) = harf_arasi_tiresiz(kelime) {
             return self.cozumle_sozluk_ascii(&tiresiz);
         }
         r
+    }
+
+    /// Bir analizin sözlük güvenirlik katmanını verir:
+    /// `0` = uydurma OOV, `1` = `proper-from-corpus.dict`, `2` = doğrulanmış sözlük veya `sozluk_ekle`.
+    fn sozluk_katmani(&self, a: &Analiz) -> u8 {
+        if a.tur == Tur::Sayi {
+            return 2;
+        }
+        let Some(gs) = self.sozluk.govdeler.get(&a.kok) else {
+            return 0;
+        };
+        let mut en_iyi = 0u8;
+        for g in gs {
+            let k = &self.sozluk.kokler[g.kok];
+            if k.kok == a.kok && k.tur == a.tur {
+                if self.sozluk.derlem_ozel_araligi.contains(&g.kok) {
+                    en_iyi = en_iyi.max(1);
+                } else {
+                    return 2;
+                }
+            }
+        }
+        en_iyi
+    }
+
+    /// `normal` yalnızca OOV/derlem-özel-isim (`katman < 2`) veya büyük-harfli kesmeli cins isim
+    /// (`Corum'dan`) ürettiyse `cozumle_ascii` içindeki daha güvenilir adayları döndürür.
+    fn esnek_oncelikli_adaylar(
+        &self,
+        kelime: &str,
+        normal: &[Analiz],
+        kucuk_bas: bool,
+        kesmeli: bool,
+        belirsiz_ascii: bool,
+    ) -> Option<Vec<Analiz>> {
+        let normal_katman = normal
+            .iter()
+            .map(|a| self.sozluk_katmani(a))
+            .max()
+            .unwrap_or(0);
+        if normal_katman < 2 {
+            let normal_turkce = normal.iter().any(|a| !a.kok.is_ascii());
+            let ust_adaylar: Vec<Analiz> = self
+                .cozumle_ascii(kelime)
+                .into_iter()
+                .filter(|a| {
+                    if !kesmeli && kucuk_bas && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma) {
+                        return false;
+                    }
+                    let katman = self.sozluk_katmani(a);
+                    katman > normal_katman
+                        || (katman == 1 && normal_katman == 1 && !normal_turkce && !a.kok.is_ascii())
+                })
+                .collect();
+            if !ust_adaylar.is_empty() {
+                // Hem `katman == 2` hem `katman == 1` varsa doğrulanmış (`2`) katmanı koru.
+                let azami = ust_adaylar
+                    .iter()
+                    .map(|a| self.sozluk_katmani(a))
+                    .max()
+                    .unwrap_or(0);
+                let secilen_ust: Vec<Analiz> = ust_adaylar
+                    .into_iter()
+                    .filter(|a| self.sozluk_katmani(a) == azami)
+                    .collect();
+                return Some(secilen_ust);
+            }
+        }
+
+        // `Corum'dan`, `Mus'tan`: büyük harfli + kesmeli ASCII girdide `normal` yalnızca cins isim
+        // (`corum`, `mus`) bulabildiyse, doğrulanmış sözlükteki Türkçe harfli özel ismi (`Çorum`, `Muş`) seç.
+        if belirsiz_ascii
+            && !kucuk_bas
+            && kesmeli
+            && normal.iter().all(|a| a.tur == Tur::Isim)
+        {
+            let ozel_ascii: Vec<Analiz> = self
+                .cozumle_ascii(kelime)
+                .into_iter()
+                .filter(|a| {
+                    matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma)
+                        && !a.kok.is_ascii()
+                        && self.sozluk_katmani(a) == 2
+                })
+                .collect();
+            if !ozel_ascii.is_empty() {
+                return Some(ozel_ascii);
+            }
+        }
+        None
     }
 
     /// Esnek adayları, bağlam için onarılmış Türkçe yüzeyi ve ASCII onarımı yapılıp yapılmadığını döner.
@@ -580,17 +1024,20 @@ impl Cozumleyici {
             return (ascii, yuzey, true);
         }
         let kucuk_bas = kelime.chars().next().is_some_and(char::is_lowercase);
-        let belirsiz_ascii = kelime.is_ascii()
-            && kelime.bytes().any(|b| {
-                matches!(
-                    b.to_ascii_lowercase(),
-                    b'c' | b'g' | b'i' | b'o' | b's' | b'u'
-                )
-            });
+        let kesmeli = kelime.chars().any(kesme_mi);
+        let belirsiz_ascii = kelime.is_ascii() && ascii_katlanabilir_mi(kelime);
+
+        if let Some(secilen) =
+            self.esnek_oncelikli_adaylar(kelime, &normal, kucuk_bas, kesmeli, belirsiz_ascii)
+        {
+            let yuzey = self.adaylardan_yuzey(kelime, &secilen);
+            return (secilen, yuzey, true);
+        }
+
         let yalniz_zayif = belirsiz_ascii
             && normal.iter().all(|a| {
                 a.lemma.chars().any(ses::sapkali_mi)
-                    || (kucuk_bas && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma))
+                    || (!kesmeli && kucuk_bas && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma))
             });
         if yalniz_zayif {
             let guclu: Vec<Analiz> = self
@@ -602,7 +1049,9 @@ impl Cozumleyici {
                         || a.ekler.iter().any(|e| !e.yuzey.is_ascii());
                     turkce_harfli
                         && !a.lemma.chars().any(ses::sapkali_mi)
-                        && !(kucuk_bas && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma))
+                        && !(!kesmeli
+                            && kucuk_bas
+                            && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma))
                 })
                 .collect();
             if !guclu.is_empty() {
@@ -610,7 +1059,187 @@ impl Cozumleyici {
                 return (guclu, yuzey, true);
             }
         }
+
+        // `ahlakin`, `insanin`, `vatanin`: şapkasız kayıtlı nispet `-i` sıfatı kalın ünlülü isim kökünü gölgelemesin.
+        if belirsiz_ascii
+            && normal
+                .iter()
+                .all(|a| a.tur == Tur::Sifat && a.kok.ends_with('i') && !a.ekler.is_empty())
+        {
+            let ek_isimler: Vec<Analiz> = self
+                .cozumle_ascii(kelime)
+                .into_iter()
+                .filter(|b| {
+                    b.tur == Tur::Isim
+                        && (!b.kok.is_ascii() || b.ekler.iter().any(|e| !e.yuzey.is_ascii()))
+                        && normal
+                            .iter()
+                            .any(|a| a.kok.strip_suffix('i') == Some(b.kok.as_str()))
+                })
+                .collect();
+            if !ek_isimler.is_empty() {
+                let mut birlesik = ek_isimler;
+                for a in normal {
+                    if !birlesik.contains(&a) {
+                        birlesik.push(a);
+                    }
+                }
+                let yuzey = self.adaylardan_yuzey(kelime, &birlesik);
+                return (birlesik, yuzey, true);
+            }
+        }
+
         (normal, Cow::Borrowed(kelime), false)
+    }
+
+    /// Sıfır Türkçe harfli cümlelerde kelime başına `normal ∪ esnek` aday birleşimini,
+    /// başlangıç yüzeyini, aday-bazlı `(w, w3)` dizisini ve temiz-yüzey önyargısını hazırlar.
+    #[allow(clippy::type_complexity)]
+    fn esnek_tam_ascii_adaylar<'a>(
+        &self,
+        kelime: &'a str,
+        delta_ascii: f32,
+    ) -> (Vec<Analiz>, Cow<'a, str>, bool, Vec<(u64, u64)>, Vec<f32>) {
+        let normal = self.cozumle(kelime);
+        if !ascii_katlanabilir_mi(kelime) {
+            let ww3 = vec![secim::yuzey_w_w3(kelime); normal.len()];
+            let ek = vec![0.0f32; normal.len()];
+            return (normal, Cow::Borrowed(kelime), false, ww3, ek);
+        }
+
+        let (adaylar, yuzey, onarildi) = if normal.is_empty() {
+            let ascii = self.cozumle_ascii(kelime);
+            if ascii.is_empty() {
+                return (ascii, Cow::Borrowed(kelime), false, Vec::new(), Vec::new());
+            }
+            let y = self.adaylardan_yuzey(kelime, &ascii);
+            (ascii, y, true)
+        } else {
+            let bas_buyuk = kelime.chars().next().is_some_and(char::is_uppercase);
+            let kucuk_bas = kelime.chars().next().is_some_and(char::is_lowercase);
+            let kesmeli = kelime.chars().any(kesme_mi);
+            if let Some(secilen) =
+                self.esnek_oncelikli_adaylar(kelime, &normal, kucuk_bas, kesmeli, true)
+            {
+                let y = self.adaylardan_yuzey(kelime, &secilen);
+                (secilen, y, true)
+            } else {
+                let esnek = self.cozumle_ascii(kelime);
+                let ortak_tier2_var = normal.iter().chain(&esnek).any(|a| {
+                    self.sozluk_katmani(a) == 2 && !matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma)
+                });
+                let mut birlesik = normal.clone();
+                for a in esnek {
+                    if !kesmeli
+                        && !bas_buyuk
+                        && ortak_tier2_var
+                        && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma)
+                        && !normal.contains(&a)
+                    {
+                        continue;
+                    }
+                    if !birlesik.contains(&a) {
+                        birlesik.push(a);
+                    }
+                }
+                (birlesik, Cow::Borrowed(kelime), true)
+            }
+        };
+
+        let mut ww3 = Vec::with_capacity(adaylar.len());
+        let mut ek_puan = Vec::with_capacity(adaylar.len());
+        for a in &adaylar {
+            let y_ij = self.analiz_yuzeyi(kelime, a);
+            ww3.push(secim::yuzey_w_w3(&y_ij));
+            let temiz = normal.contains(a) || y_ij == kelime;
+            ek_puan.push(if temiz { delta_ascii } else { 0.0 });
+        }
+        (adaylar, yuzey, onarildi, ww3, ek_puan)
+    }
+
+    /// Esnek cümle çözümlemesi (iki geçişli yüzey-onarımlı Viterbi):
+    /// - Durum 1 (cümlede açık Türkçe harf var): asimetrik koruma (`esnek_adaylar_detay`)
+    /// - Durum 2 (cümlede sıfır Türkçe harf): `normal ∪ esnek` aday birleşimi + aday-bazlı `(w, w3)` + `DELTA_ASCII`
+    #[allow(clippy::type_complexity)]
+    fn esnek_cumle_coz<'a>(
+        &self,
+        kelimeler: &[&'a str],
+        delta_ascii: f32,
+    ) -> (Vec<Vec<Analiz>>, Vec<Cow<'a, str>>, Vec<bool>, Vec<Option<usize>>) {
+        let turkce_harfli = cumle_turkce_harfli(kelimeler);
+        let mut adaylar = Vec::with_capacity(kelimeler.len());
+        let mut yuzeyler = Vec::with_capacity(kelimeler.len());
+        let mut onarildi = Vec::with_capacity(kelimeler.len());
+        let mut aday_w_w3 = Vec::with_capacity(kelimeler.len());
+        let mut aday_ek_puan = Vec::with_capacity(kelimeler.len());
+
+        if turkce_harfli {
+            for &w in kelimeler {
+                let (a, y, onar) = self.esnek_adaylar_detay(w);
+                let ww3 = if onar {
+                    a.iter()
+                        .map(|x| secim::yuzey_w_w3(&self.analiz_yuzeyi(w, x)))
+                        .collect()
+                } else {
+                    vec![secim::yuzey_w_w3(y.as_ref()); a.len()]
+                };
+                adaylar.push(a);
+                yuzeyler.push(y);
+                onarildi.push(onar);
+                aday_w_w3.push(ww3);
+            }
+        } else {
+            for &w in kelimeler {
+                let (a, y, onar, ww3, ek) = self.esnek_tam_ascii_adaylar(w, delta_ascii);
+                adaylar.push(a);
+                yuzeyler.push(y);
+                onarildi.push(onar);
+                aday_w_w3.push(ww3);
+                aday_ek_puan.push(ek);
+            }
+        }
+
+        let ek_dilim = (!turkce_harfli).then_some(aday_ek_puan.as_slice());
+        let ilk_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
+        let c1 = secim::Cumle::new(&ilk_dilimler);
+        c1.baglam_kur(&adaylar);
+        let mut secilen =
+            secim_modeli().sec_aday_yuzeyli(&c1, &adaylar, &aday_w_w3, ek_dilim);
+
+        let mut degisti = false;
+        for i in 0..kelimeler.len() {
+            if !onarildi[i] {
+                continue;
+            }
+            if let Some(secilen_dizin) = secilen[i] {
+                let secilen_yuzey = self.analiz_yuzeyi(kelimeler[i], &adaylar[i][secilen_dizin]);
+                if yuzeyler[i].as_ref() != secilen_yuzey {
+                    yuzeyler[i] = Cow::Owned(secilen_yuzey);
+                    degisti = true;
+                }
+            }
+        }
+
+        if kelimeler.len() > 1 && degisti {
+            let yeni_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
+            let c2 = secim::Cumle::new(&yeni_dilimler);
+            c2.baglam_kur(&adaylar);
+            secilen = secim_modeli().sec_aday_yuzeyli(&c2, &adaylar, &aday_w_w3, ek_dilim);
+            for i in 0..kelimeler.len() {
+                if !onarildi[i] {
+                    continue;
+                }
+                if let Some(secilen_dizin) = secilen[i] {
+                    let secilen_yuzey =
+                        self.analiz_yuzeyi(kelimeler[i], &adaylar[i][secilen_dizin]);
+                    if yuzeyler[i].as_ref() != secilen_yuzey {
+                        yuzeyler[i] = Cow::Owned(secilen_yuzey);
+                    }
+                }
+            }
+        }
+
+        (adaylar, yuzeyler, onarildi, secilen)
     }
 
     /// ASCII adayların ürettiği Türkçe yüzeyler arasından en çok adayca destekleneni (eşitlikte en az
@@ -740,8 +1369,12 @@ impl Cozumleyici {
 
     /// Rakamla yazılmış sayı (1923'te, 5., 3,5'i): Zemberek `tryNumeral` gibi son okunan sözcük
     /// üstünden çözümlenir, kök rakamlı yazımdır.
-    fn cozumle_sayi(&self, kelime: &str) -> Vec<Analiz> {
-        let ham = ses::kucult(kelime).replace('’', "'");
+    fn cozumle_sayi_ic(&self, kelime: &str, ascii: bool) -> Vec<Analiz> {
+        let ham = if ascii {
+            ses::esnek_kucult(kelime).replace('’', "'")
+        } else {
+            ses::kucult(kelime).replace('’', "'")
+        };
         let (kok, ek) = match ham.split_once('\'') {
             Some(x) => x,
             None => ham.split_at(
@@ -762,7 +1395,12 @@ impl Cozumleyici {
         } else {
             format!("{okunus}{ek}")
         };
-        self.coz(&cozulecek, None)
+        let adaylar = if ascii {
+            self.coz_ascii(&cozulecek, None)
+        } else {
+            self.coz(&cozulecek, None)
+        };
+        adaylar
             .into_iter()
             .filter(|a| a.tur == Tur::Sayi)
             .map(|a| Analiz {
@@ -885,19 +1523,74 @@ impl Cozumleyici {
         if !sonuc.is_empty() {
             return sonuc;
         }
-        let gecici = if noktali_kisaltma {
-            sozluk::kisaltma(&on, false)
-        } else {
-            sozluk::ozel_isim(&on)
-        };
-        let Some(gecici) = gecici else {
+        if noktali_kisaltma {
+            for ters_uyum in [false, true] {
+                let Some(gecici) = sozluk::kisaltma(&on, ters_uyum) else {
+                    break;
+                };
+                let r: Vec<Analiz> = self
+                    .coz_ascii(&duz, Some(&gecici))
+                    .into_iter()
+                    .filter(|a| a.tur == Tur::Kisaltma && govde_tutar(a))
+                    .collect();
+                if !r.is_empty() {
+                    return r;
+                }
+            }
+            return Vec::new();
+        }
+        let Some(gecici) = sozluk::ozel_isim(&on) else {
             return Vec::new();
         };
-        let beklenen_tur = gecici.tur;
-        self.coz_ascii(&duz, Some(&gecici))
+        let r: Vec<Analiz> = self
+            .coz_ascii(&duz, Some(&gecici))
             .into_iter()
-            .filter(|a| a.tur == beklenen_tur && govde_tutar(a))
-            .collect()
+            .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
+            .collect();
+        if !r.is_empty() {
+            return r;
+        }
+        // OOV kesmeli özel isimde ASCII ünlü (`i/ı`, `o/ö`, `u/ü`) ve son ünsüz (`c/ç`) belirsizliğini dene.
+        let son_unlu_ters = {
+            let mut h: Vec<char> = gecici.kok.chars().collect();
+            if let Some(pos) = h.iter().rposition(|&c| unlu_mu(c)) {
+                let yeni = match h[pos] {
+                    'i' => Some('ı'),
+                    'o' => Some('ö'),
+                    'u' => Some('ü'),
+                    _ => None,
+                };
+                yeni.map(|yc| {
+                    h[pos] = yc;
+                    h.into_iter().collect::<String>()
+                })
+            } else {
+                None
+            }
+        };
+        for baz in [Some(gecici.kok.clone()), son_unlu_ters].into_iter().flatten() {
+            for c_sert in [false, baz.ends_with('c')] {
+                if baz == gecici.kok && !c_sert {
+                    continue;
+                }
+                let ok = if c_sert {
+                    format!("{}ç", &baz[..baz.len() - 1])
+                } else {
+                    baz.clone()
+                };
+                let mut alt = gecici.clone();
+                alt.okunus = Some(ok);
+                let r2: Vec<Analiz> = self
+                    .coz_ascii(&duz, Some(&alt))
+                    .into_iter()
+                    .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
+                    .collect();
+                if !r2.is_empty() {
+                    return r2;
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// Kesmesiz kelimeyi çözümler; `gecici` sözlüğe eklenmiş sayılan kök.
@@ -1032,6 +1725,9 @@ impl Cozumleyici {
                     bilesik_govde: false,
                     fiil: sozluk::FiilGovde::Yok,
                 });
+            let dogrudan = (gecici.is_none() && bas == bas_ascii)
+                .then(|| self.sozluk.govdeler.get(bas))
+                .flatten();
             let anahtarlar = if gecici.is_some() {
                 &[][..]
             } else {
@@ -1040,14 +1736,16 @@ impl Cozumleyici {
                     .get(&bas_ascii)
                     .map_or(&[][..], Vec::as_slice)
             };
-            if anahtarlar.is_empty() && gecici_govde.is_none() {
+            if dogrudan.is_none() && anahtarlar.is_empty() && gecici_govde.is_none() {
                 continue;
             }
-            let sozluk_govdeleri = anahtarlar
-                .iter()
-                .filter(|y| ses::esnek_uyumlu(bas, y))
-                .filter_map(|y| self.sozluk.govdeler.get(y))
-                .flatten();
+            let sozluk_govdeleri = dogrudan.into_iter().flatten().chain(
+                anahtarlar
+                    .iter()
+                    .filter(|y| ses::esnek_uyumlu(bas, y))
+                    .filter_map(|y| self.sozluk.govdeler.get(y))
+                    .flatten(),
+            );
             for g in sozluk_govdeleri.chain(gecici_govde.as_ref()) {
                 let kok = match gecici {
                     Some(k) if g.kok == usize::MAX => k,
@@ -1716,5 +2414,183 @@ mod testler {
                 .as_ref(),
             "Türkiye'den"
         );
+    }
+
+    #[test]
+    fn yapim_koruyan_govde_ornekleri() {
+        let c = Cozumleyici::new();
+        for (kelime, beklenen_govde) in [
+            ("gözlükler", "gözlük"),
+            ("gözlüğüm", "gözlük"),
+            ("bakanlıktan", "bakanlık"),
+            ("bakanlığın", "bakanlık"),
+            ("kulaklığım", "kulaklık"),
+            ("vatandaşlarımız", "vatandaş"),
+            ("okuyucular", "okuyucu"),
+            ("önemlidir", "önemli"),
+            ("temizleşti", "temizleş"),
+            ("kurumsallaştırdık", "kurumsallaştır"),
+            ("kitaplarımızdan", "kitap"),
+            ("okuyamadım", "oku"),
+            ("evdekiler", "ev"),
+            ("Türkiye'deki", "türkiye"),
+            ("dünkü", "dünkü"),
+            ("kitapçığım", "kitapçık"),
+            ("başörtüsüz", "başörtüsüz"),
+            ("affedici", "affedici"),
+            ("ayırıcı", "ayırıcı"),
+        ] {
+            assert_eq!(c.govde(kelime), beklenen_govde, "{kelime} gövde hatası");
+        }
+        assert_eq!(c.govde_esnek("gozlugum"), "gözlük");
+        assert_eq!(c.govde_esnek("bakanligin"), "bakanlık");
+        assert_eq!(c.govde_esnek("kulakligim"), "kulaklık");
+        assert_eq!(
+            c.arama_govdeleri("Yeni gözlükler ve kulaklığım önemlidir.", false),
+            ["yeni", "gözlük", "ve", "kulaklık", "önemli"]
+        );
+    }
+
+    #[test]
+    fn denetci_kenar_durumlari_ve_onbellek() {
+        let mut c = Cozumleyici::new();
+
+        // Hata 1: Kesme + ASCII sözlük kökleri
+        for (girdi, beklenen_kok) in [
+            ("Turkiye'den", "türkiye"),
+            ("turkiye'den", "türkiye"),
+            ("Istanbul'dan", "istanbul"),
+            ("Izmir'den", "izmir"),
+            ("Inonu'nun", "inönü"),
+            ("Irak'tan", "ırak"),
+            ("Isparta'dan", "ısparta"),
+            ("Uskudar'dan", "üsküdar"),
+            ("Corum'dan", "çorum"),
+            ("Mus'tan", "muş"),
+            ("Ataturk'un", "atatürk"),
+            ("Ozyigit'ten", "özyiğit"),
+            ("I.T.U.'den", "itü"),
+        ] {
+            assert_eq!(c.kok_esnek(girdi), beklenen_kok, "{girdi} esnek kök hatası");
+        }
+
+        // Hata 2: Gerçek OOV kesmeli ASCII özel isimler
+        assert_eq!(c.kok_esnek("Karabayindir'dan"), "karabayindir");
+        assert_eq!(c.kok_esnek("karabayindir'dan"), "karabayindir");
+        assert_eq!(c.kok("Mordasov'dakiler"), "mordasov");
+
+        // Hata 3: Sayılar ve sıra sayılarında ASCII ek çözümleme
+        for (girdi, beklenen_kok) in [
+            ("2023'un", "2023"),
+            ("100'un", "100"),
+            ("3'u", "3"),
+            ("6.'si", "6."),
+            ("4.'su", "4."),
+            ("2.'ligi", "2."),
+            ("%40'i", "%40"),
+            ("1940'larin", "1940"),
+            ("6'ncisi", "6"),
+        ] {
+            assert!(
+                !c.cozumle_ascii(girdi).is_empty(),
+                "{girdi} cozumle_ascii boş dönmemeli"
+            );
+            assert_eq!(c.kok_esnek(girdi), beklenen_kok, "{girdi} sayı kökü hatası");
+        }
+        assert_eq!(c.govde_esnek("2.'ligi"), "2.lik");
+
+        // Hata 4: Nispet `-i` sıfatı gölgelemesi (`ahlakin`, `insanin`)
+        assert_eq!(
+            c.cumle_esnek(&["Toplum", "ahlakin", "temelidir", "."])[1]
+                .as_ref()
+                .map(|a| a.kok.as_str()),
+            Some("ahlak")
+        );
+        assert_eq!(
+            c.cumle_esnek(&["Her", "insanin", "hakki", "var", "."])[1]
+                .as_ref()
+                .map(|a| a.kok.as_str()),
+            Some("insan")
+        );
+
+        // Hata 6: Yedek arama kökleri ve çalışma zamanı sözlük + önbellek sürümü
+        for (girdi, beklenen) in [
+            ("podcastlerimize", "podcast"),
+            ("videolarımıza", "video"),
+            ("tweetlerinize", "tweet"),
+            ("sistemimizle", "sistem"),
+            ("platformdakilere", "platform"),
+            ("Angular", "angular"),
+            ("Angular'da", "angular"),
+        ] {
+            assert_eq!(yedek_arama_koku(girdi), beklenen, "{girdi} yedek kök hatası");
+        }
+
+        assert!(c.cozumle("finteklerden").is_empty());
+        assert_eq!(c.sozluk_ekle("fintek\nKur’an-ı [P:Prop]"), 2);
+        assert_eq!(c.kok("finteklerden"), "fintek");
+        assert_eq!(c.govde("fintekçilikten"), "fintekçilik");
+    }
+
+    #[test]
+    fn kisa_kelime_ascii_es_sesli_ve_iki_gecisli_secim() {
+        let c = Cozumleyici::new();
+
+        // Aday havuzu: sıfır Türkçe harfli girdilerde kısa ASCII kelimeler artık Türkçe karşılıklarını içerir.
+        let detay_is = c.cumle_detay(&["is", "sagligi", "ve", "guvenligi"], true);
+        assert!(
+            detay_is[0].1.iter().any(|a| a.kok == "iş"),
+            "\"is\" adaylarında \"iş\" bulunmalı"
+        );
+        let detay_yasayan = c.cumle_detay(&["yasayan"], true);
+        assert!(
+            detay_yasayan[0].1.iter().any(|a| a.kok == "yaşa"),
+            "\"yasayan\" adaylarında \"yaşa\" bulunmalı"
+        );
+        let detay_unlu = c.cumle_detay(&["unlu"], true);
+        assert!(
+            detay_unlu[0].1.iter().any(|a| a.kok == "ün" && a.govde() == "ünlü"),
+            "\"unlu\" adaylarında \"ünlü\" bulunmalı"
+        );
+        let detay_oldu = c.cumle_detay(&["Dedem", "gecen", "yil", "oldu", "."], true);
+        assert!(
+            detay_oldu[3].1.iter().any(|a| a.kok == "öl"),
+            "\"oldu\" adaylarında \"öl\" bulunmalı"
+        );
+
+        // Bağlamsal ve morfolojik seçim:
+        let urun: Vec<String> = c
+            .cumle_esnek(&["yeni", "urun", "fiyatlari"])
+            .into_iter()
+            .map(|o| o.unwrap().kok)
+            .collect();
+        assert_eq!(urun, ["yeni", "ürün", "fiyat"]);
+
+        assert_eq!(c.kok_esnek("kitabini"), "kitap");
+        assert_eq!(c.kok_esnek("gözluk"), "gözlük");
+
+        // Durum 1 (cümlede açık Türkçe harf var): asimetrik koruma temiz Türkçe cümleyi bozmaz.
+        let ali_oldu = c.cumle_esnek(&["Ali", "dün", "oldu", "."]);
+        assert_eq!(ali_oldu[2].as_ref().unwrap().kok, "ol");
+
+        // Çift geçişli yüzey güncellemesi: tam analiz (lemma + UPOS) disambigüe edilen yüzeyi görür.
+        #[cfg(feature = "ud")]
+        {
+            let tam_urun = c.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"]);
+            assert_eq!(tam_urun[1].analiz.as_ref().unwrap().kok, "ürün");
+            assert_eq!(tam_urun[1].lemma.as_ref().unwrap().kok, "ürün");
+            assert_eq!(tam_urun[1].upos, "NOUN");
+
+            let tam_is = c.cumle_tam_esnek(&["is", "sagligi", "ve", "guvenligi"]);
+            assert_eq!(tam_is[1].analiz.as_ref().unwrap().kok, "sağlık");
+            assert_eq!(tam_is[1].lemma.as_ref().unwrap().kok, "sağlık");
+            assert_eq!(tam_is[3].analiz.as_ref().unwrap().kok, "güvenlik");
+            assert_eq!(tam_is[3].lemma.as_ref().unwrap().kok, "güvenlik");
+
+            // İki geçişli bağlam: Onlarin -> Onların (P3sg), Senin -> Senin (P2sg)
+            let tam_onlar = c.cumle_tam_esnek(&["Onlarin", "yeni", "urun", "fiyatlari"]);
+            assert_eq!(tam_onlar[2].analiz.as_ref().unwrap().kok, "ürün");
+            assert_eq!(tam_onlar[2].upos, "NOUN");
+        }
     }
 }

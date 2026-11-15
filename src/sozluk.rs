@@ -164,8 +164,13 @@ pub struct Govde {
 pub struct Sozluk {
     pub kokler: Vec<Kok>,
     pub govdeler: HizliMap<String, Vec<Govde>>,
-    /// ASCII katlanmış gövde anahtarından (`"gonl"`, `"isik"`) gerçek Türkçe gövde anahtarlarına eşleme.
+    /// Türkçe özel harf içeren gövdeler için ASCII katlanmış anahtardan (`"gonl"`, `"isik"`)
+    /// gerçek Türkçe gövde anahtarlarına eşleme (saf ASCII gövdeler `govdeler`'de doğrudan aranır).
     pub ascii_govdeler: HizliMap<String, Vec<String>>,
+    /// Çalışma zamanında `ekle` ile eklenen köklerin şapkasız karmasından sözcük türü bit maskesine eşleme.
+    pub ek_kok_turleri: HizliMap<u64, u32>,
+    /// Gürültülü web derlemi (`proper-from-corpus.dict`) köklerinin `kokler` içindeki dizin aralığı.
+    pub derlem_ozel_araligi: std::ops::Range<usize>,
 }
 
 /// Zemberek `TurkishAlphabet.stopConsonants`: kendiliğinden yumuşayan son harfler.
@@ -301,7 +306,7 @@ fn satir(s: &str) -> Option<Kok> {
     // Zemberek generateRoot: tire ve kesme silinir (e-posta → eposta).
     let ham: String = kucult(kelime)
         .chars()
-        .filter(|&c| c != '-' && c != '\'')
+        .filter(|&c| c != '-' && c != '\'' && c != '’')
         .collect();
     // Zemberek generateRoot: fiilde -mak/-mek atılır.
     let ham = if tur == Tur::Fiil && (ham.ends_with("mak") || ham.ends_with("mek")) {
@@ -514,13 +519,23 @@ impl Sozluk {
             kokler: Vec::new(),
             govdeler: HizliMap::default(),
             ascii_govdeler: HizliMap::default(),
+            ek_kok_turleri: HizliMap::default(),
+            derlem_ozel_araligi: 0..0,
         };
         let mut gorulen = std::collections::HashSet::new();
-        for dosya in DOSYALAR {
-            for k in dosya.lines().filter_map(satir) {
+        // `proper-from-corpus.dict` (DOSYALAR[4]) gürültülü ASCII yazımlar içerdiğinden en son yüklenir
+        // ki doğrulanmış sözlüklerle ortak olan kökler doğrulanmış aralıkta kalsın.
+        for &dosya_idx in &[0usize, 1, 2, 3, 5, 4] {
+            if dosya_idx == 4 {
+                sozluk.derlem_ozel_araligi.start = sozluk.kokler.len();
+            }
+            for k in DOSYALAR[dosya_idx].lines().filter_map(satir) {
                 if gorulen.insert(k.clone()) {
                     sozluk.kok_yerlestir(k);
                 }
+            }
+            if dosya_idx == 4 {
+                sozluk.derlem_ozel_araligi.end = sozluk.kokler.len();
             }
         }
         sozluk
@@ -535,6 +550,9 @@ impl Sozluk {
                 .get(&k.kok)
                 .is_some_and(|gs| gs.iter().any(|g| self.kokler[g.kok] == k));
             if !zaten_var {
+                let karma = crate::secim::fx(&k.kok);
+                let bit = 1u32 << crate::secim::tur_no(k.tur);
+                *self.ek_kok_turleri.entry(karma).or_insert(0) |= bit;
                 self.kok_yerlestir(k);
                 eklenen += 1;
             }
@@ -547,10 +565,12 @@ impl Sozluk {
         let yeni_anahtar = matches!(giris, std::collections::hash_map::Entry::Vacant(_));
         if yeni_anahtar {
             let ascii = ascii_katla(&g.yuzey);
-            self.ascii_govdeler
-                .entry(ascii)
-                .or_default()
-                .push(g.yuzey.clone());
+            if ascii != g.yuzey {
+                self.ascii_govdeler
+                    .entry(ascii)
+                    .or_default()
+                    .push(g.yuzey.clone());
+            }
         }
         giris.or_default().push(g);
     }

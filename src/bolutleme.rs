@@ -199,10 +199,14 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                 }
                 let sonraki = harf(s);
                 let tek_buyuk = govde.chars().count() == 1 && c.is_uppercase();
-                // Sıra sayısı: "5. madde"; cümle sonundaki sayı noktayı almaz.
+                // Sıra sayısı: "5. madde", "1. Dünya Savaşı"; cümle sonundaki 4+ haneli yıl noktayı almaz.
+                let hane = govde.len();
                 let sira = sayi
                     && govde.chars().all(|c| c.is_ascii_digit())
-                    && sonraki.is_some_and(char::is_lowercase);
+                    && (sonraki.is_some_and(char::is_lowercase)
+                        || (hane <= 3
+                            && s > k + 1
+                            && sonraki.is_some_and(char::is_uppercase)));
                 // Küçük harfli kelime/emir fiili cümle sonunda kısaltma sanılmasın ("Onu bul. Sonra ara.").
                 let cumle_sonu_cakisma = c.is_lowercase()
                     && cakisan_kisaltma_mi(govde)
@@ -415,5 +419,24 @@ mod testler {
                 "var",
             ]
         );
+    }
+
+    #[test]
+    fn sira_sayisi_ve_ozel_isim() {
+        assert_eq!(
+            cumleler("1. Dünya Savaşı başladı. 2. gün bitti."),
+            ["1. Dünya Savaşı başladı.", "2. gün bitti."]
+        );
+        assert_eq!(
+            cumleler("2. Abdülhamid döneminde 3. Lig yoktu. Tarih 1923. Yeni dönem başladı."),
+            [
+                "2. Abdülhamid döneminde 3. Lig yoktu.",
+                "Tarih 1923.",
+                "Yeni dönem başladı.",
+            ]
+        );
+        let p = parcalar("1. Dünya Savaşı");
+        assert_eq!(p[0].metin, "1.");
+        assert_eq!(p[0].tur, ParcaTuru::Sayi);
     }
 }
