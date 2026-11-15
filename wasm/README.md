@@ -1,6 +1,8 @@
 # kokek-wasm
 
-Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü. Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`) paket içindedir.
+Türkçe morfolojik çözümleyici, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`: **3.646.022 bayt / ~3,48 MB ham**, **`gzip -9`: 2.488.151 bayt / ~2,37 MB**) paket içindedir.
+
+> **API İsimlendirme:** Birincil JS/TS arayüzü İngilizce isimler (`Analyzer`, `load`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems`, `roots`, `stems`) kullanır; tüm Türkçe metot, seçenek ve alan adları (`Cozumleyici`, `yukle`, `metin`, `kok`, `govde`, `aramaTerimleri`, `aramaGovdeleri`, `kokler`, `govdeler`, `{ esnek: true }`) **%100 geriye dönük uyumlu takma ad** olarak korunur.
 
 ## Kurulum
 
@@ -22,93 +24,95 @@ Kaynaktan derlemek ve paket dosyalarını hazırlamak için depo kökünde:
 
 ```html
 <script type="module">
-  import { yukle } from "./kokek.js";
+  import { load } from "./kokek.js";
 
-  const c = await yukle("./kokek_wasm.wasm");
-  console.log(c.kokler("Kitaplarımızdan okuduk."));
+  const a = await load("./kokek_wasm.wasm");
+  console.log(a.stems("Gözlükçüler kulaklığımı onardı."));
+  // -> ["gözlükçü", "kulaklık", "onar"]
 </script>
 ```
 
-Node.js ortamında veya `import.meta.url` destekleyen paketleyicilerde `await yukle()` argümansız çağrıldığında paket içindeki `./kokek_wasm.wasm` ikilisini otomatik yükler. İsteğe bağlı olarak dosya yolu, `URL`, `Response`, `ArrayBuffer`, `Uint8Array` veya `WebAssembly.Module` da verilebilir.
+Node.js ortamında veya `import.meta.url` destekleyen paketleyicilerde `await load()` argümansız çağrıldığında paket içindeki `./kokek_wasm.wasm` ikilisini otomatik yükler. İsteğe bağlı olarak dosya yolu, `URL`, `Response`, `ArrayBuffer`, `Uint8Array` veya `WebAssembly.Module` da verilebilir.
 
 ## Kullanım
 
 ```js
-import Cozumleyici, { yukle } from "kokek-wasm";
+import Analyzer, { load } from "kokek-wasm";
 
 // 1. Yükleme ve başlangıç özel sözlüğü (isteğe bağlı)
-const c = await yukle(undefined, {
-  sozluk: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
+const a = await load(undefined, {
+  dictionary: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
 });
 
-// 2. Cümle/parça bölütleme ve bağlamsal belirsizlik giderme
-const sonuc = c.metin("Doğadan ilham alan bakanlık, 1923'te kuruldu.");
-for (const cumle of sonuc.cumleler) {
-  for (const parca of cumle.parcalar) {
-    console.log(parca.metin, parca.tur, parca.secim?.bolutleme);
+// 2. Cümle/parça bölütleme ve kesin Viterbi belirsizlik giderme
+const res = a.analyzeText("Gözlükçüler kulaklığımı onardı, 1923'te kuruldu.");
+for (const sent of res.sentences) {
+  for (const tok of sent.tokens) {
+    console.log(tok.text, tok.kind, tok.selection?.root, tok.selection?.stem, tok.selection?.segmentation);
   }
 }
 
-// 3. Klavye / ASCII hoşgörülü (`esnek: true`) çözümleme
-const esnekSonuc = c.metin("Ogrencilerimiz kitabini isikta okudu.", { esnek: true });
+// 3. Klavye / ASCII hoşgörülü (`flexible: true`) çözümleme
+const flexRes = a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true });
 
-// 4. BM25 ve arama motorları için terim sıklığı (TF) koruyan kök dizisi (`aramaTerimleri`)
-const terimler = c.aramaTerimleri("Kitap aldı, kitabı okudu.");
-// -> ["kitap", "al", "kitap", "oku"]
+// 4. Derin kök (`root` / `searchRoots`) vs. yapım-koruyan gövde (`stem` / `searchStems`)
+console.log(a.root("kulakligim", { flexible: true })); // "kulak"
+console.log(a.stem("kulakligim", { flexible: true })); // "kulaklık"
+console.log(a.root("..."));                            // null
 
-// Tek terimli hızlı arama kökü (`kok`, noktalama/adres için `null`)
-console.log(c.kok("kitaplarımızdan"));               // "kitap"
-console.log(c.kok("isiktan", { esnek: true }));      // "ışık"
-console.log(c.kok("..."));                           // null
+// BM25 motorları için terim sıklığı (TF) koruyan diziler:
+console.log(a.searchRoots("Kulaklığını takıp kulaklarını kapattı."));
+// -> ["kulak", "tak", "kulak", "kapa"]
+console.log(a.searchStems("Kulaklığını takıp kulaklarını kapattı."));
+// -> ["kulaklık", "tak", "kulak", "kapat"]
 
-// 5. Etiketleme / filtre için tekilleştirilmiş kök kümesi (`kokler`)
-const secimli = c.kokler("Ogrencilerimiz kitabini isikta okudu.", { esnek: true });
+// 5. Etiketleme / filtre için tekilleştirilmiş kök ve gövde kümeleri (`roots`, `stems`)
+console.log(a.roots("Ogrencilerimiz kitabini isikta okudu.", { flexible: true }));
 // -> ["öğrenci", "kitap", "ışık", "oku"]
+console.log(a.stems("Gözlükçüler okuyucuların notlarını inceledi."));
+// -> ["gözlükçü", "okuyucu", "not", "incele"]
 
-const tumKokler = c.kokler("Yüzü güldü, kazı alanında çalıştı.", {
-  kip: "tum_kokler",
-});
-// Konumsal çağrı biçimi de desteklenir:
-// c.kokler(girdi, "secimli", { esnek: true })
+const allRoots = a.roots("Yüzü güldü, kazı alanında çalıştı.", { mode: "all_roots" });
+const allStems = a.stems("Gözlükçüler çalıştı.", { mode: "all_stems" });
 
 // 6. Tek kelime adayları ve çalışma zamanında özel sözlük
-const adaylar = c.cozumle("kitaplarımızdan");
-const asciiAdaylar = c.cozumleAscii("gonlumuzden");
+const cands = a.analyze("kulaklığım");
+const asciiCands = a.analyzeAscii("gonlumuzden");
 
-c.sozlukEkle("fintek\nlogla [P:Verb]");
-console.log(c.cozumle("logladık")[0].bolutleme); // "logla+dı+k"
-c.sozlukSifirla(); // varsayılan yerleşik sözlüğe döner
+a.addDictionary("fintek\nlogla [P:Verb]");
+console.log(a.analyze("logladık")[0].segmentation); // "logla+dı+k"
+a.resetDictionary(); // varsayılan yerleşik sözlüğe döner
 ```
 
 ## Arama Motoru Entegrasyonları (MiniSearch, Orama, FlexSearch)
 
-BM25 tabanlı arama motorları terim tekrar sıklığını (`TF`) kullandığı için belge ve sorgu bölütlemesinde `c.aramaTerimleri()`, tek kelimelik terim işleme kancalarında ise JSON ayrıştırma yükü olmayan `c.kok()` kullanılmalıdır.
+BM25 tabanlı arama motorları terim tekrar sıklığını (`TF`) kullandığı için belge ve sorgu bölütlemesinde `a.searchStems()` (yapım-koruyan gövde, yüksek kesinlik) veya `a.searchRoots()` (derin kök, yüksek duyarlılık), tek kelimelik terim işleme kancalarında ise JSON ayrıştırma yükü olmayan `a.stem()` / `a.root()` kullanılmalıdır.
 
 ### MiniSearch (Bağlamsal `tokenize` + ASCII Esnek Sorgu)
 
 ```js
 import MiniSearch from "minisearch";
-import { yukle } from "kokek-wasm";
+import { load } from "kokek-wasm";
 
-const c = await yukle();
-const arama = new MiniSearch({
-  fields: ["baslik", "icerik"],
-  storeFields: ["baslik"],
-  tokenize: (metin) => c.aramaTerimleri(metin),
-  searchOptions: { tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }) },
+const a = await load();
+const miniSearch = new MiniSearch({
+  fields: ["title", "body"],
+  storeFields: ["title"],
+  tokenize: (text) => a.searchStems(text),
+  searchOptions: { tokenize: (query) => a.searchStems(query, { flexible: true }) },
 });
-arama.addAll(belgeler);
-const sonuclar = arama.search("yeni gozluk isiktan");
+miniSearch.addAll(documents);
+const hits = miniSearch.search("kulakligim yeni gozluk");
 ```
 
 ### MiniSearch (Tek Terimli `processTerm` Kancası)
 
 ```js
-// MiniSearch'ün kendi bölütleyicisini koruyup yalnız kök indirgeme eklemek için:
-const arama = new MiniSearch({
-  fields: ["baslik", "icerik"],
-  processTerm: (terim) => c.kok(terim),
-  searchOptions: { processTerm: (terim) => c.kok(terim, { esnek: true }) },
+// MiniSearch'ün kendi bölütleyicisini koruyup yalnız gövde/kök indirgeme eklemek için:
+const miniSearch = new MiniSearch({
+  fields: ["title", "body"],
+  processTerm: (term) => a.stem(term),
+  searchOptions: { processTerm: (term) => a.stem(term, { flexible: true }) },
 });
 ```
 
@@ -116,49 +120,60 @@ const arama = new MiniSearch({
 
 ```js
 import { create, insertMultiple, search } from "@orama/orama";
-import { yukle } from "kokek-wasm";
+import { load } from "kokek-wasm";
 
-const c = await yukle();
-const vt = await create({
-  schema: { baslik: "string", icerik: "string" },
+const a = await load();
+const db = await create({
+  schema: { title: "string", body: "string" },
   components: {
     tokenizer: {
       language: "turkish",
       normalizationCache: new Map(),
-      tokenize: (metin) => c.aramaTerimleri(metin, { esnek: true }),
+      tokenize: (text) => a.searchStems(text, { flexible: true }),
     },
   },
 });
-await insertMultiple(vt, belgeler);
-const sonuclar = await search(vt, { term: "ogrencilerimiz kitabini" });
+await insertMultiple(db, documents);
+const hits = await search(db, { term: "ogrencilerimiz kitabini" });
 ```
 
 ### FlexSearch
 
 ```js
 import { Index } from "flexsearch";
-import { yukle } from "kokek-wasm";
+import { load } from "kokek-wasm";
 
-const c = await yukle();
-const indeks = new Index({
-  encode: (metin) => c.aramaTerimleri(metin, { esnek: true }),
+const a = await load();
+const index = new Index({
+  encode: (text) => a.searchRoots(text, { flexible: true }),
 });
-belgeler.forEach((b) => indeks.add(b.kimlik, `${b.baslik} ${b.icerik}`));
-const eslesenKimlikler = indeks.search("gonlumuzden docker");
+documents.forEach((d) => index.add(d.id, `${d.title} ${d.body}`));
+const matchedIds = index.search("gonlumuzden docker");
 ```
 
-## API Özeti
+## İngilizce ↔ Türkçe Takma Ad Tablosu
 
-- `await yukle(kaynak?, { sozluk? })` / `await Cozumleyici.yukle(kaynak?, { sozluk? })`: WASM ikilisini, Zemberek tabanlı sözlüğü ve bağlamsal seçim modelini hazırlar.
-- `c.kok(kelime, { esnek? })`: Tek bir kelimenin veya sayının arama kökünü JSON ayrıştırma yükü olmadan döndürür; noktalama, boşluk veya URL/e-posta girdisinde `null` döner (`MiniSearch` `processTerm` uyumlu).
-- `c.aramaTerimleri(girdi, { esnek? })`: Metindeki kelime ve sayı parçalarının bağlamsal arama köklerini (ve OOV yedek köklerini) **sırasını ve tekrar sıklığını (`TF`) koruyarak** döndürür (`MiniSearch`, `Orama`, `FlexSearch` BM25 indeksleme uyumlu).
-- `c.metin(girdi, { esnek? })` / `c.metinToplu(metinler, { esnek? })`: Metni karakter konumlu (`bas`, `son`) cümle ve parçalara ayırır; her parça için seçilen okumayı (`secim`), olası tüm çözümlemeleri (`adaylar`) ve sözlük dışı kelimeler için yedek arama köklerini (`yedek_kok`, `yedek_kokler`) döndürür.
-- `c.kokler(girdi, { kip?, esnek? })` / `c.kokler(girdi, kip?, { esnek? })`: Metindeki kelime ve sayı parçalarından tekilleştirilmiş (`Set`) arama köklerini çıkarır (`"secimli"` varsayılan bağlamsal tek kök + yüksek kesinlikli OOV ek soyma; `"tum_kokler"` tüm morfolojik ve OOV kök adayları).
-- `c.cozumle(kelime)` / `c.cozumleAscii(kelime)` / `c.cozumleToplu(kelimeler, { esnek? })`: Tekil kelimelerin olası morfolojik çözümlemelerini (`bolutleme`, `kok`, `lemma`, `tur`, `son_tur`, `ekler`) döndürür.
-- `c.sozlukEkle(satirlar)` / `c.sozlukSifirla()` / `c.kokSayisi`: Zemberek `.dict` biçiminde çalışma zamanı kökleri ekler, sıfırlar ve toplam kök sayısını verir.
+| Birincil İngilizce API | Türkçe Takma Ad (%100 Uyumlu) | Açıklama |
+|---|---|---|
+| `load(source?, { dictionary? })` | `yukle(kaynak?, { sozluk? })` | WASM ikilisini ve sözlüğü yükler |
+| `Analyzer` / `Analyzer.load(...)` | `Cozumleyici` / `Cozumleyici.yukle(...)` | Çözümleyici sınıfı (`Cozumleyici === Analyzer`) |
+| `a.rootCount` | `a.kokSayisi` | Güncel sözlük kök sayısı |
+| `a.addDictionary(lines)` / `a.resetDictionary()` | `a.sozlukEkle(satirlar)` / `a.sozlukSifirla()` | Çalışma zamanı `.dict` sözlük yönetimi |
+| `a.analyze(w)` / `a.analyzeAscii(w)` | `a.cozumle(w)` / `a.cozumleAscii(w)` | Tek kelime morfolojik çözümleme adayları |
+| `a.analyzeBatch(words, { flexible? })` | `a.cozumleToplu(kelimeler, { esnek? })` | Toplu kelime çözümleme |
+| `a.analyzeText(text, { flexible? })` | `a.metin(metin, { esnek? })` / `a.metinCozumle(...)` | Cümle/parça bölütleme + kesin Viterbi seçimi |
+| `a.analyzeTextBatch(texts, { flexible? })` | `a.metinToplu(metinler, { esnek? })` | Toplu metin çözümleme |
+| `a.root(w, { flexible? })` | `a.kok(w, { esnek? })` | JSON ayrıştırmasız ham UTF-8 tek-terim derin kök |
+| `a.stem(w, { flexible? })` | `a.govde(w, { esnek? })` | JSON ayrıştırmasız ham UTF-8 tek-terim gövde |
+| `a.searchRoots(text, { flexible? })` / `a.searchTerms(...)` | `a.aramaKokleri(...)` / `a.aramaTerimleri(...)` | TF koruyan BM25 derin kök dizisi |
+| `a.searchStems(text, { flexible? })` | `a.aramaGovdeleri(metin, { esnek? })` | TF koruyan BM25 yapım-koruyan gövde dizisi |
+| `a.roots(text, { mode?, flexible? })` | `a.kokler(metin, { kip?, esnek? })` | Tekilleştirilmiş (`Set`) kök dizisi (`"selective"` / `"all_roots"`) |
+| `a.stems(text, { mode?, flexible? })` | `a.govdeler(metin, { kip?, esnek? })` | Tekilleştirilmiş (`Set`) gövde dizisi (`"selective"` / `"all_stems"`) |
+
+JSON çıktı nesnelerinde hem İngilizce özellik erişicileri (`sentences`, `tokens`, `selection`, `candidates`, `fallbackRoot`, `segmentation`, `root`, `stem`, `dictionaryForm`, `pos`, `derivedPos`, `morphemes`, `id`, `surface`) hem Türkçe alanlar (`cumleler`, `parcalar`, `secim`, `adaylar`, `yedek_kok`, `bolutleme`, `kok`, `govde`, `lemma`, `tur`, `son_tur`, `ekler`, `kimlik`, `yuzey`) aynı anda mevcuttur.
 
 ## Lisans
 
 `MIT OR Apache-2.0`.
 
-`kokek-wasm` derlemesi `default-features = false` ile üretilir; CC BY-SA 4.0 lisanslı UD ağırlıklarını (`lemma.bin`, `upos.bin`) içermez. İkiliye yalnızca `MIT OR Apache-2.0` lisanslı kaynak kodu, `Apache-2.0` lisanslı Zemberek-NLP sözlük verisi ve `MIT` lisanslı TrMor2018 derin kök seçim modeli (`secim.bin`) gömülüdür. Ayrıntılı kaynak bildirimleri için paket içindeki `LICENSE-MIT`, `LICENSE-APACHE` ve `NOTICE` dosyalarına bakınız.
+`kokek-wasm` derlemesi `default-features = false` ile üretilir; CC BY-SA 4.0 lisanslı UD ağırlıklarını (`lemma.bin`, `upos.bin`) içermez. İkiliye yalnızca `MIT OR Apache-2.0` lisanslı kaynak kodu, `Apache-2.0` lisanslı Zemberek-NLP sözlük verisi ve `MIT` lisanslı `TrMor2018` kesin Viterbi seçim modeli (`secim.bin`, ~1,99 MB) gömülüdür. Ayrıntılı kaynak bildirimleri için paket içindeki `LICENSE-MIT`, `LICENSE-APACHE` ve `NOTICE` dosyalarına bakınız.

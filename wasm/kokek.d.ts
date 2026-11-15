@@ -1,93 +1,146 @@
 /**
- * kokek WebAssembly ES modülü için TypeScript tip bildirimleri.
- * Lisans: MIT OR Apache-2.0
+ * TypeScript type declarations for kokek WebAssembly ES module.
+ * Primary API is English (`Analyzer`, `load`, `Analysis`, `Token`, `Sentence`, `TextResult`);
+ * all Turkish names (`Cozumleyici`, `yukle`, `Analiz`, `Parca`, `Cumle`, `MetinSonucu`) are
+ * preserved as 100% backward-compatible aliases.
+ * License: MIT OR Apache-2.0
  */
 
-/** Bir ekin Zemberek kimliği ve kelimedeki yüzey biçimi. */
-export interface Ek {
+/** A morpheme ID and its surface realization in the word. */
+export interface Morpheme {
+  readonly id: string;
+  readonly surface: string;
   readonly kimlik: string;
   readonly yuzey: string;
 }
 
-/** Tek bir morfolojik çözümleme adayı. */
-export interface Analiz {
-  /** 'kitap+lar+ımız+dan' biçiminde kök ve ek bölütlemesi. */
+export type Ek = Morpheme;
+
+/** A single morphological analysis candidate. */
+export interface Analysis {
+  /** Root + morpheme segmentation string (e.g. 'kitap+lar+ımız+dan'). */
+  readonly segmentation: string;
   readonly bolutleme: string;
-  /** Şapkasız sözlük kökü (arama terimi). */
+  /** Deep dictionary root without circumflex (e.g. 'kulak'). */
+  readonly root: string;
   readonly kok: string;
-  /** Sözlükteki özgün madde başı yazımı (ör. 'kâğıt'). */
+  /** Derivation-preserving stem without inflectional suffixes (e.g. 'kulaklık'). */
+  readonly stem: string;
+  readonly govde: string;
+  /** Original headword spelling in dictionary (e.g. 'kâğıt'). */
+  readonly dictionaryForm: string;
   readonly lemma: string;
-  /** Kökün sözcük türü ('Isim', 'Fiil', 'Sifat', 'Sayi', 'OzelIsim'…). */
+  /** Root part-of-speech ('Isim', 'Fiil', 'Sifat', 'Sayi', 'OzelIsim'…). */
+  readonly pos: string;
   readonly tur: string;
-  /** Yapım ekleri izlendikten sonraki türemiş sözcük türü (ör. 'önem+li' için 'Sifat'). */
+  /** Derived part-of-speech after derivational suffixes (e.g. 'Sifat' for 'önem+li'). */
+  readonly derivedPos: string;
   readonly son_tur: string;
-  /** Kökten sonra gelen ekler zinciri. */
+  /** Chain of morphemes attached to the root. */
+  readonly morphemes: readonly Morpheme[];
   readonly ekler: readonly Ek[];
 }
 
-/** Bölütleyicinin ürettiği parça sınıfları. */
-export type ParcaTuru = "kelime" | "sayi" | "noktalama" | "adres";
+export type Analiz = Analysis;
 
-/** Cümle içindeki tek bir parça ve morfolojik çözümlemeleri. */
-export interface Parca {
-  /** Parçanın metin içindeki özgün dilimi. */
+/** Token span kinds produced by the tokenizer. */
+export type SpanKind = "kelime" | "sayi" | "noktalama" | "adres";
+export type ParcaTuru = SpanKind;
+
+/** A single sentence token with contextual selection and candidate analyses. */
+export interface Token {
+  readonly text: string;
   readonly metin: string;
-  /** Metin başlangıcından itibaren karakter (Unicode kod noktası) başlangıç konumu. */
+  readonly start: number;
   readonly bas: number;
-  /** Metin başlangıcından itibaren karakter (Unicode kod noktası) bitiş konumu. */
+  readonly end: number;
   readonly son: number;
-  /** Parçanın türü. */
+  readonly kind: SpanKind;
   readonly tur: ParcaTuru;
-  /** Cümle bağlamında seçilen en olası çözümleme; çözülemezse veya noktalamada `null`. */
+  readonly selection: Analysis | null;
   readonly secim: Analiz | null;
-  /** Parçanın olası bütün morfolojik çözümlemeleri. */
+  readonly candidates: readonly Analysis[];
   readonly adaylar: readonly Analiz[];
-  /** Sözlük dışı kelime/sayı parçaları için yüksek kesinlikli yedek arama kökü; çözülen parçalarda ve noktalamada `null`. */
+  readonly fallbackRoot: string | null;
   readonly yedek_kok: string | null;
-  /** Sözlük dışı kelime/sayı parçaları için iki aşamalı yedek arama kökleri; çözülen parçalarda ve noktalamada boş dizi. */
+  readonly fallbackRoots: readonly string[];
   readonly yedek_kokler: readonly string[];
 }
 
-/** Bölütlenmiş tek bir cümle ve parçaları. */
-export interface Cumle {
-  /** Cümlenin kırpılmış metni. */
+export type Parca = Token;
+
+/** A segmented sentence and its tokens. */
+export interface Sentence {
+  readonly text: string;
   readonly metin: string;
-  /** Metin başlangıcından itibaren cümlenin karakter başlangıç konumu. */
+  readonly start: number;
   readonly bas: number;
-  /** Metin başlangıcından itibaren cümlenin karakter bitiş konumu. */
+  readonly end: number;
   readonly son: number;
-  /** Cümleyi oluşturan parçalar dizisi. */
+  readonly tokens: readonly Token[];
   readonly parcalar: readonly Parca[];
 }
 
-/** `Cozumleyici.metin` çağrısının JSON çıktısı. */
-export interface MetinSonucu {
+export type Cumle = Sentence;
+
+/** Output of `Analyzer.analyzeText` / `Cozumleyici.metin`. */
+export interface TextResult {
+  readonly sentences: readonly Sentence[];
   readonly cumleler: readonly Cumle[];
 }
 
-/** Metin ve toplu çözümleme seçenekleri. */
-export interface MetinSecenekleri {
-  /** Türkçe harflerin ASCII karşılıklarıyla yazıldığı girdileri esnek çözümler (`varsayılan: false`). */
+export type MetinSonucu = TextResult;
+
+/** Options for text and batch analysis (`boolean` is also accepted as shorthand for `flexible`). */
+export interface TextOptions {
+  /** Tolerates ASCII/keyboard-folded Turkish input (`default: false`). */
+  readonly flexible?: boolean;
   readonly esnek?: boolean;
 }
 
-/** Çözümleyici yükleme seçenekleri. */
-export interface YuklemeSecenekleri {
-  /** Başlangıçta sözlüğe eklenecek Zemberek `.dict` biçimli özel kök satırları. */
+export type MetinSecenekleri = TextOptions;
+
+/** Options for loading the WASM analyzer. */
+export interface LoadOptions {
+  /** Custom Zemberek `.dict` lines added to the dictionary at startup. */
+  readonly dictionary?: string;
   readonly sozluk?: string;
 }
 
-/** Arama kökü çıkarma kipi. */
+export type YuklemeSecenekleri = LoadOptions;
+
+/** Search root extraction mode. */
+export type SearchMode = "selective" | "all_roots" | "secimli" | "tum_kokler";
 export type AramaKipi = "secimli" | "tum_kokler";
 
-/** `Cozumleyici.kokler` tek nesneli çağrı seçenekleri. */
-export interface KoklerSecenekleri extends MetinSecenekleri {
-  /** Arama kökü çıkarma kipi (`varsayılan: "secimli"`). */
-  readonly kip?: AramaKipi;
+/** Stem extraction mode. */
+export type StemSearchMode =
+  | "selective"
+  | "all_stems"
+  | "all_roots"
+  | "secimli"
+  | "tum_govdeler"
+  | "tum_kokler";
+export type GovdeAramaKipi = StemSearchMode;
+
+/** Single-object options for `Analyzer.roots` / `Cozumleyici.kokler`. */
+export interface RootsOptions extends TextOptions {
+  readonly mode?: SearchMode;
+  readonly kip?: SearchMode;
 }
 
-/** `yukle` / `Cozumleyici.yukle` tarafından kabul edilen WASM ikili kaynak türleri. */
-export type WasmKaynagi =
+export type KoklerSecenekleri = RootsOptions;
+
+/** Single-object options for `Analyzer.stems` / `Cozumleyici.govdeler`. */
+export interface StemsOptions extends TextOptions {
+  readonly mode?: StemSearchMode;
+  readonly kip?: StemSearchMode;
+}
+
+export type GovdelerSecenekleri = StemsOptions;
+
+/** Binary source types accepted by `load` / `Analyzer.load`. */
+export type WasmSource =
   | string
   | URL
   | ArrayBuffer
@@ -96,52 +149,75 @@ export type WasmKaynagi =
   | PromiseLike<Response>
   | WebAssembly.Module;
 
-/** Tarayıcı ve Node.js üzerinde çalışan Türkçe morfolojik çözümleyici. */
-export declare class Cozumleyici {
+export type WasmKaynagi = WasmSource;
+
+/** Turkish morphological analyzer running in browsers and Node.js via WebAssembly. */
+export declare class Analyzer {
   private constructor();
 
-  /** WASM ikilisini yükleyip sözlüğü ve seçim modelini hazırlar. */
-  static yukle(kaynak?: WasmKaynagi, secenekler?: YuklemeSecenekleri): Promise<Cozumleyici>;
+  static load(source?: WasmSource, options?: LoadOptions): Promise<Analyzer>;
+  static yukle(kaynak?: WasmKaynagi, secenekler?: YuklemeSecenekleri): Promise<Analyzer>;
 
-  /** Yüklü sözlükteki toplam kök sayısı. */
+  readonly rootCount: number;
   readonly kokSayisi: number;
 
-  /** Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döner. */
+  addDictionary(lines: string): number;
   sozlukEkle(satirlar: string): number;
 
-  /** Kullanıcı sözlüğü eklemelerini temizleyip varsayılan sözlüğe döner; kök sayısını verir. */
+  resetDictionary(): number;
   sozlukSifirla(): number;
 
-  /** Tek bir kelimenin olası bütün morfolojik çözümlemelerini döndürür. */
+  analyze(word: string): Analysis[];
   cozumle(kelime: string): Analiz[];
 
-  /** Türkçe harflerin ASCII karşılıklarıyla yazıldığı kelimenin olası çözümlemelerini döndürür. */
+  analyzeAscii(word: string): Analysis[];
   cozumleAscii(kelime: string): Analiz[];
 
-  /** Kelime dizisini sırayla çözümleyip aday listelerini döndürür. */
-  cozumleToplu(kelimeler: Iterable<string>, secenekler?: MetinSecenekleri): Analiz[][];
+  analyzeBatch(words: Iterable<string>, options?: TextOptions | boolean): Analysis[][];
+  cozumleToplu(kelimeler: Iterable<string>, secenekler?: MetinSecenekleri | boolean): Analiz[][];
 
-  /** Ham metni cümlelere ve bağlamsal olarak çözümlenmiş parçalara ayırır. */
-  metin(girdi: string, secenekler?: MetinSecenekleri): MetinSonucu;
+  analyzeText(input: string, options?: TextOptions | boolean): TextResult;
+  metin(girdi: string, secenekler?: MetinSecenekleri | boolean): MetinSonucu;
+  metinCozumle(girdi: string, secenekler?: MetinSecenekleri | boolean): MetinSonucu;
 
-  /** Metin dizisini sırayla çözümleyip sonuç listesini döndürür. */
-  metinToplu(metinler: Iterable<string>, secenekler?: MetinSecenekleri): MetinSonucu[];
+  analyzeTextBatch(texts: Iterable<string>, options?: TextOptions | boolean): TextResult[];
+  metinToplu(metinler: Iterable<string>, secenekler?: MetinSecenekleri | boolean): MetinSonucu[];
 
-  /** Tek kelimenin arama kökünü JSON ayrıştırma yükü olmadan döndürür; kelime veya sayı parçası yoksa `null`. */
-  kok(kelime: string, secenekler?: MetinSecenekleri): string | null;
+  root(word: string, options?: TextOptions | boolean): string | null;
+  kok(kelime: string, secenekler?: MetinSecenekleri | boolean): string | null;
 
-  /** Metindeki kelime ve sayıların bağlamsal arama köklerini sırasını ve tekrar sıklığını (TF) koruyarak döndürür. */
-  aramaTerimleri(girdi: string, secenekler?: MetinSecenekleri): string[];
+  stem(word: string, options?: TextOptions | boolean): string | null;
+  govde(kelime: string, secenekler?: MetinSecenekleri | boolean): string | null;
 
-  /** Metindeki tekilleştirilmiş arama köklerini çıkarır (`"secimli"` veya `"tum_kokler"`). */
+  searchRoots(input: string, options?: TextOptions | boolean): string[];
+  searchTerms(input: string, options?: TextOptions | boolean): string[];
+  aramaKokleri(girdi: string, secenekler?: MetinSecenekleri | boolean): string[];
+  aramaTerimleri(girdi: string, secenekler?: MetinSecenekleri | boolean): string[];
+
+  searchStems(input: string, options?: TextOptions | boolean): string[];
+  aramaGovdeleri(girdi: string, secenekler?: MetinSecenekleri | boolean): string[];
+
+  roots(input: string, options?: RootsOptions): string[];
+  roots(input: string, mode?: SearchMode, options?: TextOptions | boolean): string[];
   kokler(girdi: string, secenekler?: KoklerSecenekleri): string[];
-  kokler(girdi: string, kip?: AramaKipi, secenekler?: MetinSecenekleri): string[];
+  kokler(girdi: string, kip?: SearchMode, secenekler?: MetinSecenekleri | boolean): string[];
+
+  stems(input: string, options?: StemsOptions): string[];
+  stems(input: string, mode?: StemSearchMode, options?: TextOptions | boolean): string[];
+  govdeler(girdi: string, secenekler?: GovdelerSecenekleri): string[];
+  govdeler(girdi: string, kip?: StemSearchMode, secenekler?: MetinSecenekleri | boolean): string[];
 }
 
-/** `Cozumleyici.yukle(kaynak, secenekler)` için kısa yardımcı kurucu. */
+export { Analyzer as Cozumleyici };
+
+export declare function load(
+  source?: WasmSource,
+  options?: LoadOptions,
+): Promise<Analyzer>;
+
 export declare function yukle(
   kaynak?: WasmKaynagi,
   secenekler?: YuklemeSecenekleri,
-): Promise<Cozumleyici>;
+): Promise<Analyzer>;
 
-export default Cozumleyici;
+export default Analyzer;

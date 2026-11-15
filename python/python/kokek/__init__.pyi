@@ -1,147 +1,319 @@
-"""kokek için PEP 561 statik tip bildirimleri."""
+"""PEP 561 static type declarations for kokek (English primary API + Turkish aliases)."""
 
 from collections.abc import Sequence
-from typing import Literal, final
+from typing import Literal, TypeAlias, final
 
-ParcaTuru = Literal["kelime", "sayi", "noktalama", "adres"]
+SpanKind: TypeAlias = Literal["kelime", "sayi", "noktalama", "adres"]
+ParcaTuru: TypeAlias = SpanKind
 
 @final
-class Analiz:
-    """Bir kelimenin tekil morfolojik çözümlemesi."""
+class Analysis:
+    """A single morphological analysis of a Turkish word."""
 
     @property
-    def kok(self) -> str:
-        """Şapkasız sözlük kökü (ör. 'kağıt')."""
+    def root(self) -> str:
+        """Deep dictionary root without circumflex (e.g. 'göz', 'kağıt')."""
         ...
 
     @property
-    def sozluk(self) -> str:
-        """Sözlükteki özgün madde başı yazımı (ör. 'kâğıt')."""
+    def kok(self) -> str: ...
+
+    @property
+    def stem(self) -> str:
+        """Derivation-preserving stem without inflectional suffixes (e.g. 'gözlük', 'bakanlık')."""
         ...
 
     @property
-    def tur(self) -> str:
-        """Kökün sözcük türü (ör. 'Isim', 'Fiil', 'Sifat', 'Sayi')."""
+    def govde(self) -> str: ...
+
+    @property
+    def dictionary_form(self) -> str:
+        """Original headword spelling in dictionary (e.g. 'kâğıt')."""
         ...
 
     @property
-    def son_tur(self) -> str:
-        """Yapım ekleri izlendikten sonraki türemiş sözcük türü (ör. 'önem+li' için 'Sifat')."""
+    def lemma(self) -> str: ...
+
+    @property
+    def sozluk(self) -> str: ...
+
+    @property
+    def pos(self) -> str:
+        """Root part-of-speech tag (e.g. 'Isim', 'Fiil', 'Sifat', 'Ozel')."""
         ...
 
     @property
-    def ekler(self) -> list[tuple[str, str]]:
-        """(ek kimliği, yüzey biçimi) çiftleri listesi."""
+    def tur(self) -> str: ...
+
+    @property
+    def derived_pos(self) -> str:
+        """Part-of-speech tag after derivational suffixes (e.g. 'Sifat' for 'önem+li')."""
         ...
 
     @property
-    def bolutleme(self) -> str:
-        """'kitap+lar+ımız+dan' biçiminde kök ve ek bölütlemesi."""
+    def son_tur(self) -> str: ...
+
+    @property
+    def morphemes(self) -> list[tuple[str, str]]:
+        """List of (morpheme_id, surface_form) pairs."""
         ...
+
+    @property
+    def ekler(self) -> list[tuple[str, str]]: ...
+
+    @property
+    def segmentation(self) -> str:
+        """Root + morpheme segmentation string (e.g. 'kitap+lar+ımız+dan')."""
+        ...
+
+    @property
+    def bolutleme(self) -> str: ...
 
     def __repr__(self) -> str: ...
 
-@final
-class Parca:
-    """Metinden ayrılan sözcük, sayı, noktalama veya adres parçası (karakter konumlarıyla)."""
+Analiz: TypeAlias = Analysis
 
+@final
+class Span:
+    """Character-indexed word, number, punctuation, or URL/handle span."""
+
+    @property
+    def text(self) -> str: ...
     @property
     def metin(self) -> str: ...
     @property
+    def start(self) -> int: ...
+    @property
     def bas(self) -> int: ...
     @property
+    def end(self) -> int: ...
+    @property
     def son(self) -> int: ...
+    @property
+    def kind(self) -> SpanKind: ...
     @property
     def tur(self) -> ParcaTuru: ...
     def __repr__(self) -> str: ...
 
-@final
-class Kelime:
-    """Cümle bağlamında belirsizliği giderilmiş parça ve morfolojik okuması."""
+Parca: TypeAlias = Span
 
+@final
+class Token:
+    """Contextually disambiguated sentence token with root, stem, UD lemma, and UPOS."""
+
+    @property
+    def text(self) -> str: ...
     @property
     def metin(self) -> str: ...
     @property
+    def start(self) -> int: ...
+    @property
     def bas(self) -> int: ...
+    @property
+    def end(self) -> int: ...
     @property
     def son(self) -> int: ...
     @property
+    def kind(self) -> SpanKind: ...
+    @property
     def tur(self) -> ParcaTuru: ...
+    @property
+    def root(self) -> str | None: ...
     @property
     def kok(self) -> str | None: ...
+    @property
+    def stem(self) -> str | None: ...
+    @property
+    def govde(self) -> str | None: ...
     @property
     def lemma(self) -> str | None: ...
     @property
     def upos(self) -> str: ...
     @property
-    def analiz(self) -> Analiz | None: ...
+    def analysis(self) -> Analysis | None: ...
+    @property
+    def analiz(self) -> Analysis | None: ...
     def __repr__(self) -> str: ...
 
-@final
-class Cozumleyici:
-    """Türkçe morfolojik çözümleyici (iş parçacığı güvenli, çalışma sırasında GIL bırakır)."""
+Kelime: TypeAlias = Token
 
-    def __init__(self, sozluk: str | None = None) -> None:
-        """Çözümleyiciyi başlatır; isteğe bağlı Zemberek `.dict` satırlarını sözlüğe ekler."""
-        ...
+@final
+class Analyzer:
+    """Thread-safe Turkish morphological analyzer and disambiguator (releases the GIL)."""
+
+    def __init__(
+        self,
+        dictionary: str | None = None,
+        *,
+        sozluk: str | None = None,
+    ) -> None: ...
 
     @property
-    def kok_sayisi(self) -> int:
-        """Yüklü sözlükteki toplam kök sayısı."""
-        ...
+    def root_count(self) -> int: ...
 
-    def sozluk_ekle(self, satirlar: str) -> int:
-        """Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döner."""
-        ...
+    @property
+    def kok_sayisi(self) -> int: ...
 
-    def cozumle(self, kelime: str) -> list[Analiz]:
-        """Tek bir kelimenin olası bütün morfolojik çözümlemelerini döndürür."""
-        ...
+    def add_dictionary(self, lines: str) -> int: ...
+    def sozluk_ekle(self, satirlar: str) -> int: ...
 
-    def cozumle_ascii(self, kelime: str) -> list[Analiz]:
-        """Türkçe harflerin ASCII karşılıklarıyla yazıldığı kelimenin olası çözümlemelerini döndürür."""
-        ...
+    def analyze(self, word: str) -> list[Analysis]: ...
+    def cozumle(self, kelime: str) -> list[Analysis]: ...
+
+    def analyze_ascii(self, word: str) -> list[Analysis]: ...
+    def cozumle_ascii(self, kelime: str) -> list[Analysis]: ...
+
+    def analyze_batch(
+        self,
+        words: Sequence[str],
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[list[Analysis]]: ...
 
     def cozumle_toplu(
-        self, kelimeler: Sequence[str], esnek: bool = False
-    ) -> list[list[Analiz]]:
-        """Kelime listesini tek GIL bırakma geçişiyle topluca çözümler."""
-        ...
+        self,
+        kelimeler: Sequence[str],
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[list[Analysis]]: ...
 
-    def metin(self, metin: str, esnek: bool = False) -> list[list[Kelime]]:
-        """Ham metni cümlelere ve bağlamsal olarak çözümlenmiş parçalara ayırır."""
-        ...
+    def analyze_text(
+        self,
+        text: str,
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[list[Token]]: ...
+
+    def metin(
+        self,
+        metin: str,
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[list[Token]]: ...
+
+    def analyze_text_batch(
+        self,
+        texts: Sequence[str],
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[list[list[Token]]]: ...
 
     def metin_toplu(
-        self, metinler: Sequence[str], esnek: bool = False
-    ) -> list[list[list[Kelime]]]:
-        """Metin listesini tek GIL bırakma geçişiyle topluca çözümler."""
-        ...
+        self,
+        metinler: Sequence[str],
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[list[list[Token]]]: ...
 
-    def kok(self, kelime: str, esnek: bool = False) -> str | None:
-        """Tek bir kelimenin veya sayının arama kökünü döndürür; kelime/sayı parçası yoksa `None`."""
-        ...
+    def root(
+        self,
+        word: str,
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> str | None: ...
 
-    def arama_kokleri(self, metin: str, esnek: bool = False) -> list[str]:
-        """Metindeki kelime ve sayıların bağlamsal arama köklerini sırasını ve tekrar sıklığını (TF) koruyarak döndürür."""
-        ...
+    def kok(
+        self,
+        kelime: str,
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> str | None: ...
+
+    def stem(
+        self,
+        word: str,
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> str | None: ...
+
+    def govde(
+        self,
+        kelime: str,
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> str | None: ...
+
+    def search_roots(
+        self,
+        text: str,
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[str]: ...
+
+    def arama_kokleri(
+        self,
+        metin: str,
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[str]: ...
+
+    def search_roots_batch(
+        self,
+        texts: Sequence[str],
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[list[str]]: ...
 
     def arama_kokleri_toplu(
-        self, metinler: Sequence[str], esnek: bool = False
-    ) -> list[list[str]]:
-        """Belge listesini tek GIL bırakma geçişiyle BM25 arama kökü dizilerine çevirir."""
-        ...
+        self,
+        metinler: Sequence[str],
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[list[str]]: ...
 
-def parcalar(metin: str) -> list[Parca]:
-    """Metni karakter konumlarıyla (`metin[p.bas:p.son] == p.metin`) parçalara böler."""
-    ...
+    def search_stems(
+        self,
+        text: str,
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[str]: ...
 
-def cumleler(metin: str) -> list[str]:
-    """Metni cümle dilimlerine böler."""
-    ...
+    def arama_govdeleri(
+        self,
+        metin: str,
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[str]: ...
 
-def yedek_arama_koku(kelime: str) -> str:
-    """Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir."""
-    ...
+    def search_stems_batch(
+        self,
+        texts: Sequence[str],
+        flexible: bool = False,
+        *,
+        esnek: bool | None = None,
+    ) -> list[list[str]]: ...
+
+    def arama_govdeleri_toplu(
+        self,
+        metinler: Sequence[str],
+        esnek: bool = False,
+        *,
+        flexible: bool | None = None,
+    ) -> list[list[str]]: ...
+
+Cozumleyici: TypeAlias = Analyzer
+
+def tokenize(text: str) -> list[Span]: ...
+def parcalar(metin: str) -> list[Parca]: ...
+def sentences(text: str) -> list[str]: ...
+def cumleler(metin: str) -> list[str]: ...
+def fallback_root(word: str) -> str: ...
+def yedek_arama_koku(kelime: str) -> str: ...
 
 __all__: list[str]

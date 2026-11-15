@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import Cozumleyici, { yukle } from "./kokek.js";
+import Cozumleyici, { Analyzer, load, yukle } from "./kokek.js";
 
 const wasmYolu = new URL("./kokek_wasm.wasm", import.meta.url);
 
@@ -394,4 +394,73 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan ç
   } finally {
     fs.rmSync(geciciKok, { recursive: true, force: true });
   }
+});
+
+test("İngilizce birincil API (Analyzer, load, stem, searchStems) ve yapım-koruyan gövde (govde)", async () => {
+  assert.equal(Analyzer, Cozumleyici);
+  assert.equal(load, yukle);
+
+  const analyzer = await load(wasmYolu, { dictionary: "Labra [P:Prop]\nlogla [P:Verb]" });
+  const tabanSayi = analyzer.resetDictionary();
+  assert.equal(analyzer.rootCount, tabanSayi);
+  assert.equal(analyzer.addDictionary("Labra [P:Prop]"), 1);
+  assert.equal(analyzer.rootCount, tabanSayi + 1);
+  assert.equal(analyzer.resetDictionary(), tabanSayi);
+
+  const adaylar = analyzer.analyze("kulaklığım");
+  const kulaklik = adaylar.find((a) => a.root === "kulak" && a.morphemes.some((m) => m.id === "P1sg"));
+  assert.ok(kulaklik);
+  assert.equal(kulaklik.stem, "kulaklık");
+  assert.equal(kulaklik.govde, "kulaklık");
+  assert.equal(kulaklik.pos, "Isim");
+  assert.equal(kulaklik.derivedPos, "Isim");
+  assert.equal(kulaklik.segmentation, "kulak+lığ+ım");
+  assert.equal(kulaklik.morphemes[0].surface, "lığ");
+  assert.equal(JSON.parse(JSON.stringify(kulaklik)).govde, "kulaklık");
+
+  assert.equal(analyzer.root("başkanlıktan"), "başkan");
+  assert.equal(analyzer.stem("başkanlıktan"), "başkanlık");
+  assert.equal(analyzer.govde("başkanlıktan"), "başkanlık");
+  assert.equal(analyzer.stem("okuyucular"), "okuyucu");
+  assert.equal(analyzer.stem("önemlidir"), "önemli");
+  assert.equal(analyzer.stem("temizleşti"), "temizleş");
+  assert.equal(analyzer.stem("kitaplarımızdan"), "kitap");
+  assert.equal(analyzer.stem("baskanligin", { flexible: true }), "başkanlık");
+  assert.equal(analyzer.govde("gozlugum", { esnek: true }), "gözlük");
+  assert.equal(analyzer.stem("Turkiye'den", true), "türkiye");
+  assert.equal(analyzer.stem("Istanbul'dan", { flexible: true }), "istanbul");
+  assert.equal(analyzer.stem("..."), null);
+
+  const metinSonucu = analyzer.analyzeText("1. Dünya Savaşı sonrasında kulaklığımı başkanlıktan aldım.");
+  assert.equal(metinSonucu.sentences.length, 1);
+  const ilkToken = metinSonucu.sentences[0].tokens[0];
+  assert.equal(ilkToken.text, "1.");
+  assert.equal(ilkToken.kind, "sayi");
+  const kulakToken = metinSonucu.sentences[0].tokens.find((t) => t.text === "kulaklığımı");
+  assert.equal(kulakToken.selection.root, "kulak");
+  assert.equal(kulakToken.selection.stem, "kulaklık");
+
+  assert.deepEqual(analyzer.searchRoots("Yeni kulaklıklar başkanlıktan geldi."), [
+    "yeni",
+    "kulak",
+    "başkan",
+    "gel",
+  ]);
+  assert.deepEqual(analyzer.searchStems("Yeni kulaklıklar başkanlıktan geldi."), [
+    "yeni",
+    "kulaklık",
+    "başkanlık",
+    "gel",
+  ]);
+  assert.deepEqual(
+    analyzer.aramaGovdeleri("yeni kulakliklar baskanliktan geldi.", { esnek: true }),
+    ["yeni", "kulaklık", "başkanlık", "gel"]
+  );
+  assert.deepEqual(
+    analyzer.stems("Yeni kulaklıklar ve kulaklığım.", { mode: "selective" }),
+    ["yeni", "kulaklık", "ve"]
+  );
+  assert.ok(
+    analyzer.govdeler("Başkanlık açıklama yaptı.", { kip: "tum_govdeler" }).includes("başkanlık")
+  );
 });

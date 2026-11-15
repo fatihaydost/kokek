@@ -61,7 +61,7 @@ fn paylasilan_cozumleyici() -> Arc<Cozumleyici> {
         .clone()
 }
 
-/// Kök üretme kipi.
+/// Kök veya gövde üretme kipi.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kip {
     /// Cümle bağlamına göre belirsizliği giderilmiş tek kök (`Cozumleyici::cumle`).
@@ -71,6 +71,12 @@ pub enum Kip {
     Esnek,
     /// Kelimenin olası bütün kökleri aynı pozisyonda (`Cozumleyici::cozumle`).
     TumKokler,
+    /// Yapım eklerini koruyup çekim eklerini soyan bağlamsal tek gövde (`Cozumleyici::cumle_govde`).
+    Govde,
+    /// ASCII / klavye hoşgörülü yapım-koruyan tek gövde (`Cozumleyici::cumle_govde_esnek`).
+    EsnekGovde,
+    /// Kelimenin olası bütün yapım-koruyan gövdeleri aynı pozisyonda (`Analiz::govde`).
+    TumGovdeler,
 }
 
 /// Sözlüğü süreç başına bir kez yükleyen Türkçe Tantivy tokenizer'ı; kopyaları aynı çözümleyiciyi paylaşır.
@@ -136,6 +142,59 @@ pub fn kaydet_iki_asamali_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
     index.tokenizers().register(
         ESNEK_SORGU_AD,
         TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(cozumleyici, Kip::Esnek)),
+    );
+}
+
+/// Yapım-koruyan gövdeleme kipini (`gözlüğüm` → `"gözlük"`, `bakanlıktan` → `"bakanlık"`)
+/// [`AD`] ve [`SORGU_AD`], ASCII esnek karşılığını ise [`ESNEK_SORGU_AD`] adıyla indekse kaydeder.
+pub fn kaydet_govde(index: &Index) {
+    kaydet_govde_ile(index, paylasilan_cozumleyici());
+}
+
+/// Özel sözlük eklenmiş paylaşımlı `Cozumleyici` ile yapım-koruyan gövde analizörlerini kaydeder.
+pub fn kaydet_govde_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
+    let govde = TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
+        cozumleyici.clone(),
+        Kip::Govde,
+    ));
+    let esnek = TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
+        cozumleyici,
+        Kip::EsnekGovde,
+    ));
+    index.tokenizers().register(AD, govde.clone());
+    index.tokenizers().register(SORGU_AD, govde);
+    index.tokenizers().register(ESNEK_SORGU_AD, esnek);
+}
+
+/// Yapım-koruyan iki aşamalı (yüksek duyarlılık) kip: indekse [`AD`] adıyla tüm gövdeleri üreten
+/// analizörü, [`SORGU_AD`] adıyla seçimli gövde analizörünü ve [`ESNEK_SORGU_AD`] adıyla ASCII esnek
+/// gövde analizörünü kaydeder.
+pub fn kaydet_govde_iki_asamali(index: &Index) {
+    kaydet_govde_iki_asamali_ile(index, paylasilan_cozumleyici());
+}
+
+/// Özel sözlük eklenmiş paylaşımlı `Cozumleyici` ile yapım-koruyan iki aşamalı analizörleri kaydeder.
+pub fn kaydet_govde_iki_asamali_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
+    index.tokenizers().register(
+        AD,
+        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
+            cozumleyici.clone(),
+            Kip::TumGovdeler,
+        )),
+    );
+    index.tokenizers().register(
+        SORGU_AD,
+        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
+            cozumleyici.clone(),
+            Kip::Govde,
+        )),
+    );
+    index.tokenizers().register(
+        ESNEK_SORGU_AD,
+        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
+            cozumleyici,
+            Kip::EsnekGovde,
+        )),
     );
 }
 
@@ -210,6 +269,62 @@ pub fn sorgu_ayristirici_esnek(index: &Index, varsayilan_alanlar: Vec<Field>) ->
     )
 }
 
+/// Yapım-koruyan gövde kipi ([`Kip::Govde`]) için bağımsız [`TokenizerManager`] döndürür.
+pub fn sorgu_yoneticisi_govde(index: &Index) -> TokenizerManager {
+    let yonetici = sema_analizorlerini_kopyala(index);
+    let govde = index
+        .tokenizers()
+        .get(SORGU_AD)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::govde()));
+    let esnek = index
+        .tokenizers()
+        .get(ESNEK_SORGU_AD)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::esnek_govde()));
+    yonetici.register(AD, govde.clone());
+    yonetici.register(SORGU_AD, govde);
+    yonetici.register(ESNEK_SORGU_AD, esnek);
+    yonetici
+}
+
+/// Yapım-koruyan ASCII hoşgörülü gövde kipi ([`Kip::EsnekGovde`]) için [`TokenizerManager`] döndürür.
+pub fn sorgu_yoneticisi_govde_esnek(index: &Index) -> TokenizerManager {
+    let yonetici = sema_analizorlerini_kopyala(index);
+    let govde = index
+        .tokenizers()
+        .get(SORGU_AD)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::govde()));
+    let esnek = index
+        .tokenizers()
+        .get(ESNEK_SORGU_AD)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::esnek_govde()));
+    yonetici.register(AD, esnek.clone());
+    yonetici.register(SORGU_AD, govde);
+    yonetici.register(ESNEK_SORGU_AD, esnek);
+    yonetici
+}
+
+/// Yapım-koruyan gövde kipi (`kaydet_govde` / `kaydet_govde_iki_asamali`) için [`QueryParser`] kurar.
+pub fn sorgu_ayristirici_govde(index: &Index, varsayilan_alanlar: Vec<Field>) -> QueryParser {
+    QueryParser::new(
+        index.schema(),
+        varsayilan_alanlar,
+        sorgu_yoneticisi_govde(index),
+    )
+}
+
+/// Yapım-koruyan gövde indeksleri üzerinde ASCII hoşgörülü (`"gozlugum"`, `"bakanligin"`)
+/// sorguları eşleştiren [`QueryParser`] kurar.
+pub fn sorgu_ayristirici_govde_esnek(
+    index: &Index,
+    varsayilan_alanlar: Vec<Field>,
+) -> QueryParser {
+    QueryParser::new(
+        index.schema(),
+        varsayilan_alanlar,
+        sorgu_yoneticisi_govde_esnek(index),
+    )
+}
+
 impl KokekTokenizer {
     /// Verilen paylaşımlı çözümleyici ve kiple tokenizer kurar.
     pub fn cozumleyici_ile(cozumleyici: Arc<Cozumleyici>, kip: Kip) -> Self {
@@ -235,6 +350,21 @@ impl KokekTokenizer {
         Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::TumKokler)
     }
 
+    /// Bağlama göre belirsizliği giderilmiş yapım-koruyan tek gövde üreten tokenizer (`Kip::Govde`).
+    pub fn govde() -> Self {
+        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::Govde)
+    }
+
+    /// ASCII / klavye yazım hoşgörülü yapım-koruyan tek gövde üreten sorgu tokenizer'ı (`Kip::EsnekGovde`).
+    pub fn esnek_govde() -> Self {
+        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::EsnekGovde)
+    }
+
+    /// Kelimenin olası bütün yapım-koruyan gövdelerini aynı pozisyonda üreten indeksleme tokenizer'ı (`Kip::TumGovdeler`).
+    pub fn tum_govdeler() -> Self {
+        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::TumGovdeler)
+    }
+
     /// Tokenizer'ın çalışma kipini döndürür.
     pub fn kip(&self) -> Kip {
         self.kip
@@ -255,24 +385,39 @@ impl KokekTokenizer {
         t
     }
 
+    /// Kelimenin olası bütün yapım-koruyan gövdeleri (tekrarsız); çözülemezse yedek arama kökleri.
+    pub fn govdeler(&self, kelime: &str) -> Vec<String> {
+        let mut t: Vec<String> = Vec::new();
+        for a in self.cozumleyici.cozumle(kelime) {
+            let g = a.govde();
+            if !t.contains(&g) {
+                t.push(g);
+            }
+        }
+        if t.is_empty() {
+            return yedek_arama_kokleri(kelime);
+        }
+        t
+    }
+
     /// Tek kelimenin seçilen kökü; çözülemezse sözlük dışı yedek arama kökü (`kokek::yedek_arama_koku`).
     pub fn secilen_terim(&self, kelime: &str) -> String {
-        self.cozumleyici
-            .cumle(&[kelime])
-            .into_iter()
-            .next()
-            .flatten()
-            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
+        self.cozumleyici.kok(kelime)
     }
 
     /// Tek kelimenin ASCII / klavye hoşgörülü seçilen kökü; çözülemezse sözlük dışı yedek arama kökü.
     pub fn esnek_terim(&self, kelime: &str) -> String {
-        self.cozumleyici
-            .cumle_esnek(&[kelime])
-            .into_iter()
-            .next()
-            .flatten()
-            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
+        self.cozumleyici.kok_esnek(kelime)
+    }
+
+    /// Tek kelimenin seçilen yapım-koruyan gövdesi; çözülemezse sözlük dışı yedek arama kökü.
+    pub fn secilen_govde(&self, kelime: &str) -> String {
+        self.cozumleyici.govde(kelime)
+    }
+
+    /// Tek kelimenin ASCII / klavye hoşgörülü yapım-koruyan gövdesi; çözülemezse sözlük dışı yedek arama kökü.
+    pub fn esnek_secilen_govde(&self, kelime: &str) -> String {
+        self.cozumleyici.govde_esnek(kelime)
     }
 }
 
@@ -286,9 +431,10 @@ impl Tokenizer for KokekTokenizer {
     fn token_stream<'a>(&'a mut self, metin: &'a str) -> KokekAkis<'a> {
         self.tokenlar.clear();
         match self.kip {
-            Kip::Secimli | Kip::Esnek => {
+            Kip::Secimli | Kip::Esnek | Kip::Govde | Kip::EsnekGovde => {
                 let cozumleyici = &self.cozumleyici;
-                let esnek = self.kip == Kip::Esnek;
+                let esnek = matches!(self.kip, Kip::Esnek | Kip::EsnekGovde);
+                let govde_kip = matches!(self.kip, Kip::Govde | Kip::EsnekGovde);
                 let akis =
                     bolutleme::cumle_parcalari(metin)
                         .into_iter()
@@ -303,13 +449,13 @@ impl Tokenizer for KokekTokenizer {
                                 .into_iter()
                                 .zip(secilen)
                                 .filter(|(p, _)| aranacak_mi(p.tur))
-                                .map(|(parca, analiz)| {
+                                .map(move |(parca, analiz)| {
                                     (
                                         parca.bas,
                                         parca.son,
                                         analiz.map_or_else(
                                             || yedek_arama_koku(parca.metin),
-                                            |a| a.kok,
+                                            |a| if govde_kip { a.govde() } else { a.kok },
                                         ),
                                     )
                                 })
@@ -324,13 +470,19 @@ impl Tokenizer for KokekTokenizer {
                     });
                 }
             }
-            Kip::TumKokler => {
+            Kip::TumKokler | Kip::TumGovdeler => {
+                let govde_kip = self.kip == Kip::TumGovdeler;
                 for (pozisyon, parca) in bolutleme::parcalar(metin)
                     .into_iter()
                     .filter(|p| aranacak_mi(p.tur))
                     .enumerate()
                 {
-                    for terim in self.terimler(parca.metin) {
+                    let liste = if govde_kip {
+                        self.govdeler(parca.metin)
+                    } else {
+                        self.terimler(parca.metin)
+                    };
+                    for terim in liste {
                         self.tokenlar.push(Token {
                             offset_from: parca.bas,
                             offset_to: parca.son,
@@ -429,6 +581,8 @@ mod testler {
         match kayit_kipi {
             Kip::Secimli | Kip::Esnek => kaydet(&index),
             Kip::TumKokler => kaydet_iki_asamali(&index),
+            Kip::Govde | Kip::EsnekGovde => kaydet_govde(&index),
+            Kip::TumGovdeler => kaydet_govde_iki_asamali(&index),
         }
         let mut yazar = index.writer_with_num_threads(1, 15_000_000)?;
         for (i, b) in belgeler.iter().enumerate() {
@@ -693,18 +847,33 @@ mod testler {
             "Gözlerimiz yoruldu.",
         ];
 
-        for kip in [Kip::Secimli, Kip::Esnek, Kip::TumKokler] {
+        for kip in [
+            Kip::Secimli,
+            Kip::Esnek,
+            Kip::TumKokler,
+            Kip::Govde,
+            Kip::EsnekGovde,
+            Kip::TumGovdeler,
+        ] {
             let (index, metin) = ornek_indeks(&belgeler, kip, IndexRecordOption::Basic)?;
             let ayristirici = match kip {
-                Kip::Secimli => QueryParser::for_index(&index, vec![metin]),
+                Kip::Secimli | Kip::Govde => QueryParser::for_index(&index, vec![metin]),
                 Kip::Esnek => sorgu_ayristirici_esnek(&index, vec![metin]),
                 Kip::TumKokler => sorgu_ayristirici(&index, vec![metin]),
+                Kip::EsnekGovde | Kip::TumGovdeler => {
+                    sorgu_ayristirici_govde_esnek(&index, vec![metin])
+                }
             };
             assert_eq!(belge_nolari(&index, &ayristirici, "doğa")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, vec![1]);
+            if matches!(kip, Kip::Secimli | Kip::Esnek | Kip::TumKokler) {
+                assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, vec![1]);
+            } else {
+                assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, Vec::<u64>::new());
+                assert_eq!(belge_nolari(&index, &ayristirici, "başkanlarda")?, vec![1]);
+            }
             assert_eq!(belge_nolari(&index, &ayristirici, "bakanlık")?, vec![2]);
             assert_eq!(belge_nolari(&index, &ayristirici, "gözler")?, vec![3]);
-            if kip == Kip::Esnek {
+            if matches!(kip, Kip::Esnek | Kip::EsnekGovde | Kip::TumGovdeler) {
                 assert_eq!(belge_nolari(&index, &ayristirici, "dogadan")?, vec![0]);
                 assert_eq!(belge_nolari(&index, &ayristirici, "gozlerimiz")?, vec![3]);
             }
@@ -849,6 +1018,53 @@ mod testler {
             ayristirici.set_conjunction_by_default();
             assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn yapim_koruyan_govde_arama_ve_esnek_sorgu() -> tantivy::Result<()> {
+        let belgeler = [
+            "Gözlüğümü ve kulaklığımı masaya bıraktım.",
+            "Parlak ışıktan gözlerimiz kamaştı.",
+            "Bakanlıktan yeni açıklama yapıldı.",
+            "Pencereden dışarı bakan çocuk gülümsedi.",
+            "Türkiye'den okuyucularımıza teşekkürler.",
+        ];
+
+        for kayit_kipi in [Kip::Govde, Kip::TumGovdeler] {
+            let (index, metin) = ornek_indeks(
+                &belgeler,
+                kayit_kipi,
+                IndexRecordOption::WithFreqsAndPositions,
+            )?;
+            let ayristirici = sorgu_ayristirici_govde(&index, vec![metin]);
+            let esnek = sorgu_ayristirici_govde_esnek(&index, vec![metin]);
+
+            assert_eq!(belge_nolari(&index, &ayristirici, "gözlükler")?, vec![0]);
+            assert_eq!(belge_nolari(&index, &ayristirici, "göz")?, vec![1]);
+            assert_eq!(belge_nolari(&index, &ayristirici, "bakanlığın")?, vec![2]);
+            assert_eq!(belge_nolari(&index, &ayristirici, "okuyucular")?, vec![4]);
+
+            assert_eq!(belge_nolari(&index, &esnek, "gozlugum")?, vec![0]);
+            assert_eq!(belge_nolari(&index, &esnek, "kulakligim")?, vec![0]);
+            assert_eq!(belge_nolari(&index, &esnek, "bakanligin")?, vec![2]);
+            assert_eq!(belge_nolari(&index, &esnek, "Turkiyeden")?, vec![4]);
+            assert_eq!(belge_nolari(&index, &esnek, "turkiyeden")?, vec![4]);
+
+            let (q, _) = esnek.parse_query_lenient("Turkiye'den");
+            let okuyucu = index.reader()?;
+            let arayici = okuyucu.searcher();
+            assert_eq!(arayici.search(&q, &DocSetCollector)?.len(), 1);
+        }
+
+        let tokenlar: Vec<String> = akis_detay(
+            KokekTokenizer::esnek_govde(),
+            "Turkiye'den bakanligin gozlugum",
+        )
+        .into_iter()
+        .map(|t| t.text)
+        .collect();
+        assert_eq!(tokenlar, vec!["türkiye", "bakanlık", "gözlük"]);
         Ok(())
     }
 }

@@ -223,12 +223,25 @@ def test_pep561_tip_bildirimleri():
     assert pyi_dosya.is_file()
 
     agac = ast.parse(pyi_dosya.read_text(encoding="utf-8"))
-    ust_adlar = {
-        dugum.name
-        for dugum in agac.body
-        if isinstance(dugum, (ast.ClassDef, ast.FunctionDef))
-    }
+    ust_adlar: set[str] = set()
+    for dugum in agac.body:
+        if isinstance(dugum, (ast.ClassDef, ast.FunctionDef)):
+            ust_adlar.add(dugum.name)
+        elif isinstance(dugum, ast.AnnAssign) and isinstance(dugum.target, ast.Name):
+            ust_adlar.add(dugum.target.id)
+        elif isinstance(dugum, ast.Assign):
+            for h in dugum.targets:
+                if isinstance(h, ast.Name):
+                    ust_adlar.add(h.id)
+
     assert {
+        "Analysis",
+        "Span",
+        "Token",
+        "Analyzer",
+        "tokenize",
+        "sentences",
+        "fallback_root",
         "Analiz",
         "Parca",
         "Kelime",
@@ -237,20 +250,50 @@ def test_pep561_tip_bildirimleri():
         "cumleler",
         "yedek_arama_koku",
     } <= ust_adlar
+    assert "fallback_root" in kokek.__all__
     assert "yedek_arama_koku" in kokek.__all__
 
     analiz_sinif = next(
-        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Analiz"
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Analysis"
     )
     analiz_uyeler = {d.name for d in analiz_sinif.body if isinstance(d, ast.FunctionDef)}
-    assert {"kok", "sozluk", "tur", "son_tur", "ekler", "bolutleme"} <= analiz_uyeler
+    assert {
+        "root",
+        "stem",
+        "dictionary_form",
+        "lemma",
+        "pos",
+        "derived_pos",
+        "morphemes",
+        "segmentation",
+        "kok",
+        "govde",
+        "sozluk",
+        "tur",
+        "son_tur",
+        "ekler",
+        "bolutleme",
+    } <= analiz_uyeler
 
     coz_sinif = next(
-        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Cozumleyici"
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Analyzer"
     )
     metotlar = {d.name for d in coz_sinif.body if isinstance(d, ast.FunctionDef)}
     assert {
         "__init__",
+        "root_count",
+        "add_dictionary",
+        "analyze",
+        "analyze_ascii",
+        "analyze_batch",
+        "analyze_text",
+        "analyze_text_batch",
+        "root",
+        "stem",
+        "search_roots",
+        "search_roots_batch",
+        "search_stems",
+        "search_stems_batch",
         "kok_sayisi",
         "sozluk_ekle",
         "cozumle",
@@ -259,9 +302,98 @@ def test_pep561_tip_bildirimleri():
         "metin",
         "metin_toplu",
         "kok",
+        "govde",
         "arama_kokleri",
         "arama_kokleri_toplu",
+        "arama_govdeleri",
+        "arama_govdeleri_toplu",
     } <= metotlar
+
+
+def test_ingilizce_birincil_api_ve_govde_kipi():
+    assert kokek.Cozumleyici is kokek.Analyzer
+    assert kokek.Analiz is kokek.Analysis
+    assert kokek.Kelime is kokek.Token
+    assert kokek.Parca is kokek.Span
+
+    analyzer = kokek.Analyzer(dictionary="Labra [P:Prop]\nlogla [P:Verb]")
+    assert analyzer.root_count == analyzer.kok_sayisi == c.root_count + 2
+    assert analyzer.add_dictionary("fintek") == 1
+
+    spans = kokek.tokenize("1. Dünya Savaşı bitti. Yeni dönem başladı.")
+    assert kokek.sentences("1. Dünya Savaşı bitti. Yeni dönem başladı.") == [
+        "1. Dünya Savaşı bitti.",
+        "Yeni dönem başladı.",
+    ]
+    assert spans[0].text == "1." and spans[0].kind == "sayi"
+    assert kokek.fallback_root("Angular'da") == "angular"
+    assert kokek.fallback_root("Docker'la") == "docker"
+
+    analyses = analyzer.analyze("gözlüğüm")
+    gozluk = next(a for a in analyses if a.root == "göz" and ("P1sg", "üm") in a.morphemes)
+    assert gozluk.stem == gozluk.govde == "gözlük"
+    assert gozluk.pos == "Isim" and gozluk.derived_pos == "Isim"
+    assert gozluk.segmentation == "göz+lüğ+üm"
+    assert gozluk.morphemes == [("Ness", "lüğ"), ("P1sg", "üm")]
+
+    for kelime, beklenen_kok, beklenen_govde in [
+        ("başkanlıktan", "başkan", "başkanlık"),
+        ("kulaklığım", "kulak", "kulaklık"),
+        ("okuyucular", "oku", "okuyucu"),
+        ("önemlidir", "önem", "önemli"),
+        ("temizleşti", "temiz", "temizleş"),
+        ("gözlükler", "gözlük", "gözlük"),
+        ("bakanlığın", "bakanlık", "bakanlık"),
+        ("vatandaşlarımız", "vatandaş", "vatandaş"),
+        ("kitaplarımızdan", "kitap", "kitap"),
+        ("okuyamadım", "oku", "oku"),
+    ]:
+        assert analyzer.root(kelime) == beklenen_kok
+        assert analyzer.stem(kelime) == beklenen_govde
+        assert analyzer.govde(kelime) == beklenen_govde
+
+    assert analyzer.stem("gozlugum", flexible=True) == "gözlük"
+    assert analyzer.govde("baskanligin", esnek=True) == "başkanlık"
+    assert analyzer.stem("Turkiye'den", flexible=True) == "türkiye"
+    assert analyzer.stem("Istanbul'dan", flexible=True) == "istanbul"
+    assert analyzer.stem("2023'un", flexible=True) == "2023"
+    assert analyzer.stem("...") is None
+
+    cumle = analyzer.analyze_text("Kulaklığımı başkanlıktan aldım.")[0]
+    assert [(t.text, t.root, t.stem, t.lemma, t.upos) for t in cumle[:3]] == [
+        ("Kulaklığımı", "kulak", "kulaklık", "kulaklık", "NOUN"),
+        ("başkanlıktan", "başkan", "başkanlık", "başkanlık", "NOUN"),
+        ("aldım", "al", "al", "al", "VERB"),
+    ]
+    assert cumle[0].analysis is not None and cumle[0].analysis.stem == "kulaklık"
+
+    assert analyzer.search_roots("Yeni kulaklıklar başkanlıktan geldi.") == [
+        "yeni",
+        "kulak",
+        "başkan",
+        "gel",
+    ]
+    assert analyzer.search_stems("Yeni kulaklıklar başkanlıktan geldi.") == [
+        "yeni",
+        "kulaklık",
+        "başkanlık",
+        "gel",
+    ]
+    assert analyzer.arama_govdeleri("yeni kulakliklar baskanliktan geldi.", esnek=True) == [
+        "yeni",
+        "kulaklık",
+        "başkanlık",
+        "gel",
+    ]
+    belgeler = ["Kulaklığım masada.", "Başkanlığın kararı."]
+    assert analyzer.search_stems_batch(belgeler) == [
+        ["kulaklık", "masa"],
+        ["başkanlık", "karar"],
+    ]
+    assert analyzer.arama_govdeleri_toplu(metinler=belgeler) == [
+        ["kulaklık", "masa"],
+        ["başkanlık", "karar"],
+    ]
 
 
 def test_arama_kokleri_ve_tek_terim_kok():
