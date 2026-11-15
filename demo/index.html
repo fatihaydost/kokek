@@ -424,7 +424,7 @@ Labra [P:Prop]</textarea>
             <div class="ondalik-satir gecikme-1" data-reveal>
               <span class="ondalik-sayi"><span class="ondalik-tam">95</span><span class="ondalik-kesir">,12</span></span>
               <p class="ondalik-aciklama">
-                <strong>yüzde bağımsız <code>UD_Turkish-IMST</code> sözlük biçimi doğruluğu:</strong> eğitim sırasında hiç görülmemiş alan-dışı test kümesi; 4 UD 2.18 kümesi (40.738 token) toplam lemma %93,90, MWT UPOS %91,36 (IMST UPOS %90,09; Stanza 1.15.0: %89,54 lemma / %87,91 UPOS).
+                <strong>yüzde bağımsız <code>UD_Turkish-IMST</code> sözlük biçimi doğruluğu:</strong> eğitim sırasında hiç görülmemiş alan-dışı test kümesi; 4 UD 2.18 kümesi (40.738 token) toplam lemma %93,90, MWT UPOS %91,36 (eşleşen alan-içi Stanza 1.15.0: %93,02 lemma, UPOS'ta <strong>%93,01</strong> ile +1,65 puan önde; tek <code>imst</code> paketi: %89,54 / %87,91).
               </p>
             </div>
 
@@ -436,9 +436,9 @@ Labra [P:Prop]</textarea>
             </div>
 
             <div class="ondalik-satir gecikme-2" data-reveal>
-              <span class="ondalik-sayi"><span class="ondalik-tam">101</span><span class="ondalik-kesir">.988</span></span>
+              <span class="ondalik-sayi"><span class="ondalik-tam">166</span><span class="ondalik-kesir">.970</span></span>
               <p class="ondalik-aciklama">
-                <strong>kelime/saniye tek çekirdek çözümleme hızı:</strong> <code>i5-11400H</code> (Tiger Lake-H / Willow Cove) üzerinde cümle içi akışta 180.640–213.019 token/sn, 88 ms soğuk yükleme ve 66–79 MB bellek izi (Zemberek 0.18.0 JVM: 25.773–26.273 token/sn, 1.073–1.174 ms, 259–338 MB).
+                <strong>token/saniye tek çekirdek cümle akışı hızı (5-koşu medyan):</strong> <code>i5-11400H</code> (<code>taskset -c 5</code>, 460.669 token, &ge;2 sn/koşu) üzerinde 166.970 [164.760–167.455] token/sn (açgözlü 178.485 [170.051–181.009] token/sn), 109 ms soğuk yükleme ve 67,3 MB bellek izi (JIT ısınmış Zemberek 0.18.0 JVM: 59.121 önbelleksiz / 72.845 önbellekli token/sn, 1.241–1.336 ms, 456–518 MB; 2,82× / 2,29× hız farkı).
               </p>
             </div>
           </div>
@@ -494,13 +494,13 @@ Labra [P:Prop]</textarea>
           </table>
 
           <table class="kiyas-tablo" data-reveal>
-            <caption>Türkçe morfoloji kütüphanelerinin doğruluk, hız ve bellek karşılaştırması (TrMor2018)</caption>
+            <caption>Türkçe morfoloji kütüphanelerinin doğruluk, 5-koşu medyan hız ve bellek karşılaştırması (TrMor2018)</caption>
             <thead>
               <tr>
                 <th scope="col">Araç</th>
                 <th scope="col">Platform</th>
                 <th scope="col" class="sayi">Kök doğruluğu</th>
-                <th scope="col" class="sayi">Hız (kelime/sn)</th>
+                <th scope="col" class="sayi">Hız (tok/sn, medyan)</th>
                 <th scope="col" class="sayi">Soğuk açılış</th>
                 <th scope="col" class="sayi">Bellek (RSS)</th>
               </tr>
@@ -510,71 +510,71 @@ Labra [P:Prop]</textarea>
                 <td data-etiket="Araç"><strong>kokek</strong> (<code>&lt;DOC&gt;</code> sızıntısız bölme, 32.784 kelime · Viterbi)</td>
                 <td data-etiket="Platform">Rust / yerel</td>
                 <td data-etiket="Kök doğruluğu" class="sayi"><strong>%95,87</strong> (%93,63 tam)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi"><strong>101.988</strong> (180.640 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">88 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">66 MB</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi"><strong>166.970</strong> [164.760–167.455]</td>
+                <td data-etiket="Soğuk açılış" class="sayi">109 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">67,3 MB</td>
               </tr>
               <tr class="vurgulu-satir">
                 <td data-etiket="Araç"><strong>kokek</strong> (UD zero-shot · <code>&lt;DOC&gt;</code>, eğitim dışı)</td>
                 <td data-etiket="Platform">Rust / yerel</td>
                 <td data-etiket="Kök doğruluğu" class="sayi"><strong>%93,01</strong></td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">104.325 (170.773 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">88 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">66 MB</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">155.895 [130.798–159.456]</td>
+                <td data-etiket="Soğuk açılış" class="sayi">114 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">67,5 MB</td>
               </tr>
               <tr>
                 <td data-etiket="Araç"><strong>kokek</strong> (+esnek ASCII · <code>&lt;DOC&gt;</code>)</td>
                 <td data-etiket="Platform">Rust / yerel</td>
                 <td data-etiket="Kök doğruluğu" class="sayi">%95,77 (ASCII-100: <strong>%93,16</strong>)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">91.565 (93.092 tok/sn)</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">68.738 [68.207–69.414] (UD)</td>
                 <td data-etiket="Soğuk açılış" class="sayi">108 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">74 MB</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">81,9 MB</td>
               </tr>
               <tr>
-                <td data-etiket="Araç"><strong>kokek</strong> (cümle bölmesi, 37.720 kelime · Viterbi)</td>
+                <td data-etiket="Araç"><strong>kokek</strong> (cümle bölmesi, 37.720 kelime · yeniden eğitilmiş Viterbi)</td>
                 <td data-etiket="Platform">Rust / yerel</td>
-                <td data-etiket="Kök doğruluğu" class="sayi">%96,88 (%96,85 açgözlü)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">99.754 (167.018 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">89 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">66 MB</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%96,51 (%94,36 tam)</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">—</td>
+                <td data-etiket="Soğuk açılış" class="sayi">—</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">—</td>
               </tr>
               <tr>
-                <td data-etiket="Araç">Zemberek 0.17.1</td>
+                <td data-etiket="Araç">Zemberek 0.17.1 (önbelleksiz / önbellekli)</td>
                 <td data-etiket="Platform">Java / JVM</td>
                 <td data-etiket="Kök doğruluğu" class="sayi">%93,96 (<code>&lt;DOC&gt;</code>: %93,61)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">61.387 (27.934 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">996 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">247 MB</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">24.260 [22.424–24.942] / 31.733</td>
+                <td data-etiket="Soğuk açılış" class="sayi">1.291 / 1.227 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">288,0 / 312,3 MB</td>
               </tr>
               <tr>
-                <td data-etiket="Araç">Zemberek 0.18.0 (Viterbi)</td>
+                <td data-etiket="Araç">Zemberek 0.18.0 (Viterbi, önbelleksiz / önbellekli)</td>
                 <td data-etiket="Platform">Java / JVM</td>
                 <td data-etiket="Kök doğruluğu" class="sayi">%92,92 (<code>&lt;DOC&gt;</code>: %92,65)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">74.147 (26.341 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">1.073 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">259 MB</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">59.121 [55.906–62.625] / 72.845</td>
+                <td data-etiket="Soğuk açılış" class="sayi">1.241 / 1.336 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">456,2 / 517,6 MB</td>
               </tr>
               <tr>
                 <td data-etiket="Araç">Zemberek 0.18.0 (<code>ignoreDiacritics</code>)</td>
                 <td data-etiket="Platform">Java / JVM</td>
                 <td data-etiket="Kök doğruluğu" class="sayi">%90,95 (ASCII-100: %89,53)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">50.298 (18.325 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">1.269 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">323 MB</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">—</td>
+                <td data-etiket="Soğuk açılış" class="sayi">—</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">—</td>
               </tr>
               <tr>
                 <td data-etiket="Araç">akana-core 0.11</td>
                 <td data-etiket="Platform">Rust / yerel</td>
                 <td data-etiket="Kök doğruluğu" class="sayi">%92,89 (<code>&lt;DOC&gt;</code>: %92,93)</td>
-                <td data-etiket="Hız (kelime/sn)" class="sayi">72.890 (101.104 tok/sn)</td>
-                <td data-etiket="Soğuk açılış" class="sayi">54 ms</td>
-                <td data-etiket="Bellek (RSS)" class="sayi">54 MB</td>
+                <td data-etiket="Hız (tok/sn, medyan)" class="sayi">81.118 [76.498–83.168]</td>
+                <td data-etiket="Soğuk açılış" class="sayi">65 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">55,1 MB</td>
               </tr>
             </tbody>
           </table>
 
           <table class="kiyas-tablo" data-reveal>
-            <caption>Dışsal BM25 bilgi erişimi (nDCG@10) ve metin sınıflandırma (TTC-4900 sözlük boyutu ve 5-tohum × 5-kat çapraz doğrulamalı LinearSVM F1) karşılaştırması</caption>
+            <caption>Dışsal BM25 bilgi erişimi (nDCG@10; TQuAD-2 ve SciFact-TR dilimleri, 3 küme / 3.132 sorgu toplamı aşağıda) ve metin sınıflandırma (TTC-4900 sözlük boyutu ve 5-tohum × 5-kat çapraz doğrulamalı LinearSVM F1) karşılaştırması</caption>
             <thead>
               <tr>
                 <th scope="col">Yöntem</th>
@@ -590,7 +590,7 @@ Labra [P:Prop]</textarea>
                 <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi"><strong>88,01</strong> / 86,00</td>
                 <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">59,80 / 58,44</td>
                 <td data-etiket="TTC-4900 sözlük" class="sayi">34.676 (-%67,8)</td>
-                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,95 / %91,69</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,94 / %91,69</td>
               </tr>
               <tr class="vurgulu-satir">
                 <td data-etiket="Yöntem"><strong>kokek</strong> (derin kök · std / +esnek)</td>
@@ -652,7 +652,7 @@ Labra [P:Prop]</textarea>
           </table>
 
           <p class="tablo-notu" data-reveal>
-            Metodoloji ve dışsal bulgu notu: Tüm yerel ölçümler <code>Intel Core i5-11400H</code> (Tiger Lake-H / Willow Cove, tek çekirdek <code>taskset -c 5</code>) ve GPU nöral kıyasları <code>RTX 3050</code> üzerinde yapılmıştır. <code>kokek</code> içindeki <code>secim.bin</code> ağırlıkları <code>TrMor2018</code> <code>&lt;DOC&gt;</code> <code>% 10 &lt; 8</code> bölmesinde eğitildiğinden alan uyumu taşır; bağımsız alan-dışı değerlendirme için UD üzerinde eğitilmiş <code>kokek (UD zero-shot)</code> (%93,01) ve eğitimde hiç görülmemiş <code>UD_Turkish-IMST</code> (%95,12 lemma, %90,09 UPOS) ölçütleri sunulur. 4 UD 2.18 ağacında (40.738 lemma / 49.637 UPOS token) <code>kokek</code> %93,90 lemma ve %91,36 UPOS doğruluğuna 92.589 token/sn hızda ulaşır (<code>Stanza 1.15.0</code>: %89,54 / %87,91; 1 CPU 432 tok/sn → 214,3×, GPU 4.018 tok/sn → 23,0× hız farkı; <code>Trankit 1.1</code>: %80,25 / %86,27; IMST 1 CPU 150 tok/sn → 656,5×). Ek yalıtımlı <code>taskset -c 5</code> akış kıyasında <code>kokek</code> 180.640–213.019 tok/sn (66–79 MB RSS) ile sıcak-önbellekli ve önbelleksiz <code>Zemberek 0.18.0</code> karşısında (25.562–26.273 / 25.773–26.341 tok/sn, 259–338 MB) 6,8×–8,3× hız avantajı sağlar. Dışsal aramada saf BM25 görevlerinde <code>Prefix-5 + ASCII-Katlama</code> 4 küme makro ortalamasında (<code>NFCorpus-TR</code> ve <code>TQuAD-1</code> dahil: 65,74 / 65,74 ASCII) ve <code>e5-small</code> + BM25 Hibrit RRF'de (68,88 / 65,54) <code>kokek</code>'i geçer (<code>kokek</code> gövde RRF: 68,02 / 64,69 makro, +8,0 makro / +9,1 mikro nDCG@10 kazanımıyla %100 ASCII'de yalnız yoğun <code>e5-small</code> üzerine [56,67 / 68,75 → 64,69 / 77,81]); ancak önek katlaması sözlük anlamı ve yapım/çekim sınırlarını koruyamaz. <code>kokek</code> esnek ASCII kipi temiz metinde TQuAD-2'de 87,59, SciFact-TR'de 60,09 (gövde) / 60,58 (kök), <code>TrMorphTester k&ge;7</code> zorlu diyakritik kümesinde %98,24 (33,4 µs; <code>akana+Deasciifier</code> %51,42 / 475,8 µs) doğruluğa ulaşır.
+            Metodoloji ve dışsal bulgu notu: Tüm yerel ölçümler <code>Intel Core i5-11400H</code> (Tiger Lake-H / Willow Cove, tek çekirdek <code>taskset -c 5</code>, hız protokolünde 5 bağımsız süreç ve &ge;2,0 sn/koşu medyan <code>[min–maks]</code>) ve GPU nöral kıyasları <code>RTX 3050</code> üzerinde yapılmıştır. <code>kokek</code> içindeki <code>secim.bin</code> ağırlıkları <code>TrMor2018</code> <code>&lt;DOC&gt;</code> <code>% 10 &lt; 8</code> bölmesinde eğitildiğinden alan uyumu taşır; bağımsız alan-dışı değerlendirme için UD üzerinde eğitilmiş <code>kokek (UD zero-shot)</code> (%93,01; <code>akana 0.11</code> %92,93 ile belge-kümeli TOST &delta;&nbsp;=&nbsp;1,0 puan marjında eşdeğer) ve eğitimde hiç görülmemiş <code>UD_Turkish-IMST</code> (%95,12 lemma, %90,09 UPOS) ölçütleri sunulur. 4 UD 2.18 ağacında (40.738 lemma / 49.637 UPOS token) <code>kokek</code> %93,90 lemma ve %91,36 UPOS doğruluğuna 75.500 [68.342–77.004] token/sn hızda ulaşır: her ağacın kendi UD 2.18 eğitim kümesiyle eğitilmiş eşleşen <code>Stanza 1.15.0</code> paketleri (<code>boun</code>/<code>kenet</code>/<code>penn</code>/<code>imst</code>) lemma'da %93,02 ile <code>kokek</code>'in 0,88 puan gerisindeyken UPOS'ta <strong>%93,01 ile <code>kokek</code>'in +1,65 puan önündedir</strong> (tek <code>imst</code> paketli <code>Stanza 1.15.0</code>: %89,54 / %87,91; 1 CPU 406,5 [404,8–414,2] tok/sn &rarr; 185,7×, GPU 4.018 tok/sn &rarr; 18,8× hız farkı; <code>Trankit 1.1</code>: %80,25 / %86,27; IMST 1 CPU 142,0 [140,9–144,1] tok/sn &rarr; 531,7×). Yalıtımlı 5-süreç <code>taskset -c 5</code> cümle akışı protokolünde (<code>TrMor2018</code> 460.669 token) JVM C2 JIT ısındıktan sonra <code>kokek</code> 166.970 [164.760–167.455] tok/sn (109 ms yükleme, 67,3 MB RSS) ile önbelleksiz (59.121 tok/sn, 456,2 MB) ve sıcak-önbellekli (72.845 tok/sn, 517,6 MB) <code>Zemberek 0.18.0</code> karşısında 2,82× ve 2,29× hız avantajı (6,78×–7,69× daha düşük doruk RSS; <code>Zemberek 0.17.1</code>'e karşı 6,88× / 5,26×; <code>akana 0.11</code> 81.118 tok/sn'ye karşı 2,06×; Tantivy <code>TTC-4900 &times; 2</code> 2,63M kelime indeksleme: iki aşamalı 243.902, seçimli 160.837, Snowball 1.164.121 kel/sn) sağlar. Dışsal aramada 3 bağımsız küme / 3.132 sorguda (<code>TQuAD-2</code>, <code>SciFact-TR</code>, <code>NFCorpus-TR</code>) saf BM25 temiz mikro <code>nDCG@10</code>'da <code>kokek</code> yapım-koruyan gövde (78,89) ve derin kök (78,87) sayısal olarak ilk sıradadır (üst grup farkları istatistiksel olarak anlamsızdır); ağırlıksız 3-küme makro ortalamasında (58,43 / 58,43 ASCII) ve %100 ASCII mikro ortalamada (78,42 vs <code>kokek</code> gövde +esnek 77,07, makro 56,47; <code>akana+Deasciifier</code> 56,55 / 77,13; <code>Zemberek 0.18 ignoreDiac sym</code> 57,27 / 77,16) ise <code>Prefix-5 + ASCII-Katlama</code> (%43,03 eş-kök kümeleme çöküşü pahasına) öndedir. Hibrit RAG'de (3 küme / 3.132 sorgu, <code>RRF</code>) <code>multilingual-e5-small</code> ile <code>kokek</code> gövde +esnek (60,68 / 56,90 makro, 78,98 / 74,89 mikro) yalnız yoğun tabana (55,74 / 47,19 makro, 73,48 / 64,10 mikro) göre %100 ASCII'de +9,71 makro / +10,79 mikro kazanım sağlar (<code>Prefix-5 + ASCII-Katlama</code>: 61,63 / 57,64 makro, 79,29 / 75,35 mikro); güçlü <code>BAAI/bge-m3</code> yoğun modeliyle de <code>kokek</code> gövde +esnek RRF (61,12 / 59,30 makro, 79,80 / 77,98 mikro) yalnız yoğun <code>bge-m3</code>'ü (57,19 / 52,11 makro, 75,61 / 71,10 mikro) +6,89 ASCII mikro puan geçer ve ek kesmesiz <code>Ham Yüzey + ASCII-Katlama</code> RRF tabanını (59,06 / 57,72 makro, 77,95 / 76,77 mikro) hem temiz (+1,85 mikro) hem %100 ASCII (+1,21 mikro) sorgularda anlamlı biçimde geride bırakır (<code>Prefix-5 + ASCII-Katlama</code>: 61,64 / 59,92 makro, 79,95 / 78,58 mikro). <code>TrMorphTester k&ge;7</code> zorlu diyakritik kümesinde <code>kokek +esnek</code> %98,24 (33,4 µs; <code>akana+Deasciifier</code> %51,42 / 475,8 µs) doğruluğa ulaşır.
           </p>
         </div>
       </div>

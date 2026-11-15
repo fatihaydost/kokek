@@ -131,31 +131,33 @@ Tantivy'nin hazır Türkçe Snowball kök kesicisiyle kıyas (`Intel Core i5-114
   - **Standart Türkçe sorgular (`25` sorgu):** Snowball **17/25** (%68,0 duyarlılık, %94,4 kesinlik; fiil çekimleri `okumak` ↛ `okuyamadı` ve büyük `Irmak` → `irmak` kaçırılır) · `kokek (seçimli)` **24/25 (%96,0 duyarlılık, %100,0 kesinlik)** · `kokek (iki aşamalı)` **25/25 (%100,0 duyarlılık, %92,6 kesinlik)**.
   - **Türkçe klavyesiz ASCII sorgular (`isiktan`, `gonlumuzden`, `ogrencilerin`, `sirketine`, `kitabini`, `okuyamadim`, `agactan`, `dogadan`, `bakanligin`):** Snowball **5/14 (%35,7)** · `kokek (seçimli + esnek)` **14/14 (%100,0 duyarlılık, %100,0 kesinlik)** · `kokek (iki aşamalı + esnek)` **14/14 (%100,0 duyarlılık, %100,0 kesinlik)**.
 - **`163.078` kelimelik sözlük kıyası ve Tantivy indeksleme hızı** (`cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`; `TrMorphTester` `163.078` kelime, `136.531` tek köklü kelime, belge başına `16` kelime, tek yazıcı iş parçacığı, `taskset -c 5` üzerinde `5` bağımsız koşu medyanı `[min–maks]`): Aynı Zemberek kökündeki kelime çiftlerinin yalnız **%3,0**'ını Snowball aynı terime indirir; aynı terime indirdiği çiftlerin %0,7'si farklı kökten (%99,3 kesinlik, **`477.091`** `[469.005–492.776]` kel/sn). Yani Snowball'ın Türkçe sorunu yanlış birleştirme değil, eşleşmelerin ~%97'sini kaçırmaktır. `kokek` tek köklü çiftlerde **%100,0 / %100,0**; tüm kümede altın kök kapsama ve indeksleme akışı `seçimli` **%85,4** (**`43.249`** `[40.295–43.722]` kel/sn), `iki aşamalı` **%100,0** (**`48.947`** `[46.401–49.265]` kel/sn).
+- **Gerçek haber derlemi indeksleme hızı (`TTC-4900 × 2`: `9.800` haber, `2.633.242` boşluk-ayrımlı kelime, tek yazıcı iş parçacığı, `taskset -c 5` üzerinde `5` bağımsız süreç medyanı `[min–maks]`):** `kokek (iki aşamalı)` **`243.902`** `[243.354–246.847]` kel/sn (`908` belge/sn; `Snowball`'dan `4,77×` daha yavaş) ve `kokek (seçimli)` **`160.837`** `[159.561–161.674]` kel/sn (`599` belge/sn; `7,24×` daha yavaş) hızla tam morfolojik indeksleme yapar (`Snowball`: **`1.164.121`** `[1.145.386–1.183.267]` kel/sn, `4.332` belge/sn).
 
 ## Bağlamsal Seçim ve İçsel Rakip Kıyası
 
-`python3 kiyas/olc.py` (önce `cd kiyas && cargo build --release`; Python araçları `uv` ile kurulur). Tüm hız, bellek ve doğruluk ölçümleri **11. Nesil Intel Core i5-11400H** (**Tiger Lake-H / Willow Cove**, tek çekirdek `taskset -c 5`) ve GPU tabanlı sinirsel kıyaslamalarda **NVIDIA GeForce RTX 3050 Laptop GPU** üzerinde alınmıştır.
-TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf tokenı, 77.409 tekil kelime.
+`python3 kiyas/olc.py` (önce `cd kiyas && cargo build --release`; Python araçları `uv` ile kurulur). Tüm hız, bellek ve doğruluk ölçümleri **11. Nesil Intel Core i5-11400H** (**Tiger Lake-H / Willow Cove**, tek çekirdek `taskset -c 5`, hız protokolünde 5 bağımsız süreç ve yükleme süresi hariç $\ge 2{,}0$ sn/koşu ile **`medyan [min–maks]`**) ve GPU tabanlı sinirsel kıyaslamalarda **NVIDIA GeForce RTX 3050 Laptop GPU** üzerinde alınmıştır (`makale/deneyler/sonuclar/tum_makale_sayilari.json`, `hiz_protokolu.json`).
+TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf tokenı (`460.669` toplam token), 77.409 tekil kelime.
 
 - **Birincil belge bölmesi (`<DOC>` sırası `% 10 == 9`, `32.784` kelime, `2.905` cümle — belge içi bağlam sızıntısı yok):**
   Gömülü `secim.bin` kesin Viterbi seçilen kök doğruluğu **`%95,87`**, LCS uyumlu tam morfolojik okuma **`%93,63`** (birebir sıkı etiket zinciri **`%90,63`**; `cumle_acgozlu`: `%95,85` kök).
 - **Cümle bölmesi ve yeniden eğitimli sızıntı denetimi (`sent mod 10 = 9`, `3.467` cümle, `37.720` kelime):**
   Her bölmede model baştan eğitildiğinde deterministik cümle bölmesi **`%96,51`** kök (`%94,36` uyumlu tam / `%91,52` sıkı tam), deterministik `<DOC>` bölmesi ise **`%95,85`** kök (`%93,62` uyumlu / `%90,62` sıkı) verir (`+0,65` puan kök kayması; 5 tohumlu rastgele 80/10/10 cümle bölmesi `%96,59 ± %0,12` vs belge-gruplu `%96,32 ± %0,48`, fark `0,27` puan tohum yayılımı içinde). Alan-dışı kontroller aynı iki test kümesi arasında yalnız `-0,10` ile `+0,35` puan oynar; tüm içsel değerlendirmeler sıkı `<DOC>` ayrımında raporlanır.
 
-Tek çekirdek (`taskset -c 5`, `Intel Core i5-11400H`) üzerinde `TrMor2018` rakip karşılaştırması (`deney1_morfoloji` tam koşu):
+Tek çekirdek (`taskset -c 5`, `Intel Core i5-11400H`) üzerinde `TrMor2018` rakip karşılaştırması (doğruluk: `<DOC>` ve cümle bölmesi; hız/yükleme/bellek: tüm `TrMor2018` `34.673` cümle / `460.669` token akışında 5 bağımsız süreç medyanı `[min–maks]`):
 
-| Araç | Kapsam | Aday tavanı | Seçilen kök (`<DOC>` sızıntısız) | Seçilen kök (cümle bölmesi) | Kelime/sn (`<DOC>`) | Cümlede token/sn | Yükleme | Bellek (RSS) |
+| Araç | Kapsam | Aday tavanı | Seçilen kök (`<DOC>` sızıntısız) | Seçilen kök (cümle bölmesi) | Cümlede token/sn *(medyan `[min–maks]`)* | Hızlanma (`kokek`) | Yükleme | Bellek (RSS) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **kokek (kesin Viterbi, alan-içi `secim.bin`)** | %98,88 | %97,09 | **%95,87** (%93,63 uyumlu tam / %90,63 sıkı) | **%96,51** *(yeniden eğitilmiş)* | **101.988** | **180.640** | 88 ms | 66 MB |
-| **kokek (`cumle_acgozlu`)** | %98,88 | %97,09 | %95,85 | — | 100.141 | **188.167** | 110 ms | 66 MB |
-| **kokek (`UD zero-shot`, alan-dışı ağırlık)** | %98,88 | %97,09 | **%93,01** | %92,91 | **104.325** | 170.773 | 88 ms | 66 MB |
-| Zemberek 0.17.1 (Java, önb.siz / önb.li) | %98,89 | %97,09 | %93,61 | %93,96 | 61.387 / 42.185 | 27.934 / 26.845 | 996 / 1.181 ms | 247 / 278 MB |
-| akana-core 0.11 (Rust) | %98,88 | %96,92 | %92,93 | %92,89 | 72.890 | 101.104 | 54 ms | 54 MB |
-| Zemberek 0.18.0 (Java, Viterbi, önb.siz / önb.li) | %98,90 | %97,11 | %92,65 | %92,92 | 74.147 / 49.845 | 26.341 / 25.562 | 1.073 / 1.174 ms | 259 / 338 MB |
-| Zemberek 0.18.0 `ignoreDiacritics` *(temiz / %100 ASCII)* | %98,73 / %98,66 | %96,68 / %95,85 | %90,95 / %89,53 | — | 50.298 / 31.908 *(önb.)* | 18.325 / 19.512 *(önb.)* | 1.269 / 1.237 ms | 323 / 355 MB |
+| **kokek (kesin Viterbi, alan-içi `secim.bin`)** | %98,88 | %97,09 | **%95,87** (%93,63 uyumlu tam / %90,63 sıkı) | **%96,51** *(yeniden eğitilmiş)* | **166.970** `[164.760–167.455]` | referans | 109 ms | 67,3 MB |
+| **kokek (`cumle_acgozlu`)** | %98,88 | %97,09 | %95,85 | — | **178.485** `[170.051–181.009]` | `0,94×` *(açgözlü `1,07×` hızlı)* | 110 ms | 67,6 MB |
+| **kokek (`lemma`)** | %98,88 | %97,09 | — | — | 135.931 `[134.777–137.472]` | `1,23×` | 111 ms | 67,2 MB |
+| **kokek (`UD zero-shot`, alan-dışı ağırlık)** | %98,88 | %97,09 | **%93,01** | %92,91 | 155.895 `[130.798–159.456]` | `1,07×` | 114 ms | 67,5 MB |
+| akana-core 0.11 (Rust) | %98,88 | %96,92 | %92,93 | %92,89 | 81.118 `[76.498–83.168]` | **`2,06×`** | 65 ms | 55,1 MB |
+| Zemberek 0.17.1 (Java, önb.siz / önb.li) | %98,89 | %97,09 | %93,61 | %93,96 | 24.260 `[22.424–24.942]` / 31.733 `[31.385–31.929]` | **`6,88×` / `5,26×`** | 1.291 / 1.227 ms | 288,0 / 312,3 MB |
+| Zemberek 0.18.0 (Java, Viterbi, önb.siz / önb.li) | %98,90 | %97,11 | %92,65 | %92,92 | 59.121 `[55.906–62.625]` / 72.845 `[71.003–83.728]` | **`2,82×` / `2,29×`** | 1.241 / 1.336 ms | 456,2 / 517,6 MB |
+| Zemberek 0.18.0 `ignoreDiacritics` *(temiz / %100 ASCII)* | %98,73 / %98,66 | %96,68 / %95,85 | %90,95 / %89,53 | — | — | — | — | — |
 
-- **Seçim modeli (`data/secim.bin`, ~1,99 MB, MIT) ve alan-dışı `UD zero-shot` kontrolü:** `secim.bin` TrMor2018'in belge bazlı eğitim bölümünden (`<DOC>` `% 10 < 8`; `handtagged` derlemi kesin kilitle dışarıda) yapısal Viterbi ortalama algılayıcısıyla tam morfolojik okuma hedefiyle eğitilmiştir (`"Kitapları okuyamadım."` → `kitap+lar+ı` `A3pl+Acc`). `akana-core` ve Zemberek kendi modelleriyle geldiği için TrMor'da alan avantajı `kokek`'tedir (`%95,87`, $p < 10^{-37}$). Aynı çözümleyici ve sözlükle, ancak TrMor yerine yalnız UD ağaç bankalarından eğitilmiş ağırlıklarla çalıştırılan **`kokek (UD zero-shot)` `%93,01`** doğruluğa ulaşır — yani alan avantajı kaldırıldığında dahi `akana-core 0.11` (`%92,93`) ve `Zemberek 0.18.0` (`%92,65`, Holm $p < 10^{-4}$) ile aynı düzeyde ya da önündedir.
-- **JVM sıcak-önbellek (`warm-cache`) ve önbelleksiz hız/bellek kıyası (`taskset -c 5`, `TrMor2018 <DOC>`):** `kokek` cümle içi akışta **`180.640` token/sn (`101.988` kel/sn, `88 ms` yükleme, `66 MB` doruk RSS)** ile önbelleksiz `Zemberek 0.18.0`'dan (**`26.341` token/sn, `259 MB` RSS**) **`6,86×`** ve sıcak-önbellekli `Zemberek 0.18.0`'dan (**`25.562` token/sn, `338 MB` RSS**) **`7,07×` daha hızlı** çalışır (`3,92×` daha düşük doruk RSS; `Zemberek 0.18.0 ignoreDiacritics`: sıcak-önbellekli `19.512` token/sn / `355 MB`, önbelleksiz `18.325` token/sn / `323 MB`).
+- **Seçim modeli (`data/secim.bin`, ~1,99 MB, MIT) ve alan-dışı `UD zero-shot` kontrolü:** `secim.bin` TrMor2018'in belge bazlı eğitim bölümünden (`<DOC>` `% 10 < 8`; `handtagged` derlemi kesin kilitle dışarıda) yapısal Viterbi ortalama algılayıcısıyla tam morfolojik okuma hedefiyle eğitilmiştir (`"Kitapları okuyamadım."` → `kitap+lar+ı` `A3pl+Acc`). `akana-core` ve Zemberek kendi modelleriyle geldiği için TrMor'da alan avantajı `kokek`'tedir (`%95,87`, $p < 10^{-37}$). Aynı çözümleyici ve sözlükle, ancak TrMor yerine yalnız UD ağaç bankalarından eğitilmiş ağırlıklarla çalıştırılan **`kokek (UD zero-shot)` `%93,01`** doğruluğa ulaşır — yani alan avantajı kaldırıldığında dahi `akana-core 0.11` (`%92,93`, belge-kümeli TOST $\delta = 1{,}0$ puan marjında eşdeğer, $p_{\mathrm{Holm}} = 8{,}4 \times 10^{-6}$; $\delta = 0{,}5$ puan $p_{\mathrm{Holm}} = 0{,}060$) ve `Zemberek 0.18.0` (`%92,65`, Holm $p < 10^{-4}$) ile aynı düzeyde ya da önündedir (`Zemberek 0.17.1`: `%93,61`).
+- **5-tekrarlı hız ve JVM JIT ısınma protokolü (`taskset -c 5`, `TrMor2018` `460.669` token, $\ge 2{,}0$ sn/koşu):** Kısa tek geçişli testlerde (`40.644` token, $< 1$ sn) JVM C2 JIT derleyicisi tam ısınmadığından Java hızları yapay biçimde düşük görünür; en az 2 saniyelik 5 bağımsız süreç protokolünde `Zemberek 0.18.0` ısındıktan sonra doğal derlemde önbelleksiz **`59.121`** `[55.906–62.625]` tok/sn (`456,2 MB` RSS) ve dinamik önbellekli **`72.845`** `[71.003–83.728]` tok/sn (`517,6 MB` RSS) hıza ulaşır. Bu adil zeminde `kokek` (**`166.970`** `[164.760–167.455]` tok/sn, `109 ms` yükleme, `67,3 MB` doruk RSS; `cumle_acgozlu`: **`178.485`** tok/sn) önbelleksiz `Zemberek 0.18.0`'dan **`2,82×`**, sıcak-önbellekli `Zemberek 0.18.0`'dan **`2,29×`** (`6,78×`–`7,69×` daha düşük doruk RSS; `<DOC> test × 12` `487.728` tokenlık öz-tekrarlı döngüde `171.917` vs `76.542` / `138.049` tok/sn → `2,25×` / `1,25×`), `Zemberek 0.17.1`'den **`6,88×` / `5,26×`** ve `akana-core 0.11`'den (`81.118` tok/sn) **`2,06×`** daha hızlı çalışır.
 
 ### Esnek ASCII / Klavye Hoşgörüsü Kıyaslaması (`TrMor2018 <DOC>` ve `TrMorphTester k ≥ 7`)
 
@@ -168,17 +170,20 @@ Tek çekirdek (`taskset -c 5`, `Intel Core i5-11400H`) üzerinde `TrMor2018` rak
 
 ### UD 2.18 Tam Test Kümeleri ve Sinirsel Sistemlerle (`Stanza`, `Trankit`) Kıyas
 
-`data/lemma.bin` (~1,66 MB, CC BY-SA 4.0) ve `data/upos.bin` (~1,49 MB, CC BY-SA 4.0) **yalnız `BOUN`, `Kenet` ve `Penn`** eğitim/geliştirme bölümlerinde eğitilmiştir (`IMST` ve `handtagged` kesin `assert!` kilidiyle dışarıda tutulur; **`UD_Turkish-IMST` tamamen alan-dışıdır**). Tam `UD 2.18` test kümelerinde (`4.646` cümle, `40.738` lemma, `49.637` UPOS tokenı; `i5-11400H` `taskset -c 5` ve `RTX 3050` GPU):
+`data/lemma.bin` (~1,66 MB, CC BY-SA 4.0) ve `data/upos.bin` (~1,49 MB, CC BY-SA 4.0) **yalnız `BOUN`, `Kenet` ve `Penn`** eğitim/geliştirme bölümlerinde eğitilmiştir (`IMST` ve `handtagged` kesin `assert!` kilidiyle dışarıda tutulur; **`UD_Turkish-IMST` tamamen alan-dışıdır**). Tam `UD 2.18` test kümelerinde (`4.646` cümle, `40.738` lemma, `49.637` UPOS tokenı; 1-CPU hızları `i5-11400H` `taskset -c 5` üzerinde 5 bağımsız süreç medyanı `[min–maks]`, GPU hızları `RTX 3050`):
 
 | Sistem | Ortam / Küme | Lemma (4-küme mikro) | IMST Lemma *(kokek için alan-dışı)* | UPOS (4-küme mikro) | IMST UPOS | Hız (tok/sn) | Hızlanma (`kokek`) | Bellek (RSS) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **kokek (`cumle_tam`, temiz)** | 1-CPU (`i5-11400H`) | **%93,90** *(makro %94,08)* | **%95,12** | **%91,36** *(makro %91,33)* | %90,09 | **92.589** | referans | **81,7 MB** |
-| **kokek (`cumle_tam +esnek`, temiz)** | 1-CPU (`i5-11400H`) | %93,70 | %95,00 | %91,27 | %90,00 | 84.103 | referans | 81,9 MB |
-| **kokek (`cumle_tam +esnek`, %100 ASCII)** | 1-CPU (`i5-11400H`) | **%91,34** | **%92,58** | **%90,90** | %89,60 | **47.552** | `110,1×` vs Stanza CPU | **79,5 MB** |
-| `Stanza 1.15.0` (`imst` modeli) | 1-CPU (`i5-11400H`) | %89,54 | %93,28 | %87,91 | %93,15 | 432,0 | **`214,3×`** *(esnek: `194,7×`)* | 2.321,8 MB |
-| `Stanza 1.15.0` (`imst` modeli, temiz / ASCII) | RTX 3050 GPU | %89,54 / %58,57 | %93,28 / %60,60 | %87,91 / %85,05 | %93,15 / %89,09 | 4.018,3 / 3.335,1 | **`23,0×`** *(esnek: `20,9×`)* | 1.720,7 MB |
-| `Trankit 1.1` (`turkish` IMST, XLM-R, temiz / ASCII) | RTX 3050 GPU | %80,25 / %49,22 | %90,87 / %52,96 | %86,27 / %82,97 | **%94,35** / %88,10 | 4.275,1 / 4.005,7 | **`21,7×`** *(esnek: `19,7×`)* | 2.545,9 MB |
-| `Trankit 1.1` (`turkish` IMST, yalnız IMST) | 1-CPU (`i5-11400H`) | — | %90,87 *(BOUN/Kenet/Penn yok)* | — | **%94,36** | 150,0 | **`656,5×`** *(IMST: 98.471 / 150)* | 2.626,2 MB |
+| **kokek (`cumle_tam`, temiz)** | 1-CPU (`i5-11400H`) | **%93,90** *(makro %94,08)* | **%95,12** | %91,36 *(makro %91,33)* | %90,09 | **75.500** `[68.342–77.004]` | referans | **81,7 MB** |
+| **kokek (`cumle_tam +esnek`, temiz)** | 1-CPU (`i5-11400H`) | %93,70 | %95,00 | %91,27 | %90,00 | 68.738 `[68.207–69.414]` | referans | 81,9 MB |
+| **kokek (`cumle_tam +esnek`, %100 ASCII)** | 1-CPU (`i5-11400H`) | **%91,34** | **%92,58** | **%90,90** | %89,60 | **47.552** *(tek koşu)* | `117,0×` vs Stanza CPU | **79,5 MB** |
+| `Stanza 1.15.0` *(eşleşen paket: `boun`/`kenet`/`penn`/`imst`, alan-içi)* | 4-CPU (`taskset 0–3`) | %93,02 *(makro %93,16)* | %93,28 | **%93,01** *(makro %93,16)* | %93,15 | 130,1 *(4-çekirdek)* | — *(4-çekirdek)* | 1.992,5 MB |
+| `Stanza 1.15.0` (`imst` modeli) | 1-CPU (`i5-11400H`) | %89,54 | %93,28 | %87,91 | %93,15 | 406,5 `[404,8–414,2]` | **`185,7×`** *(esnek: `169,1×`)* | 2.311,6 MB |
+| `Stanza 1.15.0` (`imst` modeli, temiz / ASCII) | RTX 3050 GPU | %89,54 / %58,57 | %93,28 / %60,60 | %87,91 / %85,05 | %93,15 / %89,09 | 4.018,3 / 3.335,1 | **`18,8×`** *(esnek: `17,1×`, ASCII: `14,3×`)* | 1.720,7 MB |
+| `Trankit 1.1` (`turkish` IMST, XLM-R, temiz / ASCII) | RTX 3050 GPU | %80,25 / %49,22 | %90,87 / %52,96 | %86,27 / %82,97 | **%94,35** / %88,10 | 4.275,1 / 4.005,7 | **`17,7×`** *(esnek: `16,1×`, ASCII: `11,9×`)* | 2.545,9 MB |
+| `Trankit 1.1` (`turkish` IMST, yalnız IMST) | 1-CPU (`i5-11400H`) | — | %90,87 *(BOUN/Kenet/Penn yok)* | — | **%94,36** | 142,0 `[140,9–144,1]` | **`531,7×`** *(esnek: `484,1×`)* | 2.646,1 MB |
+
+- **Eşleşen alan-içi `Stanza 1.15.0` (`boun`/`kenet`/`penn`/`imst`) ve dürüst UPOS bulgusu:** Varsayılan tek paketli `Stanza 1.15.0` (`imst`) kurulumu diğer üç ağaç bankasında alan-dışı kaldığından, her ağaç bankasının kendi UD 2.18 eğitim bölümüyle eğitilmiş eşleşen `Stanza 1.15.0` paketleri de ayrıca ölçülmüştür. **Lemma** görevinde `kokek` (`%93,90`), eşleşen alan-içi `Stanza` paketlerinin (`%93,02`: `BOUN` `%93,80`, `IMST` `%93,28`, `Kenet` `%92,24`, `Penn` `%93,31`) **`+0,88` puan** önündedir ($p_{\mathrm{Holm}} = 3{,}9 \times 10^{-7}$). **UPOS** etiketlemede ise eşleşen alan-içi nöral `Stanza 1.15.0` paketleri (**`%93,01`**) `kokek`'in (`%91,36`) **`+1,65` puan önündedir** ($p_{\mathrm{Holm}} = 3 \times 10^{-22}$; `BOUN`'da `%93,09` vs `%89,80` ile `+3,30` puan, `IMST`'te `%93,15` vs `%90,09` ile `+3,06` puan nöral üstünlük; `Kenet` `%92,22` vs `%91,86` ve `Penn` `%94,19` vs `%93,57` farkları düzeltme sonrası istatistiksel olarak anlamsızdır). UD 2.18 kural-tabanlı kök seçimi hız protokolünde (`UD test × 6`, UD lemma/MWT UPOS üretmeden) `akana-core 0.11` `89.841` `[87.184–91.105]`, `Zemberek 0.18.0` `67.062` (önbellekli `95.701`) ve `Zemberek 0.17.1` `28.817` (önbellekli `32.989`) tok/sn hız verir.
 
 - **Kural ve kütüphane tabanlı rakiplerle `UD 2.18` tam Lemma kıyası (`40.738` token; BOUN / IMST / Kenet / Penn):**
   - **kokek (`lemma`, `data/lemma.bin`):** `%93,91` / **`%95,12`** / `%93,15` / `%94,13` (mikro **`%93,90`** / makro **`%94,08`**)
@@ -233,11 +238,11 @@ Kısaltma listesi Zemberek'in TDK kısaltmalarından alınmıştır; küçük ha
 
 - **Temiz ve `%100 ASCII` özeti (abartısız tablo):** Temiz sorgularda (`3.132` sorgu) üst sıradaki sistemler istatistiksel olarak birbirinden ayrışmaz ($p_{\mathrm{Holm}} \ge 0,83$): ağırlıksız 3-küme makro ortalamada **`Prefix-5 + ASCII-Katlama`** (`58,43`) ve `Prefix-5` (`58,38`) yabancı/tıbbi ödünç terim ağırlıklı `SciFact-TR` (`62,21`) ve `NFCorpus-TR` (`25,96`) sayesinde önde yer alırken, **`3.132` sorguluk mikro ortalamada** `kokek Yapım-Koruyan Gövde` (**`78,89`**, `TQuAD-2`'de `88,01`), `kokek Derin Kök` (`78,87`) ve `kokek İki Aşamalı` (`78,86`) sayısal olarak ilk sıradadır ve `BPE 16k` (`77,60`), `TurkishStemmer` (`77,49`), `Snowball` (`77,25`) ve `Ham Yüzey`'i (`72,41`) anlamlı biçimde geçer. `%100 ASCII` bozulmada kelime-torbası BM25 yanlış kök birleştirmeyi cezalandırmadığı için `Prefix-5 + ASCII-Katlama` (`58,43` makro / `78,42` mikro; `%43,03` eş-kök kümeleme çöküşü pahasına) anlamlı biçimde öndedir (`+1,36` mikro, $p_{\mathrm{Holm}} = 0,0022$); `kokek (+esnek)` ise gerçek sözlük kökü/gövdesi koruyarak **`56,47–56,68` makro / `77,00–77,07` mikro `nDCG@10`** (`%89,68–89,76` mikro `Recall@100`) kurtarır ve `akana + Deasciifier` (`56,55 / 77,13`) ile simetrik `Zemberek 0.18 ignoreDiac` (`57,27 / 77,16`) ile başa baş performans verir.
 
-### 2. Hibrit Erişim / RAG (`multilingual-e5-small` + BM25 RRF, $k = 60$, 3 Veri Seti / 3.132 Sorgu)
+### 2. Hibrit Erişim / RAG (`multilingual-e5-small` ve `BAAI/bge-m3` + BM25 RRF, $k = 60$, 3 Veri Seti / 3.132 Sorgu)
 
-Yoğun gömme (`intfloat/multilingual-e5-small`) ile seyrek BM25 hatlarının karşılıklı sıra birleştirme (`RRF`, $k = 60$) sonuçları (`3.132` sorgu):
+Yoğun gömme (`intfloat/multilingual-e5-small` `384d` ve güçlü çok dilli `BAAI/bge-m3` `1024d`) ile seyrek BM25 hatlarının karşılıklı sıra birleştirme (`RRF`, $k = 60$) sonuçları (`3.132` sorgu):
 
-| Hibrit Hat | 3-Küme Makro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro Recall@100 (temiz / %100 ASCII) |
+| Hibrit Hat (`multilingual-e5-small`) | 3-Küme Makro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro Recall@100 (temiz / %100 ASCII) |
 |---|---:|---:|---:|
 | Yalnız Yoğun (`multilingual-e5-small`) | 55,74 / 47,19 | 73,48 / 64,10 | 88,93 / 85,66 |
 | RRF (`e5-small` + `Prefix-5 + ASCII-Katlama`) | **61,63** / **57,64** | **79,29** / **75,35** | **91,57** / **91,24** |
@@ -250,7 +255,24 @@ Yoğun gömme (`intfloat/multilingual-e5-small`) ile seyrek BM25 hatlarının ka
 | RRF (`e5-small` + `Zemberek 0.18 Kök`) | 60,44 / 51,23 | 78,91 / 68,61 | 91,43 / 89,54 |
 | RRF (`e5-small` + `Ham Yüzey`) | 59,36 / 51,05 | 77,65 / 67,95 | 91,05 / 89,28 |
 
-`%100 ASCII` sorgularda tek başına `multilingual-e5-small` `55,74 / 73,48`'den `47,19` makro / `64,10` mikro `nDCG@10`'a (`%85,66` `Recall@100`) düşer; standart `Ham Yüzey`, `Zemberek 0.18 Kök` veya `Snowball` ile RRF birleşimi mikro `nDCG@10`'u `67,95–69,60` bandında bırakır. Diyakritik katlayan herhangi bir seyrek BM25 bileşeni bu kaybın büyük bölümünü geri kazanır: `RRF + kokek Gövde +esnek` **`56,90` makro / `74,89` mikro `nDCG@10`** (`+9,71` makro / `+10,79` mikro, $p_{\mathrm{Holm}} = 8{,}0 \times 10^{-4}$; `%91,16` `Recall@100`) üretirken yalın `RRF + Ham Yüzey + ASCII-Katlama` da `55,95 / 74,42` (`%90,57` `Recall@100`) düzeyine ulaşır ve `nDCG@10`'da `kokek (+esnek)` ile aralarındaki fark istatistiksel olarak anlamlı değildir (`+0,47` mikro, $p_{\mathrm{Holm}} = 0,44$). Sayısal olarak en yüksek skor `RRF + Prefix-5 + ASCII-Katlama` hattındadır (`57,64 / 75,35`; `Gövde +esnek`'e karşı `+0,46` mikro fark anlamsızdır, $p_{\mathrm{Holm}} = 0,23$). Dolayısıyla hibrit erişimde `kokek`'in katkısı tek başına `nDCG@10` üstünlüğü değil, dış deasciifier gerektirmeden katlama/deasciifier hatlarıyla eşdeğer erişim kalitesi ve okunabilir, eş-kök tutarlı indeks terimleridir.
+`%100 ASCII` sorgularda tek başına `multilingual-e5-small` `55,74 / 73,48`'den `47,19` makro / `64,10` mikro `nDCG@10`'a (`%85,66` `Recall@100`) düşer; standart `Ham Yüzey`, `Zemberek 0.18 Kök` veya `Snowball` ile RRF birleşimi mikro `nDCG@10`'u `67,95–69,60` bandında bırakır. Diyakritik katlayan herhangi bir seyrek BM25 bileşeni bu kaybın büyük bölümünü geri kazanır: `RRF + kokek Gövde +esnek` **`56,90` makro / `74,89` mikro `nDCG@10`** (`+9,71` makro / `+10,79` mikro, $p_{\mathrm{Holm}} = 8{,}0 \times 10^{-4}$; `%91,16` `Recall@100`) üretirken yalın `RRF + Ham Yüzey + ASCII-Katlama` da `55,95 / 74,42` (`%90,57` `Recall@100`) düzeyine ulaşır ve `e5-small` altında `kokek (+esnek)` ile aralarındaki `nDCG@10` farkı istatistiksel olarak anlamlı değildir (`+0,47` mikro, $p_{\mathrm{Holm}} = 0,44$; `Prefix-5 + ASCII-Katlama`: `57,64 / 75,35`, `+0,46` mikro fark anlamsız, $p_{\mathrm{Holm}} = 0,23$).
+
+Güçlü çok dilli yoğun taban **`BAAI/bge-m3`** ile aynı `RRF` ($k = 60$, `3.132` sorgu) deneyi:
+
+| Hibrit Hat (`BAAI/bge-m3`) | 3-Küme Makro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro Recall@100 (temiz / %100 ASCII) |
+|---|---:|---:|---:|
+| Yalnız Yoğun (`BAAI/bge-m3`) | 57,19 / 52,11 | 75,61 / 71,10 | 90,17 / 88,26 |
+| RRF (`bge-m3` + `Prefix-5 + ASCII-Katlama`) | **61,64** / **59,92** | 79,95 / **78,58** | 91,69 / **91,39** |
+| RRF (`bge-m3` + `akana + Deasciifier`) | 61,23 / 59,30 | **80,07** / 78,11 | 91,68 / 91,33 |
+| RRF (`bge-m3` + `kokek Gövde +esnek`) | 61,12 / 59,30 | 79,80 / 77,98 | 91,56 / 91,26 |
+| RRF (`bge-m3` + `Zemberek 0.18 ignoreDiac sym`) | 60,76 / 59,31 | 79,75 / 77,98 | 91,61 / 91,30 |
+| RRF (`bge-m3` + `kokek Kök +esnek`) | 61,04 / 59,16 | 79,79 / 77,81 | **91,73** / 91,18 |
+| RRF (`bge-m3` + `Ham Yüzey + ASCII-Katlama`) | 59,06 / 57,72 | 77,95 / 76,77 | 91,37 / 90,98 |
+| RRF (`bge-m3` + `Snowball 3.1`) | 60,86 / 54,54 | 79,81 / 72,20 | 91,48 / 90,15 |
+| RRF (`bge-m3` + `Zemberek 0.18 Kök`) | 60,78 / 53,25 | 79,84 / 71,30 | 91,61 / 90,24 |
+| RRF (`bge-m3` + `Ham Yüzey`) | 58,80 / 52,79 | 77,87 / 70,37 | 91,41 / 90,14 |
+
+- **`BAAI/bge-m3` özeti:** Güçlü yoğun model kullanıldığında bile morfolojik RRF birleşimi tek başına `bge-m3` tabanına göre temiz sorgularda **`+3,93` makro / `+4,20` mikro**, `%100 ASCII` sorgularda **`+7,19` makro / `+6,89` mikro** `nDCG@10` kazanımı üretir ($p_{\mathrm{Holm}} = 8{,}0 \times 10^{-4}$). Daha önemlisi, `bge-m3` altında **`RRF + kokek Gövde +esnek`** ek kesmesiz **`RRF + Ham Yüzey + ASCII-Katlama`** tabanını hem temiz (`+2,06` makro / `+1,85` mikro, $p_{\mathrm{Holm}} = 8{,}0 \times 10^{-4}$) hem `%100 ASCII` (`+1,59` makro / `+1,21` mikro, $p_{\mathrm{Holm}} = 0,0016 / 0,0012$) sorgularda istatistiksel olarak anlamlı biçimde geçer (`akana + Deasciifier` ve simetrik `Zemberek 0.18 ignoreDiac` ile eşdeğer; `Prefix-5 + ASCII-Katlama` `%100 ASCII` mikroda `+0,59` puan ile hâlâ hafifçe öndedir, $p_{\mathrm{Holm}} = 0,036$, makro fark `0,62` puan anlamsızdır, $p_{\mathrm{Holm}} = 0,33$).
 
 ### 3. Metin Sınıflandırma ve Heaps Yasası (`TTC-4900` 5-Tohum × 5-Katlı CV ve `TR-NewsCat`)
 
@@ -298,7 +320,7 @@ stem_batches = a.search_stems_batch(docs)
 ```
 
 API, arama/RAG örnekleri (`bm25s`, `rank-bm25`, `SQLite FTS5`) ve eksiksiz **İngilizce ↔ Türkçe takma ad tablosu** (`Analyzer` ↔ `Cozumleyici`, `analyze_text` ↔ `metin`, `root` ↔ `kok`, `stem` ↔ `govde`, `search_roots_batch` ↔ `arama_kokleri_toplu`, `search_stems_batch` ↔ `arama_govdeleri_toplu`) için bkz. [python/README.md](python/README.md). Tekerlek PEP 561 tip bildirimlerini (`__init__.pyi`, `py.typed`), `O(1)` ek bellekli karakter konumlarını (`text[tok.start:tok.end] == tok.text`) ve CC BY-SA 4.0 lisanslı `lemma.bin`/`upos.bin` ağırlıklarını (`NOTICE`) içerir.
-Tek çekirdek Python hızı (`TrMor2018 <DOC>`, `i5-11400H` `taskset -c 5`): `search_roots_batch` **`195.744` token/sn**, `search_stems_batch` **`196.077` token/sn**, `search_roots` **`159.461` token/sn**, tam UD+UPOS `analyze_text` **`94.497` token/sn**, tek kelime `analyze` **`79.350` kelime/sn** (toplu `82.873` kel/sn, `106,8 ms` yükleme; `akana 0.11.0`: `57.015` kel/sn, `85.363` cümle token/sn, `60,4 ms`).
+Tek çekirdek PyO3 sarmalayıcı tek koşu referansı (`TrMor2018 <DOC>`, `i5-11400H` `taskset -c 5`; 5-süreç tam derlem Rust protokolü yukarıda `166.970 [164.760–167.455]` tok/sn): `search_roots_batch` **`195.744` token/sn**, `search_stems_batch` **`196.077` token/sn**, `search_roots` **`159.461` token/sn**, tam UD+UPOS `analyze_text` **`94.497` token/sn**, tek kelime `analyze` **`79.350` kelime/sn** (toplu `82.873` kel/sn, `106,8 ms` yükleme; `akana 0.11.0`: `57.015` kel/sn, `85.363` cümle token/sn, `60,4 ms`).
 
 ## Tarayıcı ve Node.js (WASM)
 
@@ -327,21 +349,23 @@ console.log(a.stem("kulakligim", { flexible: true }));       // -> "kulaklık"
 
 ## UPOS
 
-Tam UD 2.18 test bölümlerinde (`49.637` MWT yüzey tokenı) güncel `data/upos.bin` (~1,49 MB, CC BY-SA 4.0) doğruluğu (sinirsel `Stanza 1.15.0` `%87,91` ve `Trankit 1.1` `%86,27` ile tam küme CPU/GPU kıyası için bkz. yukarıdaki **UD 2.18 Tam Test Kümeleri** tablosu):
+Tam UD 2.18 test bölümlerinde (`49.637` MWT yüzey tokenı) güncel `data/upos.bin` (~1,49 MB, CC BY-SA 4.0) ile hem eşleşen alan-içi `Stanza 1.15.0` paketlerinin (`boun`/`imst`/`kenet`/`penn`) hem de tek paketli `Stanza 1.15.0` (`imst`) kurulumunun karşılaştırması (tam CPU/GPU hız ve Lemma tablosu yukarıdadır):
 
-| Ölçüt | BOUN | IMST (eğitimde yok) | Kenet | Penn | Ağırlıklı toplam |
+| Ölçüt (`49.637` MWT yüzey tokenı) | BOUN | IMST *(kokek için eğitimde yok)* | Kenet | Penn | Ağırlıklı toplam |
 |---|---:|---:|---:|---:|---:|
-| **kokek (MWT yüzey tokenları, 49.637 token)** | **%89,80** | **%90,09** | **%91,86** | **%93,57** | **%91,36** |
+| `Stanza 1.15.0` *(eşleşen paket: `boun`/`imst`/`kenet`/`penn`, alan-içi)* | **%93,09** | **%93,15** | **%92,22** | **%94,19** | **%93,01** |
+| **kokek (`data/upos.bin`)** | %89,80 | %90,09 | %91,86 | %93,57 | %91,36 |
+| `Stanza 1.15.0` *(`imst` tek paket)* | %86,77 | **%93,15** | %86,62 | %86,49 | %87,91 |
 
-Ortak ilk 300 cümlelik yardımcı örneklemde doğal UD etiketi üreten `kokek` ile yaklaşık tür eşlemeli morfolojik çözümleyicilerin (`deney1_morfoloji.json`, `12.296` token) kıyası (`Stanza 1.15.0` ve `Trankit 1.1` tam `49.637` tokenlık CPU/GPU kıyası yukarıdaki Tablo 4'tedir):
+Ortak ilk 300 cümlelik yardımcı örneklemde doğal UD etiketi üreten `kokek` ile yaklaşık tür eşlemeli morfolojik çözümleyicilerin (`deney1_morfoloji.json`, `12.296` token) kıyası (`Stanza 1.15.0` ve `Trankit 1.1` tam `49.637` tokenlık CPU/GPU kıyası yukarıdaki UD 2.18 tablosundadır):
 
-| Araç | BOUN | IMST *(eğitimde yok)* | Kenet | Penn | Token/sn |
+| Araç | BOUN | IMST *(eğitimde yok)* | Kenet | Penn | Token/sn *(300 cümle tek koşu)* |
 |---|---:|---:|---:|---:|---:|
-| **kokek** | **%89,78** | **%90,91** | **%91,58** | **%91,96** | `51.596–57.785` |
+| **kokek** | **%89,78** | **%90,91** | **%91,58** | **%91,96** | `51.596–57.785` *(tam UD 5-koşu: `75.500`)* |
 | `akana-core 0.11` *(yaklaşık tür eşlemesi)* | %78,65 | %81,10 | %83,00 | %78,54 | `72.514–79.915` |
 | `Zemberek 0.17.1` *(yaklaşık tür eşlemesi)* | %79,02 | %80,25 | %82,46 | %76,43 | `8.561–8.858` |
 | `Zemberek 0.18.0` *(yaklaşık tür eşlemesi)* | %77,80 | %80,10 | %81,54 | %77,06 | `17.262–22.546` |
 
-- **Eğitim kapsamı belirleyicidir:** `kokek` BOUN, Kenet ve Penn'in eğitim/geliştirme bölümlerini gördü; `IMST` ve `handtagged` veriyi görmedi (`IMST` satırı tamamen bağımsızdır: MWT tam testte **%90,09**). `Stanza 1.15.0` ve `Trankit 1.1` `IMST` ile eğitilmiştir (`Trankit` `posdep` bağımlılık ayrıştırmayı da çalıştırır).
+- **Eğitim kapsamı ve eşleşen nöral üstünlük:** `kokek` BOUN, Kenet ve Penn'in eğitim/geliştirme bölümlerini gördü; `IMST` ve `handtagged` veriyi görmedi (`IMST` satırı tamamen bağımsızdır: MWT tam testte **%90,09**). Her ağaç bankasının kendi UD 2.18 eğitim kümesiyle eğitilmiş eşleşen `Stanza 1.15.0` paketleri toplam UPOS'ta `kokek`'in **`+1,65` puan önündedir** (**`%93,01`** vs `%91,36`, $p_{\mathrm{Holm}} = 3 \times 10^{-22}$; `BOUN` `+3,30`, `IMST` `+3,06` puan; `Kenet` ve `Penn` farkları düzeltme sonrası anlamsız); tek `imst` paketiyle çalıştırıldığında ise `Stanza` diğer üç ağaçta alan-dışı kalır (`%87,91`). `Trankit 1.1` de `IMST` ile eğitilmiştir (`IMST` UPOS **%94,35** / **%94,36**, 4-küme mikro `%86,27`).
 - `Zemberek` ve `akana-core` doğal UD etiketi üretmez; satırları kendi türlerinden yaklaşık eşlemedir (`SCONJ`, `SYM` ve çoğu `AUX` hiç üretilmez).
 - `cumle_tam` içinde `Analiz::son_tur()` türemiş sözcük türü ve sözlük kök doğrulaması kullanıldığından seçilen okuma UPOS etiketiyle hizalanır (`"Önemli bir karar aldı."` → `önem+li`, `tur = Isim`, `son_tur = Sifat`, `govde = önemli`, `lemma = önemli`, `upos = ADJ`; `"Oda temizleşti."` → `temiz+leş+ti`, `tur = Sifat`, `son_tur = Fiil`, `govde = temizleş`, `lemma = temizleş`, `upos = VERB`).
