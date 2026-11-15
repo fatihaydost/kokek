@@ -32,6 +32,7 @@ concurrency:
 jobs:
   derle:
     name: Vitrin Dosyalarını Derle ve Hazırla
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - name: Kaynak kodunu indir
@@ -63,6 +64,7 @@ jobs:
 
   yayinla:
     name: GitHub Pages Üzerine Dağıt
+    if: ${{ !github.event.repository.private }}
     needs: derle
     runs-on: ubuntu-latest
     environment:

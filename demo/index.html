@@ -1,2875 +1,927 @@
 <!doctype html>
 <html lang="tr">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
-<title>kokek — Türkçe Morfoloji ve Arama Kökü Laboratuvarı</title>
-<style>
-  :root {
-    --zemin: #f1f4f8;
-    --tabla: #ffffff;
-    --kanal: #e6ebf2;
-    --murekkep: #0f1722;
-    --ikincil: #425066;
-    --soluk: #637288;
-    --cizgi: #cbd4e1;
-    --cizgi-koyu: #93a3b8;
-    --kok: #0a4d68;
-    --kok-zemin: #e2eff5;
-    --ek: #17614c;
-    --ek-zemin: #e2f2ec;
-    --vurgu: #b54510;
-    --vurgu-zemin: #fcefe7;
-    --yazi-ana: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
-    --yazi-teknik: "JetBrains Mono", "IBM Plex Mono", "SF Mono", "Cascadia Code", ui-monospace, monospace;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-tema="acik"]) {
-      --zemin: #0d1219;
-      --tabla: #141c26;
-      --kanal: #1b2533;
-      --murekkep: #e7eef7;
-      --ikincil: #a3b2c7;
-      --soluk: #7d8ea6;
-      --cizgi: #273447;
-      --cizgi-koyu: #455a78;
-      --kok: #6cc5ea;
-      --kok-zemin: #122c3b;
-      --ek: #6cd6b4;
-      --ek-zemin: #122e26;
-      --vurgu: #f48e58;
-      --vurgu-zemin: #2d1d15;
-    }
-  }
-
-  :root[data-tema="koyu"] {
-    --zemin: #0d1219;
-    --tabla: #141c26;
-    --kanal: #1b2533;
-    --murekkep: #e7eef7;
-    --ikincil: #a3b2c7;
-    --soluk: #7d8ea6;
-    --cizgi: #273447;
-    --cizgi-koyu: #455a78;
-    --kok: #6cc5ea;
-    --kok-zemin: #122c3b;
-    --ek: #6cd6b4;
-    --ek-zemin: #122e26;
-    --vurgu: #f48e58;
-    --vurgu-zemin: #2d1d15;
-  }
-
-  *, *::before, *::after {
-    box-sizing: border-box;
-  }
-
-  body {
-    margin: 0;
-    background: var(--zemin);
-    color: var(--murekkep);
-    font-family: var(--yazi-ana);
-    font-size: 15px;
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
-
-  button, textarea, input {
-    font: inherit;
-    color: inherit;
-  }
-
-  :focus-visible {
-    outline: 2px solid var(--vurgu);
-    outline-offset: 2px;
-  }
-
-  .kapsayici {
-    max-width: 1240px;
-    margin: 0 auto;
-    padding: 24px 20px 56px;
-  }
-
-  /* Üst teknik başlık ve telemetri şeridi */
-  .ust-serit {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px;
-    padding-bottom: 18px;
-    border-bottom: 2px solid var(--murekkep);
-    margin-bottom: 22px;
-  }
-
-  .kimlik-blok {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .kimlik-satir {
-    display: flex;
-    align-items: baseline;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-
-  .marka {
-    margin: 0;
-    font-size: 32px;
-    font-weight: 750;
-    letter-spacing: -0.035em;
-    line-height: 1;
-  }
-
-  .marka-ayrac {
-    font-family: var(--yazi-teknik);
-    font-size: 13px;
-    font-weight: 600;
-    padding: 3px 8px;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--tabla);
-    color: var(--kok);
-    letter-spacing: -0.01em;
-  }
-
-  .alt-baslik {
-    margin: 0;
-    color: var(--ikincil);
-    font-size: 14.5px;
-    max-width: 62ch;
-  }
-
-  .telemetri-grup {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .rozet {
-    font-family: var(--yazi-teknik);
-    font-variant-numeric: tabular-nums;
-    font-size: 12px;
-    line-height: 1.2;
-    padding: 6px 10px;
-    background: var(--tabla);
-    border: 1px solid var(--cizgi);
-    color: var(--ikincil);
-    white-space: nowrap;
-  }
-
-  .rozet strong {
-    color: var(--murekkep);
-    font-weight: 600;
-  }
-
-  .rozet-hiz strong {
-    color: var(--vurgu);
-  }
-
-  .tema-dugme {
-    display: inline-flex;
-    align-items: center;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    line-height: 1.2;
-    padding: 6px 10px;
-    background: transparent;
-    border: 1px solid var(--cizgi-koyu);
-    cursor: pointer;
-    color: var(--ikincil);
-    text-decoration: none;
-    white-space: nowrap;
-  }
-
-  .tema-dugme:hover {
-    background: var(--tabla);
-    color: var(--murekkep);
-  }
-
-  /* Canlı Türkçe Belge Araması Karşılaştırma Vitrini */
-  .arama-vitrini {
-    background: var(--tabla);
-    border: 1px solid var(--cizgi-koyu);
-    border-top: 3px solid var(--kok);
-    padding: 16px 18px 18px;
-    margin-bottom: 20px;
-  }
-
-  .arama-aciklama {
-    margin: 4px 0 12px;
-    font-size: 13.5px;
-    color: var(--ikincil);
-    max-width: 92ch;
-  }
-
-  .sorgu-cubugu {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
-  }
-
-  .sorgu-cip {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    line-height: 1.25;
-    padding: 5px 9px;
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    color: var(--murekkep);
-    cursor: pointer;
-    transition: border-color 120ms ease, background-color 120ms ease;
-  }
-
-  .sorgu-cip:hover {
-    border-color: var(--cizgi-koyu);
-    background: var(--tabla);
-  }
-
-  .sorgu-cip[aria-pressed="true"] {
-    border-color: var(--kok);
-    background: var(--kok-zemin);
-    color: var(--kok);
-    font-weight: 600;
-  }
-
-  .sorgu-cip-etiket {
-    font-family: var(--yazi-ana);
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--soluk);
-  }
-
-  .sorgu-cip[aria-pressed="true"] .sorgu-cip-etiket {
-    color: var(--ikincil);
-  }
-
-  .arama-kutu-satir {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 8px;
-  }
-
-  .arama-girdi-kapsul {
-    flex: 1 1 320px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--zemin);
-    padding: 7px 12px;
-  }
-
-  .arama-girdi-kapsul:focus-within {
-    border-color: var(--kok);
-    box-shadow: inset 0 0 0 1px var(--kok);
-  }
-
-  .arama-buyutec {
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--kok);
-    user-select: none;
-  }
-
-  .arama-girdi {
-    width: 100%;
-    border: none;
-    background: transparent;
-    font-size: 15.5px;
-    font-weight: 600;
-    outline: none;
-  }
-
-  .arama-notu {
-    margin: 0 0 12px;
-    padding: 7px 10px;
-    background: var(--zemin);
-    border-left: 3px solid var(--vurgu);
-    font-size: 12.5px;
-    color: var(--ikincil);
-  }
-
-  .arama-izgara {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    align-items: stretch;
-  }
-
-  .arama-sutun {
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    padding: 11px 12px;
-    min-height: 170px;
-  }
-
-  .arama-sutun-kokek {
-    border-color: var(--kok);
-    background: var(--tabla);
-    box-shadow: inset 0 2px 0 var(--kok);
-  }
-
-  .arama-sutun-baslik {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    padding-bottom: 7px;
-    border-bottom: 1px solid var(--cizgi);
-  }
-
-  .arama-yontem-ad {
-    font-size: 13px;
-    font-weight: 700;
-    color: var(--murekkep);
-  }
-
-  .arama-sutun-kokek .arama-yontem-ad {
-    color: var(--kok);
-  }
-
-  .arama-skor {
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 2px 6px;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--tabla);
-    color: var(--ikincil);
-    white-space: nowrap;
-  }
-
-  .arama-skor-tam {
-    border-color: var(--ek);
-    background: var(--ek-zemin);
-    color: var(--ek);
-  }
-
-  .arama-skor-uyari {
-    border-color: var(--vurgu);
-    background: var(--vurgu-zemin);
-    color: var(--vurgu);
-  }
-
-  .arama-terim-satiri {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 5px;
-    margin: 8px 0 10px;
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    color: var(--soluk);
-  }
-
-  .sorgu-kok-etiket {
-    padding: 1px 6px;
-    border: 1px solid var(--cizgi);
-    background: var(--tabla);
-    color: var(--murekkep);
-  }
-
-  .arama-sutun-kokek .sorgu-kok-etiket {
-    border-color: var(--kok);
-    background: var(--kok-zemin);
-    color: var(--kok);
-    font-weight: 600;
-  }
-
-  .arama-sonuc-listesi {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    flex: 1;
-  }
-
-  .arama-belge-karti {
-    border: 1px solid var(--cizgi);
-    background: var(--tabla);
-    padding: 8px 9px;
-    font-size: 13px;
-    line-height: 1.42;
-  }
-
-  .arama-sutun-kokek .arama-belge-karti {
-    background: var(--zemin);
-  }
-
-  .arama-belge-karti.yanlis-eslesme {
-    border-color: var(--vurgu);
-    background: var(--vurgu-zemin);
-  }
-
-  .arama-belge-ust {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    margin-bottom: 4px;
-    font-family: var(--yazi-teknik);
-    font-size: 11px;
-    color: var(--soluk);
-  }
-
-  .belge-no {
-    font-weight: 700;
-    color: var(--ikincil);
-  }
-
-  .yanlis-rozet {
-    color: var(--vurgu);
-    font-weight: 700;
-  }
-
-  .belge-vurgulu mark {
-    background: var(--kok-zemin);
-    color: var(--kok);
-    font-weight: 700;
-    padding: 0 3px;
-    border-bottom: 1.5px solid var(--kok);
-  }
-
-  .arama-belge-karti.yanlis-eslesme .belge-vurgulu mark {
-    background: transparent;
-    color: var(--vurgu);
-    border-bottom-color: var(--vurgu);
-  }
-
-  .belge-kok-ipucu {
-    margin-top: 5px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    font-family: var(--yazi-teknik);
-    font-size: 11px;
-    color: var(--ek);
-  }
-
-  .tezgaha-gonder {
-    background: none;
-    border: none;
-    padding: 0;
-    font-family: var(--yazi-teknik);
-    font-size: 11px;
-    color: var(--ikincil);
-    text-decoration: underline;
-    cursor: pointer;
-  }
-
-  .tezgaha-gonder:hover {
-    color: var(--kok);
-  }
-
-  .arama-bos {
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    color: var(--soluk);
-    padding: 12px 4px;
-  }
-
-  .havuz-cekmecesi {
-    margin-top: 12px;
-    padding-top: 10px;
-    border-top: 1px dashed var(--cizgi);
-  }
-
-  .havuz-izgara {
-    margin-top: 10px;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px 12px;
-  }
-
-  .havuz-satir {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 8px;
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    font-size: 12.5px;
-  }
-
-  /* Girdi ve örnek düğmeleri */
-  .girdi-bolumu {
-    background: var(--tabla);
-    border: 1px solid var(--cizgi);
-    padding: 16px 18px;
-    margin-bottom: 16px;
-  }
-
-  .bolum-ust {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 10px;
-  }
-
-  .etiket-baslik {
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--soluk);
-  }
-
-  .etiket-ipucu {
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    color: var(--soluk);
-  }
-
-  .ornek-cubugu {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .ornek-dugme {
-    font-size: 12.5px;
-    line-height: 1.25;
-    padding: 5px 10px;
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    color: var(--ikincil);
-    cursor: pointer;
-    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
-  }
-
-  .ornek-dugme:hover {
-    border-color: var(--cizgi-koyu);
-    color: var(--murekkep);
-    background: var(--tabla);
-  }
-
-  .ornek-dugme[aria-pressed="true"] {
-    border-color: var(--vurgu);
-    background: var(--vurgu-zemin);
-    color: var(--murekkep);
-    font-weight: 600;
-  }
-
-  .metin-kutusu {
-    width: 100%;
-    min-height: 82px;
-    resize: vertical;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--zemin);
-    padding: 12px 14px;
-    font-size: 18px;
-    line-height: 1.48;
-    letter-spacing: -0.01em;
-  }
-
-  .girdi-alt {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    margin-top: 10px;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    color: var(--soluk);
-  }
-
-  .girdi-kontroller {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .kip-anahtar {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 5px 10px;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--zemin);
-    color: var(--murekkep);
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    cursor: pointer;
-    transition: border-color 120ms ease, background-color 120ms ease;
-  }
-
-  .kip-anahtar:hover {
-    background: var(--tabla);
-  }
-
-  .kip-anahtar[aria-checked="true"] {
-    border-color: var(--kok);
-    background: var(--kok-zemin);
-    color: var(--kok);
-    font-weight: 600;
-  }
-
-  .kip-kutu {
-    width: 11px;
-    height: 11px;
-    border: 1.5px solid currentColor;
-    display: inline-block;
-    position: relative;
-  }
-
-  .kip-anahtar[aria-checked="true"] .kip-kutu::after {
-    content: "";
-    position: absolute;
-    inset: 2px;
-    background: currentColor;
-  }
-
-  .temizle-bag {
-    background: none;
-    border: none;
-    padding: 2px 4px;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    color: var(--ikincil);
-    text-decoration: underline;
-    cursor: pointer;
-  }
-
-  /* Katlanabilir Özel Sözlük çekmecesi */
-  .sozluk-cekmecesi {
-    margin-top: 12px;
-    padding-top: 10px;
-    border-top: 1px dashed var(--cizgi);
-  }
-
-  .sozluk-baslik {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    cursor: pointer;
-    list-style: none;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    color: var(--ikincil);
-    user-select: none;
-  }
-
-  .sozluk-baslik::-webkit-details-marker {
-    display: none;
-  }
-
-  .sozluk-baslik-sol {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--murekkep);
-    font-weight: 600;
-  }
-
-  .sozluk-ok {
-    display: inline-block;
-    font-size: 11px;
-    color: var(--kok);
-    transition: transform 120ms ease;
-  }
-
-  .sozluk-cekmecesi[open] .sozluk-ok {
-    transform: rotate(90deg);
-  }
-
-  .sozluk-sayac {
-    font-weight: 400;
-    padding: 2px 6px;
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    color: var(--kok);
-    font-size: 11.5px;
-  }
-
-  .sozluk-govde {
-    margin-top: 10px;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 10px;
-    align-items: start;
-  }
-
-  .sozluk-kutusu {
-    width: 100%;
-    min-height: 76px;
-    resize: vertical;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--zemin);
-    padding: 8px 10px;
-    font-family: var(--yazi-teknik);
-    font-size: 13px;
-    line-height: 1.45;
-  }
-
-  .sozluk-eylemler {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .sozluk-dugme {
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    padding: 6px 11px;
-    border: 1px solid var(--kok);
-    background: var(--kok-zemin);
-    color: var(--kok);
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .sozluk-dugme:hover {
-    background: var(--kok);
-    color: var(--tabla);
-  }
-
-  .sozluk-dugme-ikincil {
-    border-color: var(--cizgi-koyu);
-    background: var(--zemin);
-    color: var(--ikincil);
-    font-weight: 400;
-  }
-
-  .sozluk-dugme-ikincil:hover {
-    background: var(--tabla);
-    color: var(--murekkep);
-  }
-
-  /* Arama İndeksi Terimleri Şeridi */
-  .indeks-seridi {
-    background: var(--tabla);
-    border: 1px solid var(--cizgi);
-    border-left: 4px solid var(--kok);
-    padding: 14px 18px;
-    margin-bottom: 18px;
-  }
-
-  .indeks-aciklama {
-    font-size: 13px;
-    color: var(--ikincil);
-    margin: 2px 0 12px;
-  }
-
-  .indeks-izgara {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
-  }
-
-  .indeks-kolon {
-    background: var(--zemin);
-    border: 1px solid var(--cizgi);
-    padding: 10px 12px;
-  }
-
-  .indeks-kolon-baslik {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--murekkep);
-  }
-
-  .indeks-sayac {
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    font-weight: 400;
-    color: var(--soluk);
-  }
-
-  .terim-listesi {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .terim-etiketi {
-    font-family: var(--yazi-teknik);
-    font-size: 12.5px;
-    line-height: 1.2;
-    padding: 4px 8px;
-    border: 1px solid var(--cizgi);
-    background: var(--tabla);
-    color: var(--kok);
-    cursor: pointer;
-  }
-
-  .terim-etiketi:hover {
-    border-color: var(--kok);
-  }
-
-  .terim-etiketi.aktif {
-    background: var(--kok);
-    color: var(--tabla);
-    border-color: var(--kok);
-  }
-
-  .terim-etiketi.fazla-kok {
-    color: var(--soluk);
-    border-style: dashed;
-  }
-
-  .terim-etiketi.fazla-kok.aktif {
-    background: var(--vurgu);
-    color: var(--tabla);
-    border-color: var(--vurgu);
-    border-style: solid;
-  }
-
-  .terim-bos {
-    font-size: 12.5px;
-    color: var(--soluk);
-    font-style: italic;
-  }
-
-  /* Ana çalışma tezgâhı: sol satır arası çözümleme, sağ aday çekmecesi */
-  .tezgah {
-    display: grid;
-    grid-template-columns: minmax(0, 1.45fr) minmax(320px, 1fr);
-    gap: 18px;
-    align-items: start;
-  }
-
-  .cumle-alani {
-    background: var(--tabla);
-    border: 1px solid var(--cizgi);
-    padding: 16px 18px;
-  }
-
-  .lejant {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 14px;
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    color: var(--soluk);
-  }
-
-  .lejant-oge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-
-  .nokta {
-    width: 8px;
-    height: 8px;
-    display: inline-block;
-  }
-
-  .nokta-kok { background: var(--kok); }
-  .nokta-ek { background: var(--ek); }
-  .nokta-belirsiz { background: var(--vurgu); }
-
-  .cumle-listesi {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    margin-top: 12px;
-  }
-
-  .cumle-kutu {
-    border-top: 1px solid var(--cizgi);
-    padding-top: 12px;
-  }
-
-  .cumle-kutu:first-child {
-    border-top: none;
-    padding-top: 2px;
-  }
-
-  .cumle-meta {
-    font-family: var(--yazi-teknik);
-    font-size: 11px;
-    color: var(--soluk);
-    margin-bottom: 8px;
-  }
-
-  .parca-akisi {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: stretch;
-    gap: 8px 6px;
-  }
-
-  /* Satır arası iki katlı kelime taşı */
-  .kelime-tasi {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: space-between;
-    padding: 6px 9px 7px;
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    cursor: pointer;
-    text-align: left;
-    min-height: 54px;
-    transition: border-color 100ms ease, background-color 100ms ease;
-  }
-
-  .kelime-tasi:hover {
-    border-color: var(--cizgi-koyu);
-    background: var(--tabla);
-  }
-
-  .kelime-tasi.secili {
-    border-color: var(--vurgu);
-    background: var(--vurgu-zemin);
-    box-shadow: inset 0 2px 0 var(--vurgu);
-  }
-
-  .kelime-tasi.terim-eslesti {
-    border-color: var(--kok);
-    box-shadow: inset 0 -2px 0 var(--kok);
-  }
-
-  .yuzey-satir {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    width: 100%;
-    justify-content: space-between;
-  }
-
-  .yuzey-metin {
-    font-size: 16.5px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    color: var(--murekkep);
-  }
-
-  .aday-sayisi {
-    font-family: var(--yazi-teknik);
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 1px 4px;
-    color: var(--vurgu);
-    border: 1px solid var(--vurgu);
-    line-height: 1.15;
-  }
-
-  .alt-cozum {
-    margin-top: 4px;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    line-height: 1.25;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px;
-  }
-
-  .alt-kok {
-    color: var(--kok);
-    font-weight: 600;
-  }
-
-  .alt-arti {
-    color: var(--soluk);
-  }
-
-  .alt-ek {
-    color: var(--ek);
-  }
-
-  .alt-yok {
-    color: var(--soluk);
-    font-style: italic;
-  }
-
-  .noktalama-tasi {
-    display: inline-flex;
-    align-items: center;
-    padding: 0 3px;
-    font-family: var(--yazi-teknik);
-    font-size: 17px;
-    color: var(--soluk);
-    background: transparent;
-    border: 1px solid transparent;
-    cursor: pointer;
-  }
-
-  .noktalama-tasi:hover, .noktalama-tasi.secili {
-    border-color: var(--cizgi);
-    background: var(--zemin);
-    color: var(--murekkep);
-  }
-
-  /* Sağ inceleme çekmecesi / paneli */
-  .inceleme-paneli {
-    position: sticky;
-    top: 16px;
-    background: var(--tabla);
-    border: 1px solid var(--cizgi-koyu);
-    padding: 16px 18px;
-  }
-
-  .panel-ust {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--cizgi);
-    margin-bottom: 12px;
-  }
-
-  .panel-kelime {
-    margin: 2px 0 4px;
-    font-size: 24px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1.15;
-    word-break: break-word;
-  }
-
-  .panel-konum {
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    color: var(--soluk);
-  }
-
-  .panel-kapat {
-    display: none;
-    font-family: var(--yazi-teknik);
-    font-size: 12px;
-    padding: 4px 8px;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--zemin);
-    cursor: pointer;
-  }
-
-  .okuma-grup-baslik {
-    font-family: var(--yazi-teknik);
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--soluk);
-    margin: 12px 0 6px;
-  }
-
-  .okuma-karti {
-    border: 1px solid var(--cizgi);
-    background: var(--zemin);
-    padding: 10px 12px;
-    margin-bottom: 8px;
-  }
-
-  .okuma-karti.secilen-kart {
-    border-color: var(--vurgu);
-    background: var(--vurgu-zemin);
-  }
-
-  .okuma-ust {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-
-  .tur-etiketi {
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    font-weight: 600;
-    padding: 2px 6px;
-    border: 1px solid var(--cizgi-koyu);
-    background: var(--tabla);
-    color: var(--murekkep);
-  }
-
-  .secim-etiketi {
-    font-family: var(--yazi-teknik);
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--vurgu);
-  }
-
-  .bicimbirim-zinciri {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 5px;
-  }
-
-  .bicim-kutu {
-    display: inline-flex;
-    flex-direction: column;
-    padding: 4px 7px;
-    border: 1px solid var(--cizgi);
-    background: var(--tabla);
-  }
-
-  .bicim-kutu.kok-kutu {
-    border-color: var(--kok);
-    background: var(--kok-zemin);
-  }
-
-  .bicim-kutu.ek-kutu {
-    border-color: var(--ek);
-    background: var(--ek-zemin);
-  }
-
-  .bicim-yuzey {
-    font-family: var(--yazi-teknik);
-    font-size: 14px;
-    font-weight: 700;
-    line-height: 1.2;
-  }
-
-  .kok-kutu .bicim-yuzey { color: var(--kok); }
-  .ek-kutu .bicim-yuzey { color: var(--ek); }
-
-  .bicim-ad {
-    font-family: var(--yazi-teknik);
-    font-size: 10.5px;
-    color: var(--ikincil);
-    margin-top: 2px;
-  }
-
-  .zincir-arti {
-    font-family: var(--yazi-teknik);
-    font-size: 14px;
-    color: var(--soluk);
-    padding-top: 4px;
-  }
-
-  .panel-not {
-    font-size: 13px;
-    color: var(--ikincil);
-    margin: 6px 0 0;
-  }
-
-  /* Alt teknik bilgi şeridi */
-  .alt-bilgi {
-    margin-top: 26px;
-    padding-top: 16px;
-    border-top: 1px solid var(--cizgi);
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
-    font-size: 13px;
-    color: var(--ikincil);
-  }
-
-  .alt-bilgi strong {
-    display: block;
-    font-family: var(--yazi-teknik);
-    font-size: 11.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--murekkep);
-    margin-bottom: 4px;
-  }
-
-  .bos-durum {
-    padding: 20px 0;
-    color: var(--soluk);
-    font-size: 14px;
-  }
-
-  @media (max-width: 920px) {
-    .metin-kutusu {
-      min-height: 104px;
-      font-size: 16.5px;
-    }
-
-    .indeks-izgara {
-      grid-template-columns: 1fr;
-    }
-
-    .arama-izgara,
-    .havuz-izgara {
-      grid-template-columns: 1fr;
-    }
-
-    .tezgah {
-      grid-template-columns: 1fr;
-    }
-
-    .inceleme-paneli {
-      position: static;
-    }
-
-    .inceleme-paneli.cekmecede-acik {
-      position: fixed;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      top: auto;
-      z-index: 30;
-      max-height: 74vh;
-      overflow-y: auto;
-      border-top: 2px solid var(--vurgu);
-      box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.22);
-    }
-
-    .inceleme-paneli.cekmecede-acik .panel-kapat {
-      display: inline-block;
-    }
-
-    .alt-bilgi {
-      grid-template-columns: 1fr;
-    }
-
-    .sozluk-govde {
-      grid-template-columns: 1fr;
-    }
-
-    .sozluk-eylemler {
-      flex-direction: row;
-      flex-wrap: wrap;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      transition: none !important;
-    }
-  }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>kokek: Türkçe Morfolojik Çözümleyici ve Arama Dizinleyicisi</title>
+  <meta name="description" content="Rust, Tantivy, Python ve WebAssembly için sıfır bağımlılıklı Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal arama dizinleyicisi.">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;600;800&display=swap" rel="stylesheet"> <!-- taste-skill-ignore: loads monospace font exclusively for pre/code -->
+  <link rel="stylesheet" href="./stil.css">
+  <script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
-<div class="kapsayici">
-  <header class="ust-serit">
-    <div class="kimlik-blok">
-      <div class="kimlik-satir">
-        <h1 class="marka">kokek</h1>
-        <span class="marka-ayrac">kök + ek · C ABI WASM</span>
-      </div>
-      <p class="alt-baslik">Türkçe arama için ölçülmüş kök bulma, cümle/parça bölütleme ve bağlamsal belirsizlik giderme. Sunucusuz, doğrudan tarayıcı belleğinde çalışır.</p>
-    </div>
-    <div class="telemetri-grup" aria-live="polite">
-      <span class="rozet" id="rozet-wasm">WASM: <strong>yükleniyor…</strong></span>
-      <span class="rozet" id="rozet-sozluk">Sözlük: <strong>—</strong></span>
-      <span class="rozet rozet-hiz" id="rozet-sure">Süre: <strong>—</strong></span>
-      <button type="button" class="tema-dugme" id="tema-dugme" aria-label="Görünüm temasını değiştir">Tema</button>
-      <a class="tema-dugme" href="https://github.com/fatihaydost/kokek" target="_blank" rel="noopener">GitHub ↗</a>
+  <header class="ust-cubuk">
+    <div class="kapsayici ust-cubuk-ic">
+      <a class="marka-izi" href="./">kokek</a>
+      <nav class="ust-gezinme" aria-label="Bölüm bağlantıları">
+        <a href="#arama">Arama</a>
+        <a href="#tezgah">Tezgâh</a>
+        <a href="#olcumler">Ölçümler</a>
+        <a href="#kurulum">Kurulum</a>
+        <a href="https://github.com/fatihaydost/kokek">GitHub ↗</a>
+      </nav>
     </div>
   </header>
 
-  <section class="arama-vitrini" id="arama-vitrini" aria-labelledby="arama-baslik">
-    <div class="bolum-ust">
-      <span class="etiket-baslik" id="arama-baslik">Canlı Türkçe Belge Araması: Snowball / Düz Arama vs. kokek</span>
-      <span class="rozet rozet-hiz" id="rozet-arama-sure">Sorgu: <strong>—</strong></span>
-    </div>
-    <p class="arama-aciklama">Aynı 12 Türkçe belge üç ayrı dizinleyiciyle taranır: düz kelime eşleşmesi, Tantivy uyumlu <code>Stemmer(Language::Turkish)</code> (Snowball 3.1.1) ve <code>kokek</code> (bağlamsal seçim + klavye/ASCII <code>esnek</code> sorgu + yüksek kesinlikli OOV yedek kök). Çok kelimeli sorgularda tüm terimler belgede aranır.</p>
+  <main>
+    <!-- Bölüm 1: Hero + Canlı Kelime Kök ve Ek Ayırıcı -->
+    <section class="hero" aria-labelledby="ana-baslik">
+      <div class="kapsayici hero-izgara">
+        <div class="hero-sol">
+          <h1 id="ana-baslik" class="hero-baslik" data-lines>
+            <span><span>Kökü bulur,</span></span>
+            <span><span>eki çözer.</span></span>
+          </h1>
 
-    <div class="sorgu-cubugu" id="hazir-sorgular" role="group" aria-label="Hazır Türkçe ve ASCII arama sorguları"></div>
+          <p class="hero-aciklama hero-giris-adim">
+            Rust, Tantivy, Python ve WebAssembly için sıfır bağımlılıklı Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal arama dizinleyicisi.
+          </p>
 
-    <div class="arama-kutu-satir">
-      <div class="arama-girdi-kapsul">
-        <label class="arama-buyutec" for="arama-girdi">ARA</label>
-        <input type="search" id="arama-girdi" class="arama-girdi" value="isiktan" placeholder="Türkçe veya ASCII sorgu yazın (ör. isiktan, okuyamadim, doğa, yeni gozluk, docker)…" spellcheck="false" autocomplete="off">
-      </div>
-      <span class="etiket-ipucu">12 belge · anlık tarayıcı içi indeks</span>
-    </div>
+          <p class="hero-kanit hero-giris-adim">
+            66.770 sözlük kökü · Zemberek 0.17.1 ile 1,29M+ kelimede %100 aday uyumu · 2,38 MB sıkıştırılmış WASM ile sunucusuz çalışır
+          </p>
 
-    <p class="arama-notu" id="arama-notu">Hazırlanıyor…</p>
-
-    <div class="arama-izgara" aria-live="polite">
-      <div class="arama-sutun" id="sutun-duz">
-        <div class="arama-sutun-baslik">
-          <span class="arama-yontem-ad">1 · Düz Kelime Arama</span>
-          <span class="arama-skor" id="skor-duz">—</span>
+          <div class="hero-eylemler hero-giris-adim-2">
+            <a class="dugme-birincil" href="#kurulum">Kuruluma geç</a>
+            <a class="baglanti-yalin" href="#arama">Arama karşılaştırmasını dene ↓</a>
+          </div>
         </div>
-        <div class="arama-terim-satiri" id="terim-duz"></div>
-        <div class="arama-sonuc-listesi" id="liste-duz"></div>
-      </div>
 
-      <div class="arama-sutun" id="sutun-snowball">
-        <div class="arama-sutun-baslik">
-          <span class="arama-yontem-ad">2 · Snowball Türkçe (Tantivy)</span>
-          <span class="arama-skor" id="skor-snowball">—</span>
+        <div class="hero-sag hero-giris-adim-2">
+          <div id="hero-ayirici" data-ui>
+            <div class="parca-ust">
+              <strong class="parca-baslik">Canlı Kök ve Ek Ayırıcı</strong>
+              <span id="wasm-durum" class="telemetri-etiket">WASM 2,38 MB gzip</span>
+            </div>
+
+            <div class="hero-girdi-satir">
+              <label for="hero-girdi" class="sr-only">Çözümlenecek Türkçe kelime veya kısa ifade</label>
+              <input
+                id="hero-girdi"
+                type="text"
+                value="kitaplarımızdan"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <span id="hero-sure">Hazır</span>
+            </div>
+
+            <div id="hero-ornekler" role="group" aria-label="Hazır örnek kelimeler">
+              <button type="button" class="hero-cip aktif" data-hero-ornek="kitaplarımızdan" aria-pressed="true"><code class="hero-cip-kod">kitaplarımızdan</code></button>
+              <button type="button" class="hero-cip" data-hero-ornek="kulaklığım" aria-pressed="false"><code class="hero-cip-kod">kulaklığım</code></button>
+              <button type="button" class="hero-cip" data-hero-ornek="okuyamadıklarımızdan" aria-pressed="false"><code class="hero-cip-kod">okuyamadıklarımızdan</code></button>
+              <button type="button" class="hero-cip" data-hero-ornek="gönlümüzden" aria-pressed="false"><code class="hero-cip-kod">gönlümüzden</code></button>
+              <button type="button" class="hero-cip" data-hero-ornek="isiktan" aria-pressed="false"><code class="hero-cip-kod">isiktan</code></button>
+              <button type="button" class="hero-cip" data-hero-ornek="Dockerdan" aria-pressed="false"><code class="hero-cip-kod">Dockerdan</code></button>
+            </div>
+
+            <div id="hero-zincir" aria-live="polite">
+              <div class="bicimbirim-zinciri" data-kelime="kitaplarımızdan">
+                <span class="bicim-kutu kok-kutu" data-birim="kok">
+                  <code class="bicim-yuzey">kitap</code>
+                  <span class="bicim-ad">kök · İsim</span>
+                </span>
+                <span class="zincir-arti" aria-hidden="true">+</span>
+                <span class="bicim-kutu ek-kutu" data-birim="ek" data-ek-kimlik="A3pl">
+                  <code class="bicim-yuzey">lar</code>
+                  <span class="bicim-ad">çoğul (-lAr) (A3pl)</span>
+                </span>
+                <span class="zincir-arti" aria-hidden="true">+</span>
+                <span class="bicim-kutu ek-kutu" data-birim="ek" data-ek-kimlik="P1pl">
+                  <code class="bicim-yuzey">ımız</code>
+                  <span class="bicim-ad">iyelik 1. çoğul (P1pl)</span>
+                </span>
+                <span class="zincir-arti" aria-hidden="true">+</span>
+                <span class="bicim-kutu ek-kutu" data-birim="ek" data-ek-kimlik="Abl">
+                  <code class="bicim-yuzey">dan</code>
+                  <span class="bicim-ad">ayrılma hâli (Abl)</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="hero-meta-satir">
+              <span id="hero-tur">İsim</span>
+              <code id="hero-bolutleme">kitap+lar+ımız+dan</code>
+              <code id="hero-govde" hidden></code>
+              <span id="hero-not">2 olası okumadan kesin Viterbi seçimi</span>
+              <button type="button" id="hero-tezgaha-aktar">Cümle tezgâhında aç →</button>
+            </div>
+          </div>
         </div>
-        <div class="arama-terim-satiri" id="terim-snowball"></div>
-        <div class="arama-sonuc-listesi" id="liste-snowball"></div>
-      </div>
 
-      <div class="arama-sutun arama-sutun-kokek" id="sutun-kokek">
-        <div class="arama-sutun-baslik">
-          <span class="arama-yontem-ad">3 · kokek (Seçimli + ASCII Esnek)</span>
-          <span class="arama-skor arama-skor-tam" id="skor-kokek">—</span>
-        </div>
-        <div class="arama-terim-satiri" id="terim-kokek"></div>
-        <div class="arama-sonuc-listesi" id="liste-kokek"></div>
+        <figure class="hero-gorsel-kutu">
+          <div class="hero-gorsel-pencere arsiv-cerceve" data-shutter>
+            <img
+              class="arsiv-gorsel"
+              src="./assets/hurufat-dizgi.jpg"
+              width="1920"
+              height="1276"
+              loading="eager"
+              decoding="async"
+              alt="Ahşap harf kasası bölmelerindeki kurşun hurufat blokları ve kumpasta dizilmiş metal satırlar"
+            >
+          </div>
+          <figcaption class="arsiv-altyazi">
+            Her Türkçe kelime kök ve ek kalıplarının kurallı birleşimidir; kokek bu dizgiyi çalışma zamanında geri çözer.
+          </figcaption>
+        </figure>
       </div>
-    </div>
-
-    <details class="havuz-cekmecesi" id="belge-havuzu-cekmecesi">
-      <summary class="sozluk-baslik">
-        <span class="sozluk-baslik-sol">
-          <span class="sozluk-ok" aria-hidden="true">▸</span>
-          <span>İndekslenen 12 Türkçe Belgeyi Gör</span>
-        </span>
-        <span class="etiket-ipucu">Herhangi bir cümleyi aşağıdaki morfoloji tezgâhına aktarabilirsiniz</span>
-      </summary>
-      <div class="havuz-izgara" id="havuz-listesi"></div>
-    </details>
-  </section>
-
-  <section class="girdi-bolumu" aria-labelledby="girdi-etiket">
-    <div class="bolum-ust">
-      <label class="etiket-baslik" id="girdi-etiket" for="girdi">Canlı Türkçe Metin Girdisi</label>
-      <div class="ornek-cubugu" id="ornekler" role="group" aria-label="Zorlayıcı Türkçe örnek cümleler"></div>
-    </div>
-    <textarea id="girdi" class="metin-kutusu" spellcheck="false" autocomplete="off">Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.</textarea>
-    <div class="girdi-alt">
-      <span id="metin-ozet">Hazırlanıyor…</span>
-      <div class="girdi-kontroller">
-        <button type="button" role="switch" aria-checked="false" class="kip-anahtar" id="esnek-anahtar">
-          <span class="kip-kutu" aria-hidden="true"></span>
-          <span>Klavye / ASCII Hoşgörüsü (esnek)</span>
-        </button>
-        <button type="button" class="temizle-bag" id="temizle-dugme">Metni temizle</button>
-      </div>
-    </div>
-
-    <details class="sozluk-cekmecesi" id="ozel-sozluk-bolumu">
-      <summary class="sozluk-baslik">
-        <span class="sozluk-baslik-sol">
-          <span class="sozluk-ok" aria-hidden="true">▸</span>
-          <span>Özel Sözlük (.dict)</span>
-          <span class="sozluk-sayac" id="ozel-sozluk-durum">hazırlanıyor…</span>
-        </span>
-        <span class="etiket-ipucu">Zemberek biçimi: kelime [P:Prop] · [P:Verb] · satır başına bir kök</span>
-      </summary>
-      <div class="sozluk-govde">
-        <textarea id="ozel-sozluk-girdi" class="sozluk-kutusu" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Docker [P:Prop]
-Togg [P:Prop]
-Labra [P:Prop]</textarea>
-        <div class="sozluk-eylemler">
-          <button type="button" class="sozluk-dugme" id="sozluk-uygula">Sözlüğü Güncelle</button>
-          <button type="button" class="sozluk-dugme sozluk-dugme-ikincil" id="sozluk-sifirla">Temizle</button>
-        </div>
-      </div>
-    </details>
-  </section>
-
-  <section class="indeks-seridi" aria-labelledby="indeks-baslik">
-    <div class="bolum-ust">
-      <span class="etiket-baslik" id="indeks-baslik">Arama İndeksi Terimleri</span>
-      <span class="etiket-ipucu" id="filtre-durum">Terime tıklayarak eşleşen kelimeleri vurgulayın</span>
-    </div>
-    <p class="indeks-aciklama">Bağlamsal seçim her kelimeyi tek köke indirger; çoklu kök havuzu ise belirsizlik giderilmediğinde indekse sızan ek aday kökleri gösterir.</p>
-    <div class="indeks-izgara">
-      <div class="indeks-kolon">
-        <div class="indeks-kolon-baslik">
-          <span>Seçimli Kökler (bağlamsal tek kök)</span>
-          <span class="indeks-sayac" id="secimli-sayac">0 terim</span>
-        </div>
-        <div class="terim-listesi" id="secimli-terimler"></div>
-      </div>
-      <div class="indeks-kolon">
-        <div class="indeks-kolon-baslik">
-          <span>Çoklu Kök Havuzundaki Ek Adaylar</span>
-          <span class="indeks-sayac" id="coklu-sayac">0 ek aday</span>
-        </div>
-        <div class="terim-listesi" id="coklu-terimler"></div>
-      </div>
-    </div>
-  </section>
-
-  <main class="tezgah">
-    <section class="cumle-alani" aria-labelledby="cozumleme-baslik">
-      <div class="bolum-ust">
-        <span class="etiket-baslik" id="cozumleme-baslik">Cümle ve Parça Görünümü</span>
-        <div class="lejant" aria-hidden="true">
-          <span class="lejant-oge"><span class="nokta nokta-kok"></span>kök</span>
-          <span class="lejant-oge"><span class="nokta nokta-ek"></span>ek zinciri</span>
-          <span class="lejant-oge"><span class="nokta nokta-belirsiz"></span>çok adaylı kelime</span>
-        </div>
-      </div>
-      <div id="cumle-listesi" class="cumle-listesi" aria-live="polite"></div>
     </section>
 
-    <aside class="inceleme-paneli" id="inceleme-paneli" aria-labelledby="panel-ust-etiket">
-      <div class="panel-ust">
-        <div>
-          <div class="etiket-baslik" id="panel-ust-etiket">Aday Çözümlemeler Paneli</div>
-          <h2 class="panel-kelime" id="panel-kelime">—</h2>
-          <div class="panel-konum" id="panel-konum">Bir parçaya tıklayın</div>
+    <!-- Bölüm 2: Türkçe Aramada Neden Düz Eşleşme ve Kök Kesici Yetmez? -->
+    <section id="arama" class="bolum ton-yuzey" aria-labelledby="arama-baslik">
+      <div class="kapsayici">
+        <div class="giris-ikili">
+          <div class="bolum-metin-yigin" data-reveal>
+            <h2 id="arama-baslik" class="bolum-baslik">Kök kesici neden yetmez</h2>
+            <p class="govde-metin">
+              Sondan eklemeli Türkçede tek bir sözlük kökü yüzlerce yüzey biçimine girer. Ünsüz yumuşaması <code>kitap</code> kökünü <code>kitabını</code> yapar, ünlü düşmesi <code>gönül</code> kelimesini <code>gönlümüzden</code> biçimine sokar, olumsuzluk ve yeterlilik ekleri <code>okumak</code> fiilini <code>okuyamadıklarımızdan</code> haline getirir. Düz alt-dizge araması bu çekimlerin hiçbirini yakalayamaz.
+            </p>
+            <p class="govde-metin">
+              Kural tabanlı son-ek kesiciler (Tantivy içindeki Türkçe Snowball 3.1.1 dahil) ses olaylarını ve fiil çekimlerini çözemediği için <code>TrMorphTester</code> üzerindeki 163.078 kelimelik ölçümde aynı kökteki kelime çiftlerinin <strong>%97,0’ını kaçırır</strong>. Üstelik Türkçe <code>I/İ</code> dönüşümünde (<code>Irmak → irmak</code>), şapkalı veya Türkçe karaktersiz ASCII sorgularda (<code>isiktan → ışık</code>, %35,7 isabet) ve kesme işaretsiz özel adlarda (<code>Dockerdan → docker</code>) eşleşme kopar. <code>kokek</code>, sözlük ve morfotaktik sonlu durum makinesiyle ister yüksek duyarlılıklı <strong>derin kökü</strong> (<code>kitabını, kitaplıkta → kitap</code>), ister <strong>yapım-koruyan gövdeyi</strong> (<code>kulaklığım → kulaklık</code>, <code>kulaklarımız → kulak</code>) bağlama göre seçer; sorgu anında ise ASCII hoşgörüsüyle doğru belgeyi bulur.
+            </p>
+          </div>
+
+          <figure class="arsiv-cerceve arama-gorsel-pencere gecikme-1" data-reveal>
+            <img
+              class="arsiv-gorsel"
+              src="./assets/indeks-fisleri.jpg"
+              width="1920"
+              height="1624"
+              loading="lazy"
+              decoding="async"
+              alt="Kütüphane konu kataloğunda yarı açık ahşap çekmece ve daktiloyla yazılmış dizin fişleri"
+            >
+          </figure>
         </div>
-        <button type="button" class="panel-kapat" id="panel-kapat">Kapat</button>
+
+        <p class="tezgah-yonerge" data-reveal>
+          Aşağıdaki 12 hazır sorgudan birini seçin, dizinleme kipini değiştirin veya kendi Türkçe ya da ASCII sorgunuzu yazın; bir belge kartına tıkladığınızda cümle aşağıdaki morfoloji tezgâhına aktarılır.
+        </p>
+
+        <div id="arama-vitrini" data-ui data-reveal>
+          <div id="hazir-sorgular" role="group" aria-label="Hazır Türkçe ve ASCII arama sorguları"></div>
+
+          <div class="arama-kip-satir">
+            <span class="arama-kip-etiket">kokek dizinleme kipi:</span>
+            <div class="kip-secici" id="arama-kip-secici" role="group" aria-label="kokek dizinleme kipi">
+              <button type="button" class="kip-dugme aktif" data-kokek-kip="kok" aria-pressed="true">Derin Kök (kok)</button>
+              <button type="button" class="kip-dugme" data-kokek-kip="govde" aria-pressed="false">Yapım-Koruyan Gövde (govde)</button>
+            </div>
+          </div>
+
+          <div class="arama-girdi-satir">
+            <label for="arama-girdi">Arama sorgusu</label>
+            <input
+              id="arama-girdi"
+              type="search"
+              value="isiktan"
+              placeholder="Türkçe veya ASCII sorgu yazın (ör. isiktan, kulakligim, okuyamadim, yeni gozluk, docker)"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <span id="arama-sure">Hazır</span>
+          </div>
+
+          <p id="arama-notu">
+            Türkçe klavyesiz ASCII sorgu: düz arama ve Snowball "isiktan" kelimesini "ışık" köküne bağlayamaz; kokek esnek kipte "ışık" kökünü bulur.
+          </p>
+
+          <div class="arama-izgara" aria-live="polite">
+            <div class="arama-sutun" id="sutun-duz">
+              <div class="arama-sutun-baslik">
+                <span class="arama-yontem-ad">Düz Kelime Eşleşmesi</span>
+                <span class="arama-skor arama-skor-uyari" id="skor-duz">0/1 eşleşme</span>
+              </div>
+              <div class="arama-terim-satiri" id="terim-duz">
+                <span class="terim-baslik">Terim:</span>
+                <code class="sorgu-kok-etiket">isiktan</code>
+              </div>
+              <div class="arama-sonuc-listesi" id="liste-duz">
+                <div class="arama-bos">Eşleşen belge bulunamadı.</div>
+              </div>
+            </div>
+
+            <div class="arama-sutun" id="sutun-snowball">
+              <div class="arama-sutun-baslik">
+                <span class="arama-yontem-ad">Snowball 3.1.1 (Tantivy)</span>
+                <span class="arama-skor arama-skor-uyari" id="skor-snowball">0/1 eşleşme</span>
+              </div>
+              <div class="arama-terim-satiri" id="terim-snowball">
+                <span class="terim-baslik">Kök:</span>
+                <code class="sorgu-kok-etiket">isiktan → isik</code>
+              </div>
+              <div class="arama-sonuc-listesi" id="liste-snowball">
+                <div class="arama-bos">Eşleşen belge bulunamadı.</div>
+              </div>
+            </div>
+
+            <div class="arama-sutun arama-sutun-kokek" id="sutun-kokek">
+              <div class="arama-sutun-baslik">
+                <span class="arama-yontem-ad" id="kokek-sutun-ad">kokek (Derin Kök + ASCII Esnek)</span>
+                <span class="arama-skor arama-skor-tam" id="skor-kokek">1/1 eşleşme</span>
+              </div>
+              <div class="arama-terim-satiri" id="terim-kokek">
+                <span class="terim-baslik">Kök:</span>
+                <code class="sorgu-kok-etiket">isiktan → ışık</code>
+              </div>
+              <div class="arama-sonuc-listesi" id="liste-kokek">
+                <article class="arama-belge-karti" data-belge-no="B03" data-yanlis-eslesme="false">
+                  <div class="arama-belge-ust">
+                    <code class="belge-no">B03</code>
+                  </div>
+                  <p class="belge-vurgulu">Parlak <mark>ışıktan</mark> gözlerimiz kamaştı, perdeyi kapattık.</p>
+                  <div class="belge-kok-ipucu">
+                    <code class="belge-eslesme-iz">ışıktan → ışık+tan</code>
+                    <button type="button" class="tezgaha-gonder" data-tezgah-belge="B03">Tezgâhta incele</button>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </div>
+
+          <details id="belge-havuzu-cekmecesi">
+            <summary>İndekslenen 14 Türkçe belgeyi gör</summary>
+            <div id="havuz-listesi"></div>
+          </details>
+        </div>
       </div>
-      <div id="panel-icerik"></div>
-    </aside>
+    </section>
+
+    <!-- Bölüm 3: Cümle İçi Bağlamsal Seçim, ASCII Hoşgörüsü ve Özel Sözlük -->
+    <section id="tezgah" class="bolum" aria-labelledby="tezgah-baslik">
+      <div class="kapsayici">
+        <div class="giris-ikili giris-ikili-ters">
+          <div class="bolum-metin-yigin" data-reveal>
+            <h2 id="tezgah-baslik" class="bolum-baslik">Cümle içinde doğru okuma</h2>
+            <p class="govde-metin">
+              Türkçede kelimelerin yarısından fazlası tek başına birden çok morfolojik okumaya açıktır. <code>Kitapları okuyamadım.</code> cümlesindeki <code>kitapları</code> belirtme hâli çoğulken, <code>Ali kitabını aldı.</code> cümlesinde iyelik eki taşır; <code>doğadan</code> kelimesi hem <code>doğa</code> (isim) hem <code>doğmak</code> (fiil) kökünden türeyebilir; <code>yüz</code> ve <code>kaz</code> bağlama göre isim ya da fiildir.
+            </p>
+          </div>
+
+          <figure class="arsiv-cerceve sozluk-gorsel-pencere gecikme-1" data-reveal>
+            <img
+              class="arsiv-gorsel"
+              src="./assets/sozluk-sayfasi.jpg"
+              width="1920"
+              height="1313"
+              loading="lazy"
+              decoding="async"
+              alt="Koyu dokuma zemin üzerinde açık duran çok sütunlu yoğun basılı sözlük sayfaları"
+            >
+          </figure>
+        </div>
+
+        <div class="yetenek-dizisi">
+          <div class="yetenek-oge" data-reveal>
+            <p class="yetenek-baslik">Kesin Viterbi ve yapım-koruyan gövde.</p>
+            <p class="yetenek-aciklama">
+              Cümle boyunca önceki ve sonraki kelimelerin kök, tür ve iyelik geçişlerini kesin Viterbi ile birlikte çözer; ister derin kökü (<code>kulak</code>) ister son yapım ekini koruyan gövdeyi (<code>kulaklık</code>) üretir ve türemiş sözcük türünü (<code>önem+li</code>: İsim → Sıfat) izler.
+            </p>
+          </div>
+
+          <div class="yetenek-oge gecikme-1" data-reveal>
+            <p class="yetenek-baslik">Üstel patlamasız ASCII kök onarımı.</p>
+            <p class="yetenek-aciklama">
+              Türkçe klavye olmadan yazılan <code>isiktan</code>, <code>gozluk</code>, <code>bakanligin</code> gibi girdilerde harf kombinasyonu patlaması üretmek yerine sözlük önek ağacını (<code>trie</code>) doğrudan yürür ve ek ses uyumunu doğrular.
+            </p>
+          </div>
+
+          <div class="yetenek-oge gecikme-2" data-reveal>
+            <p class="yetenek-baslik">Çalışma zamanında özel .dict sözlüğü.</p>
+            <p class="yetenek-aciklama">
+              Yeniden derleme gerektirmeden <code>Docker [P:Prop]</code>, <code>Togg [P:Prop]</code> gibi kurum, ürün ve alan terimlerini bellekteki sözlüğe ekler; kesmesiz ek almış özel adları (<code>Dockerdan → docker</code>) hatasız çözümler.
+            </p>
+          </div>
+        </div>
+
+        <div id="morfoloji-tezgahi" data-ui data-reveal>
+          <div class="tezgah-etiket-satir">
+            <label class="tezgah-etiket" for="girdi">Çözümlenecek cümle veya paragraf</label>
+            <div class="tezgah-telemetri-grup">
+              <span id="sozluk-toplam-kok">66.770 kök</span>
+              <span id="tezgah-sure">Hazır</span>
+            </div>
+          </div>
+
+          <div id="ornekler" role="group" aria-label="Örnek Türkçe cümleler"></div>
+
+          <textarea id="girdi" rows="3" spellcheck="false" autocomplete="off">Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.</textarea>
+
+          <div class="tezgah-kontroller">
+            <span id="metin-ozet">Hazırlanıyor…</span>
+            <button type="button" role="switch" aria-checked="false" id="esnek-anahtar">
+              Klavye / ASCII Hoşgörüsü (esnek)
+            </button>
+            <button type="button" id="temizle-dugme">Metni temizle</button>
+          </div>
+
+          <details id="ozel-sozluk-bolumu">
+            <summary>
+              <span>Özel Sözlük (.dict)</span>
+              <span id="ozel-sozluk-durum">hazırlanıyor…</span>
+            </summary>
+            <div class="sozluk-govde">
+              <textarea id="ozel-sozluk-girdi" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Docker [P:Prop]
+Togg [P:Prop]
+Labra [P:Prop]</textarea>
+              <div class="sozluk-eylemler">
+                <button type="button" id="sozluk-uygula">Sözlüğü Güncelle</button>
+                <button type="button" id="sozluk-sifirla">Temizle</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="indeks-karsilastirma">
+            <div class="indeks-ust-satir">
+              <span id="filtre-durum">Terime tıklayarak eşleşen kelimeleri vurgulayın</span>
+              <div class="kip-secici" id="tezgah-indeks-secici" role="group" aria-label="Dizin terimi birimi">
+                <button type="button" class="kip-dugme aktif" data-indeks-birimi="kok" aria-pressed="true">Derin Kök (kok)</button>
+                <button type="button" class="kip-dugme" data-indeks-birimi="govde" aria-pressed="false">Yapım-Koruyan Gövde (govde)</button>
+              </div>
+            </div>
+            <div class="indeks-kolon">
+              <div class="indeks-kolon-baslik">
+                <span id="secimli-baslik">Seçimli Kökler</span>
+                <span id="secimli-sayac">0 tekil kök</span>
+              </div>
+              <div id="secimli-terimler"></div>
+            </div>
+            <div class="indeks-kolon">
+              <div class="indeks-kolon-baslik">
+                <span id="coklu-baslik">Çoklu Kök Ek Adayları</span>
+                <span id="coklu-sayac">ek aday yok</span>
+              </div>
+              <div id="coklu-terimler"></div>
+            </div>
+          </div>
+
+          <div class="tezgah-calisma-alani">
+            <div id="cumle-listesi" aria-live="polite">
+              <div class="bos-durum">WASM morfoloji motoru yükleniyor…</div>
+            </div>
+
+            <aside id="inceleme-paneli" aria-labelledby="panel-kelime">
+              <div class="panel-ust">
+                <div>
+                  <strong id="panel-kelime" class="panel-kelime-baslik">Doğadan</strong>
+                  <div id="panel-konum">Bir parçaya tıklayın</div>
+                </div>
+                <button type="button" id="panel-kapat">Kapat</button>
+              </div>
+              <div id="panel-icerik">
+                <p class="panel-not">Kelime taşlarından birini seçerek tüm morfolojik okumaları inceleyin.</p>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bölüm 4: Ölçülmüş Doğruluk, Hız ve Bellek Kıyasları -->
+    <section id="olcumler" class="bolum ton-yuzey" aria-labelledby="olcumler-baslik">
+      <div class="kapsayici">
+        <div class="olcum-ust-izgara">
+          <div class="olcum-sol" data-reveal>
+            <h2 id="olcumler-baslik" class="bolum-baslik">
+              <span class="baslik-yumusak">Ölçülmüş uyum</span>
+              <span>ve hız.</span>
+            </h2>
+            <p class="govde-metin">
+              Tüm ölçümler açık veri kümeleri üzerinde tekrarlanabilir betiklerle üretilmiştir. Tek iş parçacıklı hız ve bellek testleri (<code>i5-11400H</code> Tiger Lake-H / Willow Cove, <code>taskset -c 5</code>) <code>TrMor2018</code> değerlendirme bölmelerinde (<code>&lt;DOC&gt;</code> 32.784 kelime; cümle 37.720 kelime) aynı makinede çalıştırılmıştır.
+            </p>
+            <figure class="arsiv-cerceve kartoteks-pencere">
+              <img
+                class="arsiv-gorsel"
+                src="./assets/kartoteks-dolabi.jpg"
+                width="1920"
+                height="1440"
+                loading="lazy"
+                decoding="async"
+                alt="Üzerinde sözlükler etiketi bulunan yarı açık meşe kütüphane kartoteks çekmeceleri"
+              >
+            </figure>
+          </div>
+
+          <div class="ondalik-sutun">
+            <div class="ondalik-satir" data-reveal>
+              <span class="ondalik-sayi"><span class="ondalik-tam">100</span></span>
+              <p class="ondalik-aciklama">
+                <strong>yüzde Zemberek 0.17.1 aday kümesi uyumu:</strong> <code>TrMorphTester</code> ve çekim/türetim kümelerindeki 1,29 milyondan fazla kelimede sıfır fazla, sıfır eksik çözümleme (tek bilinçli fark #111 şapkalı ve şapkasız kök ayrımı: <code>hâlâ ≠ hal+a</code>).
+              </p>
+            </div>
+
+            <div class="ondalik-satir gecikme-1" data-reveal>
+              <span class="ondalik-sayi"><span class="ondalik-tam">95</span><span class="ondalik-kesir">,87</span></span>
+              <p class="ondalik-aciklama">
+                <strong>yüzde belge bazlı (<code>&lt;DOC&gt;</code>) kesin Viterbi kök doğruluğu:</strong> <code>TrMor2018</code> sızıntısız belge bölmesinde (32.784 kelime) %93,63 LCS-uyumlu tam çözümleme isabeti; alan-dışı UD zero-shot %93,01 (Zemberek 0.17.1: %93,61 · 0.18.0: %92,65 · akana 0.11: %92,93).
+              </p>
+            </div>
+
+            <div class="ondalik-satir gecikme-1" data-reveal>
+              <span class="ondalik-sayi"><span class="ondalik-tam">95</span><span class="ondalik-kesir">,12</span></span>
+              <p class="ondalik-aciklama">
+                <strong>yüzde bağımsız <code>UD_Turkish-IMST</code> sözlük biçimi doğruluğu:</strong> eğitim sırasında hiç görülmemiş alan-dışı test kümesi; 4 UD 2.18 kümesi (40.738 token) toplam lemma %93,90, MWT UPOS %91,36 (IMST UPOS %90,09; Stanza 1.15.0: %89,54 lemma / %87,91 UPOS).
+              </p>
+            </div>
+
+            <div class="ondalik-satir gecikme-2" data-reveal>
+              <span class="ondalik-sayi"><span class="ondalik-tam">100</span></span>
+              <p class="ondalik-aciklama">
+                <strong>yüzde Tantivy Türkçe ASCII sorgu isabeti (14 / 14):</strong> <code>sorgu_<wbr>ayristirici_<wbr>esnek</code> ve <code>sorgu_<wbr>ayristirici_<wbr>govde_<wbr>esnek</code> ile Türkçe karaktersiz sorgularda tam isabet (Tantivy Snowball %35,7); <code>TrMor2018 &lt;DOC&gt;</code> %100 ASCII %93,16, <code>TrMorphTester k&ge;7</code> %98,24 (33,4 µs).
+              </p>
+            </div>
+
+            <div class="ondalik-satir gecikme-2" data-reveal>
+              <span class="ondalik-sayi"><span class="ondalik-tam">101</span><span class="ondalik-kesir">.988</span></span>
+              <p class="ondalik-aciklama">
+                <strong>kelime/saniye tek çekirdek çözümleme hızı:</strong> <code>i5-11400H</code> (Tiger Lake-H / Willow Cove) üzerinde cümle içi akışta 180.640–213.019 token/sn, 88 ms soğuk yükleme ve 66–79 MB bellek izi (Zemberek 0.18.0 JVM: 25.773–26.273 token/sn, 1.073–1.174 ms, 259–338 MB).
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="tablo-yigin">
+          <table class="kiyas-tablo" data-reveal>
+            <caption>Zemberek 0.17.1 referans çözümleyicisi ile birebir aday kümesi karşılaştırması</caption>
+            <thead>
+              <tr>
+                <th scope="col">Küme</th>
+                <th scope="col" class="sayi">Kelime</th>
+                <th scope="col" class="sayi">Bölütleme</th>
+                <th scope="col" class="sayi">Fazla</th>
+                <th scope="col" class="sayi">Eksik</th>
+                <th scope="col" class="sayi">Uyum</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="vurgulu-satir">
+                <td data-etiket="Küme">TrMorphTester (HF)</td>
+                <td data-etiket="Kelime" class="sayi">163.112</td>
+                <td data-etiket="Bölütleme" class="sayi">269.957</td>
+                <td data-etiket="Fazla" class="sayi">0</td>
+                <td data-etiket="Eksik" class="sayi">0</td>
+                <td data-etiket="Uyum" class="sayi"><strong>%100,00</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="Küme">Fiil çekimi (Zemberek üreticisi, 100 kök)</td>
+                <td data-etiket="Kelime" class="sayi">757.193</td>
+                <td data-etiket="Bölütleme" class="sayi">1.020.261</td>
+                <td data-etiket="Fazla" class="sayi">0</td>
+                <td data-etiket="Eksik" class="sayi">0</td>
+                <td data-etiket="Uyum" class="sayi"><strong>%100,00</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="Küme">İsim/sıfat türetme (üretici, 1000 kök)</td>
+                <td data-etiket="Kelime" class="sayi">207.004</td>
+                <td data-etiket="Bölütleme" class="sayi">231.154</td>
+                <td data-etiket="Fazla" class="sayi">0</td>
+                <td data-etiket="Eksik" class="sayi">0</td>
+                <td data-etiket="Uyum" class="sayi"><strong>%100,00</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="Küme">Fiilden türetme (üretici, 200 kök)</td>
+                <td data-etiket="Kelime" class="sayi">166.391</td>
+                <td data-etiket="Bölütleme" class="sayi">255.575</td>
+                <td data-etiket="Fazla" class="sayi">0</td>
+                <td data-etiket="Eksik" class="sayi">0</td>
+                <td data-etiket="Uyum" class="sayi"><strong>%100,00</strong></td>
+              </tr>
+            </tbody>
+          </table>
+
+          <table class="kiyas-tablo" data-reveal>
+            <caption>Türkçe morfoloji kütüphanelerinin doğruluk, hız ve bellek karşılaştırması (TrMor2018)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Araç</th>
+                <th scope="col">Platform</th>
+                <th scope="col" class="sayi">Kök doğruluğu</th>
+                <th scope="col" class="sayi">Hız (kelime/sn)</th>
+                <th scope="col" class="sayi">Soğuk açılış</th>
+                <th scope="col" class="sayi">Bellek (RSS)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="vurgulu-satir">
+                <td data-etiket="Araç"><strong>kokek</strong> (<code>&lt;DOC&gt;</code> sızıntısız bölme, 32.784 kelime · Viterbi)</td>
+                <td data-etiket="Platform">Rust / yerel</td>
+                <td data-etiket="Kök doğruluğu" class="sayi"><strong>%95,87</strong> (%93,63 tam)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi"><strong>101.988</strong> (180.640 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">88 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">66 MB</td>
+              </tr>
+              <tr class="vurgulu-satir">
+                <td data-etiket="Araç"><strong>kokek</strong> (UD zero-shot · <code>&lt;DOC&gt;</code>, eğitim dışı)</td>
+                <td data-etiket="Platform">Rust / yerel</td>
+                <td data-etiket="Kök doğruluğu" class="sayi"><strong>%93,01</strong></td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">104.325 (170.773 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">88 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">66 MB</td>
+              </tr>
+              <tr>
+                <td data-etiket="Araç"><strong>kokek</strong> (+esnek ASCII · <code>&lt;DOC&gt;</code>)</td>
+                <td data-etiket="Platform">Rust / yerel</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%95,77 (ASCII-100: <strong>%93,16</strong>)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">91.565 (93.092 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">108 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">74 MB</td>
+              </tr>
+              <tr>
+                <td data-etiket="Araç"><strong>kokek</strong> (cümle bölmesi, 37.720 kelime · Viterbi)</td>
+                <td data-etiket="Platform">Rust / yerel</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%96,88 (%96,85 açgözlü)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">99.754 (167.018 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">89 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">66 MB</td>
+              </tr>
+              <tr>
+                <td data-etiket="Araç">Zemberek 0.17.1</td>
+                <td data-etiket="Platform">Java / JVM</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%93,96 (<code>&lt;DOC&gt;</code>: %93,61)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">61.387 (27.934 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">996 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">247 MB</td>
+              </tr>
+              <tr>
+                <td data-etiket="Araç">Zemberek 0.18.0 (Viterbi)</td>
+                <td data-etiket="Platform">Java / JVM</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%92,92 (<code>&lt;DOC&gt;</code>: %92,65)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">74.147 (26.341 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">1.073 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">259 MB</td>
+              </tr>
+              <tr>
+                <td data-etiket="Araç">Zemberek 0.18.0 (<code>ignoreDiacritics</code>)</td>
+                <td data-etiket="Platform">Java / JVM</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%90,95 (ASCII-100: %89,53)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">50.298 (18.325 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">1.269 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">323 MB</td>
+              </tr>
+              <tr>
+                <td data-etiket="Araç">akana-core 0.11</td>
+                <td data-etiket="Platform">Rust / yerel</td>
+                <td data-etiket="Kök doğruluğu" class="sayi">%92,89 (<code>&lt;DOC&gt;</code>: %92,93)</td>
+                <td data-etiket="Hız (kelime/sn)" class="sayi">72.890 (101.104 tok/sn)</td>
+                <td data-etiket="Soğuk açılış" class="sayi">54 ms</td>
+                <td data-etiket="Bellek (RSS)" class="sayi">54 MB</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <table class="kiyas-tablo" data-reveal>
+            <caption>Dışsal BM25 bilgi erişimi (nDCG@10) ve metin sınıflandırma (TTC-4900 sözlük boyutu ve 5-tohum × 5-kat çapraz doğrulamalı LinearSVM F1) karşılaştırması</caption>
+            <thead>
+              <tr>
+                <th scope="col">Yöntem</th>
+                <th scope="col" class="sayi">TQuAD-2 (temiz / ASCII)</th>
+                <th scope="col" class="sayi">SciFact-TR (temiz / ASCII)</th>
+                <th scope="col" class="sayi">TTC-4900 sözlük</th>
+                <th scope="col" class="sayi">TTC-4900 5×5 F1 (temiz / ASCII)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="vurgulu-satir">
+                <td data-etiket="Yöntem"><strong>kokek</strong> (yapım-koruyan gövde · std / +esnek)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi"><strong>88,01</strong> / 86,00</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">59,80 / 58,44</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">34.676 (-%67,8)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,95 / %91,69</td>
+              </tr>
+              <tr class="vurgulu-satir">
+                <td data-etiket="Yöntem"><strong>kokek</strong> (derin kök · std / +esnek)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">87,91 / 85,82</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">60,46 / 59,33</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi"><strong>30.790 (-%71,4)</strong></td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi"><strong>%92,05</strong> / %91,85</td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">Prefix-5 + ASCII-Katlama (ek katmanı yok)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">87,12 / <strong>87,12</strong></td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi"><strong>62,21</strong> / <strong>62,21</strong></td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">27.055 (-%74,9)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,88 / <strong>%91,88</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">akana 0.11.0 (kök)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">87,43 / 69,23</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">60,44 / 49,36</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">31.372 (-%70,9)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi"><strong>%92,05</strong> / %90,10</td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">Zemberek 0.18.0 (kök)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">87,66 / 68,52</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">60,05 / 49,48</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">34.751 (-%67,7)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,79 / %89,32</td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">Zemberek 0.18.0 (gövde)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">87,15 / 68,62</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">58,62 / 49,03</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">52.279 (-%51,5)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,68 / %89,49</td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">Snowball Stemmer 3.1</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">86,26 / 69,54</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">58,84 / 49,92</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">50.886 (-%52,8)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,90 / %90,36</td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">BPE alt-kelime (16k)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">86,49 / 64,11</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">61,61 / 46,91</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">14.867 (-%86,2)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,73 / %85,41</td>
+              </tr>
+              <tr>
+                <td data-etiket="Yöntem">Ham yüzey (ek kesmesiz)</td>
+                <td data-etiket="TQuAD-2 (temiz / ASCII)" class="sayi">81,29 / 63,93</td>
+                <td data-etiket="SciFact-TR (temiz / ASCII)" class="sayi">53,00 / 44,22</td>
+                <td data-etiket="TTC-4900 sözlük" class="sayi">107.705 (%0,0)</td>
+                <td data-etiket="TTC-4900 5×5 F1 (temiz / ASCII)" class="sayi">%91,77 / %89,80</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <p class="tablo-notu" data-reveal>
+            Metodoloji ve dışsal bulgu notu: Tüm yerel ölçümler <code>Intel Core i5-11400H</code> (Tiger Lake-H / Willow Cove, tek çekirdek <code>taskset -c 5</code>) ve GPU nöral kıyasları <code>RTX 3050</code> üzerinde yapılmıştır. <code>kokek</code> içindeki <code>secim.bin</code> ağırlıkları <code>TrMor2018</code> <code>&lt;DOC&gt;</code> <code>% 10 &lt; 8</code> bölmesinde eğitildiğinden alan uyumu taşır; bağımsız alan-dışı değerlendirme için UD üzerinde eğitilmiş <code>kokek (UD zero-shot)</code> (%93,01) ve eğitimde hiç görülmemiş <code>UD_Turkish-IMST</code> (%95,12 lemma, %90,09 UPOS) ölçütleri sunulur. 4 UD 2.18 ağacında (40.738 lemma / 49.637 UPOS token) <code>kokek</code> %93,90 lemma ve %91,36 UPOS doğruluğuna 92.589 token/sn hızda ulaşır (<code>Stanza 1.15.0</code>: %89,54 / %87,91; 1 CPU 432 tok/sn → 214,3×, GPU 4.018 tok/sn → 23,0× hız farkı; <code>Trankit 1.1</code>: %80,25 / %86,27; IMST 1 CPU 150 tok/sn → 656,5×). Ek yalıtımlı <code>taskset -c 5</code> akış kıyasında <code>kokek</code> 180.640–213.019 tok/sn (66–79 MB RSS) ile sıcak-önbellekli ve önbelleksiz <code>Zemberek 0.18.0</code> karşısında (25.562–26.273 / 25.773–26.341 tok/sn, 259–338 MB) 6,8×–8,3× hız avantajı sağlar. Dışsal aramada saf BM25 görevlerinde <code>Prefix-5 + ASCII-Katlama</code> 4 küme makro ortalamasında (<code>NFCorpus-TR</code> ve <code>TQuAD-1</code> dahil: 65,74 / 65,74 ASCII) ve <code>e5-small</code> + BM25 Hibrit RRF'de (68,88 / 65,54) <code>kokek</code>'i geçer (<code>kokek</code> gövde RRF: 68,02 / 64,69 makro, +8,0 makro / +9,1 mikro nDCG@10 kazanımıyla %100 ASCII'de yalnız yoğun <code>e5-small</code> üzerine [56,67 / 68,75 → 64,69 / 77,81]); ancak önek katlaması sözlük anlamı ve yapım/çekim sınırlarını koruyamaz. <code>kokek</code> esnek ASCII kipi temiz metinde TQuAD-2'de 87,59, SciFact-TR'de 60,09 (gövde) / 60,58 (kök), <code>TrMorphTester k&ge;7</code> zorlu diyakritik kümesinde %98,24 (33,4 µs; <code>akana+Deasciifier</code> %51,42 / 475,8 µs) doğruluğa ulaşır.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bölüm 5: Dört Hedef İçin Hızlı Başlangıç ve Açık Lisanslama -->
+    <section id="kurulum" class="bolum" aria-labelledby="kurulum-baslik">
+      <div class="kapsayici">
+        <div class="kurulum-ust" data-reveal>
+          <div class="kurulum-ust-sol">
+            <h2 id="kurulum-baslik" class="bolum-baslik">
+              <span class="baslik-yumusak">Dört hedef,</span>
+              <span>tek çekirdek.</span>
+            </h2>
+            <p class="govde-metin">
+              Aynı sıfır bağımlılıklı Rust çekirdeği; yerel ikilide, Tantivy tam metin indeksinde, GIL bırakan Python tekerleğinde ve tarayıcı içi C ABI WebAssembly modülünde tek sözlük ve tek kural dizisiyle çalışır.
+            </p>
+          </div>
+          <a class="dugme-birincil" href="https://github.com/fatihaydost/kokek">GitHub deposunu incele ↗</a>
+        </div>
+
+        <div id="hizli-baslangic" class="kod-sahnesi" data-kod-bolumu data-reveal>
+          <div id="kod-sekmeleri" class="kod-sekmeleri" role="tablist" aria-label="Ekosistem kurulum ve kullanım örnekleri">
+            <button type="button" role="tab" class="kod-sekme aktif" id="sekme-rust" data-sekme="rust" aria-controls="panel-rust" aria-selected="true" tabindex="0">Rust</button>
+            <button type="button" role="tab" class="kod-sekme" id="sekme-tantivy" data-sekme="tantivy" aria-controls="panel-tantivy" aria-selected="false" tabindex="-1">Tantivy</button>
+            <button type="button" role="tab" class="kod-sekme" id="sekme-python" data-sekme="python" aria-controls="panel-python" aria-selected="false" tabindex="-1">Python</button>
+            <button type="button" role="tab" class="kod-sekme" id="sekme-wasm" data-sekme="wasm" aria-controls="panel-wasm" aria-selected="false" tabindex="-1">WASM / JS</button>
+          </div>
+
+          <div id="kod-panelleri" class="kod-panelleri">
+            <div role="tabpanel" class="kod-panel" id="panel-rust" data-panel="rust" aria-labelledby="sekme-rust" data-aktif="true">
+              <div class="kod-panel-ust">
+                <span class="kod-panel-etiket">Rust çekirdek kütüphanesi (Cargo)</span>
+                <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
+              </div>
+              <pre class="kod-icerik"><code>// Cargo.toml (saf MIT OR Apache-2.0 için varsayılan ud özelliğini kapatın):
+// kokek = { version = "0.1", default-features = false }
+
+fn main() {
+    let mut c = kokek::Cozumleyici::new();
+    c.sozluk_ekle("Docker [P:Prop]\nTogg [P:Prop]\nfintek\nlogla [P:Verb]");
+
+    for a in c.cozumle("kulaklığım") {
+        println!("{} | kök: {} | gövde: {} ({:?} -&gt; {:?})", a.bolutleme(), a.kok, a.govde(), a.tur, a.son_tur());
+    }
+
+    let secilen = c.cumle(&amp;["Kitapları", "okuyamadım", "."]); // kesin Viterbi
+    assert_eq!(secilen[0].as_ref().unwrap().bolutleme(), "kitap+lar+ı");
+    assert_eq!(c.kok_esnek("kulakligim"), "kulak");
+    assert_eq!(c.govde_esnek("kulakligim"), "kulaklık");
+}</code></pre>
+            </div>
+
+            <div role="tabpanel" class="kod-panel" id="panel-tantivy" data-panel="tantivy" aria-labelledby="sekme-tantivy" data-aktif="false" hidden>
+              <div class="kod-panel-ust">
+                <span class="kod-panel-etiket">Tantivy 0.27 tam metin arama entegrasyonu</span>
+                <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
+              </div>
+              <pre class="kod-icerik"><code>// Cargo.toml: kokek-tantivy = "0.1.0", tantivy = "0.27.0"
+use tantivy::collector::TopDocs;
+use tantivy::schema::{IndexRecordOption, Schema, STORED, TextFieldIndexing, TextOptions};
+use tantivy::{doc, Index};
+
+fn main() -&gt; tantivy::Result&lt;()&gt; {
+    let mut sb = Schema::builder();
+    let secenek = TextOptions::default().set_stored().set_indexing_options(
+        TextFieldIndexing::default()
+            .set_tokenizer(kokek_tantivy::AD)
+            .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+    );
+    let metin = sb.add_text_field("metin", secenek);
+    let baslik = sb.add_text_field("baslik", STORED);
+    let index = Index::create_in_ram(sb.build());
+
+    // Yapım-koruyan gövde (kulaklığım -&gt; kulaklık); derin kök için: kaydet(&amp;index)
+    kokek_tantivy::kaydet_govde(&amp;index);
+
+    let mut yazar = index.writer(50_000_000)?;
+    yazar.add_document(doc!(
+        baslik =&gt; "Atölye",
+        metin =&gt; "Usta gözlükçüler ince camı onardı, kulaklığını masaya bıraktı."
+    ))?;
+    yazar.commit()?;
+
+    let ayristirici = kokek_tantivy::sorgu_ayristirici_govde_esnek(&amp;index, vec![metin]);
+    let okuyucu = index.reader()?;
+    let arayici = okuyucu.searcher();
+    let sorgu = ayristirici.parse_query("gozlukculer kulakligim")?;
+    let sonuclar = arayici.search(&amp;sorgu, &amp;TopDocs::with_limit(5).order_by_score())?;
+    assert_eq!(sonuclar.len(), 1);
+    Ok(())
+}</code></pre>
+            </div>
+
+            <div role="tabpanel" class="kod-panel" id="panel-python" data-panel="python" aria-labelledby="sekme-python" data-aktif="false" hidden>
+              <div class="kod-panel-ust">
+                <span class="kod-panel-etiket">Python PyO3 bağlaması (birincil İngilizce API + Türkçe takma adlar)</span>
+                <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
+              </div>
+              <pre class="kod-icerik"><code># maturin build --release --manifest-path python/Cargo.toml -o target/wheels
+from kokek import Analyzer  # Türkçe takma adlar da korunur: Cozumleyici, metin, kok, govde
+
+a = Analyzer(dictionary="Docker [P:Prop]\nTogg [P:Prop]")
+
+for sent in a.analyze_text("Gözlükçüler kulaklığını masaya bıraktı."):
+    for tok in sent:
+        if tok.analysis:
+            print(tok.text, "-&gt; kök:", tok.root, "| gövde:", tok.stem, "|", tok.analysis.segmentation)
+
+# ASCII hoşgörülü derin kök ve yapım-koruyan gövde
+print(a.root("kulakligim", flexible=True))  # "kulak"
+print(a.stem("kulakligim", flexible=True))  # "kulaklık"
+
+# Tek GIL bırakma geçişiyle BM25 / FTS5 toplu belge dizileme
+docs = ["Kulaklığını masaya bıraktı.", "Dockerdan imaj indirdik."]
+bm25_stems = a.search_stems_batch(docs)</code></pre>
+            </div>
+
+            <div role="tabpanel" class="kod-panel" id="panel-wasm" data-panel="wasm" aria-labelledby="sekme-wasm" data-aktif="false" hidden>
+              <div class="kod-panel-ust">
+                <span class="kod-panel-etiket">Tarayıcı ve Node.js (düz C ABI WebAssembly)</span>
+                <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
+              </div>
+              <pre class="kod-icerik"><code>// wasm-bindgen gerektirmez; düz C ABI (~3,49 MB ham, ~2,38 MB gzip)
+import { load } from "./kokek.js"; // Türkçe takma adlar: yukle, metin, kok, govde
+
+const a = await load("./kokek_wasm.wasm", {
+  dictionary: "Docker [P:Prop]\nTogg [P:Prop]",
+});
+
+const result = a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true });
+a.addDictionary("Labra [P:Prop]");
+
+// BM25 için terim sıklığını (TF) koruyan kök ve yapım-koruyan gövde dizileri
+const roots = a.searchRoots("yeni urun fiyatlari", { flexible: true }); // ["yeni", "ürün", "fiyat"]
+const stems = a.searchStems("Kulaklığını masaya bıraktı, kitabı okudu.", { flexible: true });
+const rootTerm = a.root("kulakligim", { flexible: true }); // "kulak"
+const stemTerm = a.stem("kulakligim", { flexible: true }); // "kulaklık"</code></pre>
+            </div>
+          </div>
+
+          <span id="kopya-bildirim" class="sr-only" aria-live="polite"></span>
+        </div>
+
+        <div class="lisans-izgara">
+          <div class="lisans-seritleri" data-reveal>
+            <div class="lisans-serit">
+              <span class="lisans-kod">MIT OR Apache-2.0</span>
+              <p class="lisans-aciklama">
+                <strong>Çekirdek kaynak kodu.</strong> <span>Sıfır çalışma zamanı bağımlılığı (<code>std</code> dışında dış crate yok).</span>
+              </p>
+            </div>
+
+            <div class="lisans-serit">
+              <span class="lisans-kod">Apache-2.0</span>
+              <p class="lisans-aciklama">
+                <strong>Sözlük ve ikili kurallar (<code>data/zemberek/*</code>).</strong> <span>Zemberek 0.17.1 sözlük ve ek kurallarının kompakt ikili derlemesi.</span>
+              </p>
+            </div>
+
+            <div class="lisans-serit">
+              <span class="lisans-kod">MIT</span>
+              <p class="lisans-aciklama">
+                <strong>Bağlamsal Viterbi seçim modeli (<code>data/secim.bin</code>, ~1,99 MB).</strong> <span><code>kokek-tantivy</code>, <code>kokek-wasm</code> ve <code>kokek --no-default-features</code> derlemeleri tamamen <code>MIT OR Apache-2.0</code> uyumludur.</span>
+              </p>
+            </div>
+
+            <div class="lisans-serit">
+              <span class="lisans-kod">CC BY-SA 4.0</span>
+              <p class="lisans-aciklama">
+                <strong>İsteğe bağlı UD modelleri (<code>lemma.bin</code> ~1,66 MB, <code>upos.bin</code> ~1,49 MB).</strong> <span>Yalnız varsayılan <code>ud</code> özelliği açıkken ve Python tekerleğinde dahildir; ticari kapalı derlemelerde <code>default-features = false</code> ile derleme zamanında tamamen dışarıda bırakılır.</span>
+              </p>
+            </div>
+          </div>
+
+          <figure class="arsiv-cerceve fihrist-pencere gecikme-1" data-reveal>
+            <img
+              class="arsiv-gorsel"
+              src="./assets/sozluk-fihrist.jpg"
+              width="1920"
+              height="1299"
+              loading="lazy"
+              decoding="async"
+              alt="Kalın bir basılı sözlüğün sayfa kesitinde basamaklı başharf fihrist oyukları"
+            >
+          </figure>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <footer class="alt-bilgi">
-    <div>
-      <strong>Arama Duyarlılığı</strong>
-      Snowball Türkçe kök kesicisi <code>bal</code> ile <code>balık</code> köklerini birbirine karıştırmaz; gerçek sorunu aynı Zemberek kökündeki kelime çiftlerinin ~%97'sini aynı terime indirememesidir (<code>okuyamadı ↛ okumak</code>, <code>gönlümüzden → gönl</code>, <code>Irmak → irmak</code>, <code>doğa → dok</code> ve ASCII <code>isiktan</code>).
-    </div>
-    <div>
-      <strong>Morfotaktik ve Seçim</strong>
-      Sözlük ve ek geçişleri Zemberek 0.17.1 ile birebir uyumlu ölçülmüştür. Bağlamsal kök seçimi TrMor2018 üzerinde eğitilmiş ortalamalı perceptron (<code>secim.bin</code>) ile yapılır.
-    </div>
-    <div>
-      <strong>Bağımlılıksız C ABI · MIT / Apache-2.0</strong>
-      <code>kokek_metin</code>, <code>kokek_metin_esnek</code>, <code>kokek_cozumle_ascii</code> ve <code>kokek_sozluk_ekle</code> sıfır JS çatısı ile çalışır; konumlu cümle/parça ve aday çözümlemelerini UTF-8 JSON olarak döndürür.
+  <!-- Bölüm 6: Tasarlanmış Tam Genişlikli Kapanış Karoları -->
+  <footer class="altbilgi">
+    <div class="kapsayici altbilgi-pano">
+      <div class="karo karo-bildiri" data-reveal>
+        <p class="karo-metin">
+          Türkçe metin arama ve dil işleme için bağımlılıksız morfoloji çekirdeği.
+        </p>
+        <p class="karo-alt-not">
+          Kod lisansı: MIT OR Apache-2.0 · Sözlük: Apache-2.0 · Bağlamsal model: MIT
+        </p>
+      </div>
+
+      <div class="karo karo-bolumler gecikme-1" data-reveal>
+        <span class="karo-baslik">Sayfa bölümleri</span>
+        <ul class="karo-liste">
+          <li><a href="#hero-ayirici">Canlı Ayırıcı</a></li>
+          <li><a href="#arama">Belge Araması</a></li>
+          <li><a href="#tezgah">Cümle Tezgâhı</a></li>
+          <li><a href="#olcumler">Ölçümler</a></li>
+          <li><a href="#kurulum">Hızlı Başlangıç</a></li>
+        </ul>
+      </div>
+
+      <div class="karo karo-belgeler gecikme-2" data-reveal>
+        <span class="karo-baslik">Belgeler ve kaynaklar</span>
+        <ul class="karo-liste">
+          <li><a href="https://github.com/fatihaydost/kokek/blob/main/README.en.md">English Documentation (README.en.md) ↗</a></li>
+          <li><a href="https://github.com/fatihaydost/kokek/blob/main/README.md">Türkçe Ana Belge (README.md) ↗</a></li>
+          <li><a href="https://github.com/fatihaydost/kokek/blob/main/python/README.md">Python Paketi Belgesi ↗</a></li>
+          <li><a href="https://github.com/fatihaydost/kokek/blob/main/wasm/README.md">WebAssembly C ABI Belgesi ↗</a></li>
+        </ul>
+      </div>
+
+      <div class="karo karo-marka" data-reveal>
+        <span class="dev-marka">kokek</span>
+      </div>
+
+      <a class="karo karo-eylem gecikme-1" href="https://github.com/fatihaydost/kokek" data-reveal>
+        <span class="karo-eylem-ust">Kaynak kodunu incele</span>
+        <span class="karo-eylem-alt">
+          <span>github.com/fatihaydost/kokek</span>
+          <svg class="karo-ok-ikon" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <path d="M6 22L22 6M22 6H9M22 6V19" stroke="currentColor" stroke-width="4" stroke-linecap="square" />
+          </svg>
+        </span>
+      </a>
+
+      <div class="karo karo-atif">
+        <p class="credits">Görseller: <a href="https://commons.wikimedia.org/wiki/File:Metal_movable_type.jpg">“Metal movable type”</a>, Willi Heidelbach, <a href="https://creativecommons.org/licenses/by/2.5">CC BY 2.5</a>, Wikimedia Commons; <a href="https://commons.wikimedia.org/wiki/File:Schlagwortkatalog.jpg">“Schlagwortkatalog”</a>, Dr. Marcus Gossler, <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>, Wikimedia Commons; <a href="https://commons.wikimedia.org/wiki/File:Compact_Oxford_English_Dictionary_2.jpg">“Compact Oxford English Dictionary 2”</a>, Cullen328, <a href="https://creativecommons.org/licenses/by-sa/4.0">CC BY-SA 4.0</a>, Wikimedia Commons; <a href="https://commons.wikimedia.org/wiki/File:Card_catalog_John_Rylands_Library_02.jpg">“Card catalog John Rylands Library 02”</a>, Alicia Fagerving, <a href="https://creativecommons.org/licenses/by-sa/3.0">CC BY-SA 3.0</a>, Wikimedia Commons; <a href="https://commons.wikimedia.org/wiki/File:Dictionary_indents_headon.jpg">“Dictionary indents headon”</a>, Till Niermann, <a href="https://creativecommons.org/licenses/by-sa/3.0">CC BY-SA 3.0</a>, Wikimedia Commons.</p>
+      </div>
     </div>
   </footer>
-</div>
 
-<script type="module">
-import { yukle } from "./kokek.js";
-
-const ORNEKLER = [
-  {
-    etiket: "1 · Bağlamsal belirsizlik ve ekler",
-    metin: "Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.",
-    esnek: false
-  },
-  {
-    etiket: "2 · Kök çakışmaları",
-    metin: "Yüzü güldü ama yüz metre yüzdü; kazı alanında kazlar vardı.",
-    esnek: false
-  },
-  {
-    etiket: "3 · Uzun türetim ve ses olayları",
-    metin: "Kitaplarını okuyamadıklarımızdanmışsınız, gönlümüzdekileri bilemediniz.",
-    esnek: false
-  },
-  {
-    etiket: "4 · Klavye / ASCII hoşgörüsü",
-    metin: "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.",
-    esnek: true
-  },
-  {
-    etiket: "5 · Özel sözlük + ASCII",
-    metin: "Docker, Togg ve Labra ekipleri sirketin yanitlarini inceledi.",
-    esnek: true,
-    ozelAc: true
-  }
-];
-
-const EK_AD = {
-  A1sg: "1. tekil kişi", A2sg: "2. tekil kişi", A3sg: "3. tekil",
-  A1pl: "1. çoğul kişi", A2pl: "2. çoğul kişi", A3pl: "çoğul (-lAr)",
-  P1sg: "iyelik 1. tekil", P2sg: "iyelik 2. tekil", P3sg: "iyelik 3. tekil",
-  P1pl: "iyelik 1. çoğul", P2pl: "iyelik 2. çoğul", P3pl: "iyelik 3. çoğul", Pnon: "iyeliksiz",
-  Nom: "yalın hâl", Acc: "belirtme hâli", Dat: "yönelme hâli", Loc: "bulunma hâli",
-  Abl: "ayrılma hâli", Gen: "tamlayan hâli", Ins: "vasıta hâli", Equ: "eşitlik (-cA)",
-  Past: "görülen geçmiş", Narr: "duyulan geçmiş", Fut: "gelecek zaman", Aor: "geniş zaman",
-  Prog1: "şimdiki (-Iyor)", Prog2: "şimdiki (-mAktA)", Opt: "istek kipi", Desr: "dilek-şart",
-  Cond: "şart (-sA)", Neces: "gereklilik (-mAlI)", Imp: "emir kipi", Cop: "bildirme (-dIr)",
-  Neg: "olumsuzluk", Unable: "yetersizlik (-AmA)", Able: "yeterlik (-Abil)",
-  Caus: "ettirgen", Pass: "edilgen", Pres: "ek-fiil geniş",
-  PastPart: "sıfat-fiil (-dIk)", FutPart: "sıfat-fiil (-AcAk)", PresPart: "sıfat-fiil (-An)",
-  AorPart: "sıfat-fiil (-Ir)", NarrPart: "sıfat-fiil (-mIş)",
-  Inf1: "isim-fiil (-mAk)", Inf2: "isim-fiil (-mA)", Inf3: "isim-fiil (-Iş)",
-  When: "ulaç (-IncA)", ByDoingSo: "ulaç (-ArAk)", While: "ulaç (-kEn)",
-  AfterDoingSo: "ulaç (-Ip)", WithoutHavingDoneSo: "ulaç (-mAdAn)",
-  WithoutBeingAbleToHaveDoneSo: "ulaç (-AmAdAn)", AsLongAs: "ulaç (-dIkçA)",
-  SinceDoingSo: "ulaç (-AlI)", AsIf: "gibi (-cAsInA)", Adamantly: "ulaç (-AsIyA)",
-  Become: "isimden fiil (-lAş)", Acquire: "isimden fiil (-lAn)",
-  Ness: "isim yapım (-lIk)", With: "sıfat yapım (-lI)", Without: "sıfat yapım (-sIz)",
-  Rel: "ilgi eki (-ki)", Related: "ilişki (-sAl)", Agt: "meslek/eden (-cI)",
-  Dim: "küçültme (-cIk)", JustLike: "benzerlik (-ImsI)", FeelLike: "istek (-sI)",
-  Ly: "zarf yapım (-cA)", ActOf: "eylem adı", NotState: "olumsuz durum (-mAzlIk)",
-  Hastily: "tezlik (-Iver)", Stay: "sürerlik (-Akal)", Start: "başlama (-Akoy)",
-  Repeat: "tekrar (-Adur)", Almost: "yaklaşma (-Ayaz)", EverSince: "beri", Zero: "sıfır geçiş"
-};
-
-const TUR_AD = {
-  Isim: "İsim", OzelIsim: "Özel İsim", Kisaltma: "Kısaltma", Fiil: "Fiil",
-  Sifat: "Sıfat", Sayi: "Sayı", Zarf: "Zarf", Edat: "Edat", Soru: "Soru Eki",
-  Baglac: "Bağlaç", Unlem: "Ünlem", Belirleyici: "Belirleyici", Ikileme: "İkileme"
-};
-
-const PARCA_TUR_AD = {
-  kelime: "kelime", sayi: "sayı", noktalama: "noktalama", adres: "adres / bağlantı"
-};
-
-const $ = (secici) => document.querySelector(secici);
-const girdi = $("#girdi");
-const rozetWasm = $("#rozet-wasm");
-const rozetSozluk = $("#rozet-sozluk");
-const rozetSure = $("#rozet-sure");
-const metinOzet = $("#metin-ozet");
-const cumleListesi = $("#cumle-listesi");
-const secimliTerimler = $("#secimli-terimler");
-const cokluTerimler = $("#coklu-terimler");
-const secimliSayac = $("#secimli-sayac");
-const cokluSayac = $("#coklu-sayac");
-const filtreDurum = $("#filtre-durum");
-const incelemePaneli = $("#inceleme-paneli");
-const panelKelime = $("#panel-kelime");
-const panelKonum = $("#panel-konum");
-const panelIcerik = $("#panel-icerik");
-const esnekAnahtar = $("#esnek-anahtar");
-const ozelSozlukBolumu = $("#ozel-sozluk-bolumu");
-const ozelSozlukGirdi = $("#ozel-sozluk-girdi");
-const ozelSozlukDurum = $("#ozel-sozluk-durum");
-const aramaGirdi = $("#arama-girdi");
-const hazirSorgularKutu = $("#hazir-sorgular");
-const aramaNotu = $("#arama-notu");
-const rozetAramaSure = $("#rozet-arama-sure");
-const skorDuz = $("#skor-duz");
-const skorSnowball = $("#skor-snowball");
-const skorKokek = $("#skor-kokek");
-const terimDuz = $("#terim-duz");
-const terimSnowball = $("#terim-snowball");
-const terimKokek = $("#terim-kokek");
-const listeDuz = $("#liste-duz");
-const listeSnowball = $("#liste-snowball");
-const listeKokek = $("#liste-kokek");
-const havuzListesi = $("#havuz-listesi");
-
-const ARAMA_BELGELERI = [
-  { no: "B01", metin: "Çocuk kütüphaneden aldığı kitabı bitiremedi, son bölümü okuyamadı." },
-  { no: "B02", metin: "Akşamları sessiz bir kitaplıkta roman okumayı çok sever." },
-  { no: "B03", metin: "Parlak ışıktan gözlerimiz kamaştı, perdeyi kapattık." },
-  { no: "B04", metin: "Gönlümüzden geçen dilek nihayet gerçek oldu." },
-  { no: "B05", metin: "Irmak bahar yağmurlarıyla taştı, eski köprüyü su bastı." },
-  { no: "B06", metin: "Doğadan ilham alan mimarlar ahşap malzeme seçti." },
-  { no: "B07", metin: "Sabah güneş erkenden doğdu, ufuk kızıla boyandı." },
-  { no: "B08", metin: "Bakanlık enerji verimliliği için kapsamlı yönetmelik yayımladı." },
-  { no: "B09", metin: "Öğrenci sınavdan önce kırılan çerçevesi yerine yeni gözlük aldı." },
-  { no: "B10", metin: "Geliştirici ekip Dockerdan konteyner imajı indirdi ve teknik podcastleri dinledi." },
-  { no: "B11", metin: "Labra'nın araştırma ekibi Toggdan gelen batarya verilerini şirketin sunucusunda inceledi." },
-  { no: "B12", metin: "Kahvaltıda petek bal vardı; tezgahtaki taze balıklar ise erkenden bitti." }
-];
-
-const HAZIR_SORGULAR = [
-  {
-    sorgu: "isiktan",
-    etiket: "ASCII + benzeşme",
-    ilgili: ["B03"],
-    not: "Türkçe klavyesiz ASCII sorgu: Snowball 'isiktan → isikta' kesip 'ışıktan → ışık' ile eşleştiremez (0 sonuç); kokek ses uyumu doğrulamasıyla 'ışık' kökünü bulur."
-  },
-  {
-    sorgu: "okuyamadim",
-    etiket: "fiil çekimi + ASCII",
-    ilgili: ["B01", "B02"],
-    not: "Fiil yeterlik/olumsuzluk çekimi: Snowball fiil eklerini çözemediği için B02'deki 'okumayı → okuma' çekimini kaçırır ('okumak' arandığında ise 0/2 bulur); kokek her ikisini 'oku' kökünde birleştirir."
-  },
-  {
-    sorgu: "kitap",
-    etiket: "yumuşama + yapım eki",
-    ilgili: ["B01", "B02"],
-    not: "Düz arama 'kitabı' ve 'kitaplıkta' biçimlerinin ikisini de kaçırır; Snowball ünsüz yumuşamasını ('kitabı → kitap') çözer ancak yapım ekli 'kitaplıkta → kitaplık' belgesini kaçırır; kokek ikisini de 'kitap' köküne indirir."
-  },
-  {
-    sorgu: "ırmak",
-    etiket: "büyük I → ı",
-    ilgili: ["B05"],
-    not: "Standart Unicode küçültme (LowerCaser) cümle başındaki 'Irmak' kelimesini 'irmak' yaptığı için Snowball 'ırmak' sorgusunda 0 sonuç döner; kokek Türkçe I/ı ve İ/i dönüşümünü doğru uygular."
-  },
-  {
-    sorgu: "doğa",
-    etiket: "eş sesli tuzağı",
-    ilgili: ["B06"],
-    not: "Snowball '-a' ekini soyup ğ→k sertleştirmesiyle hem 'doğa' sorgusunu hem 'doğdu' fiilini 'dok' terimine indirir: ilgili 'Doğadan' belgesini (B06) kaçırır ve ilgisiz 'güneş doğdu' belgesini (B07) yanlış getirir!"
-  },
-  {
-    sorgu: "yeni gozluk",
-    etiket: "çok kelimeli ASCII",
-    ilgili: ["B09"],
-    not: "Çok kelimeli ASCII sorgu: Snowball 'yeni → ye' ve 'gozluk → gozluk' üretip 'gözlük' ile eşleşemez (0 sonuç); kokek Türkçe yüzey bağlam onarımıyla 'yeni + gözlük' seçip B09'u bulur."
-  },
-  {
-    sorgu: "gönül",
-    etiket: "ünlü düşmesi",
-    ilgili: ["B04"],
-    not: "Ünlü düşmesi: B04'teki 'Gönlümüzden' kelimesini Snowball 'gönl' gövdesine keser ve 'gönül' sorgusuyla eşleştiremez; kokek düşen dar ünlüyü onararak 'gönül' kökünü üretir."
-  },
-  {
-    sorgu: "bakanligin",
-    etiket: "ASCII yumuşama",
-    ilgili: ["B08"],
-    not: "ASCII yumuşama sorgusu: Snowball 'bakanligin → bakanligi' kesip 'Bakanlık' belgesini kaçırır; kokek esnek kipte 'bakanlık+ın → bakanlık' çözümlemesiyle eşleştirir."
-  },
-  {
-    sorgu: "docker",
-    etiket: "kesmesiz OOV",
-    ilgili: ["B10"],
-    not: "Sözlük dışı (OOV) teknik terim: B10'daki kesmesiz 'Dockerdan' kelimesinde kokek Zemberek cozumle() davranışını bozmadan yüksek kesinlikli OOV yedek kökü ('docker') soyar."
-  },
-  {
-    sorgu: "podcast",
-    etiket: "OOV çoğul+hâl",
-    ilgili: ["B10"],
-    not: "Sözlük dışı çoğul + belirtme eki: B10'daki 'podcastleri' kelimesi kokek OOV yedek kök yardımcısıyla 'podcast' terimine indirgenir ('claude', 'sqlite', 'vscode' gibi yalın kelimeler ise bozulmaz)."
-  },
-  {
-    sorgu: "togg",
-    etiket: "OOV son ünsüz",
-    ilgili: ["B11"],
-    not: "B11'deki 'Toggdan' kelimesinde Snowball '-dan' ekini soyduktan sonra son 'g' harfini 'u'ya çevirip 'toggu' ürettiği için 'togg' sorgusunda 0 sonuç döner; kokek 'togg' kökünü korur."
-  }
-];
-
-/* Tantivy 0.27 SimpleTokenizer + LowerCaser + Stemmer(Language::Turkish) (Snowball 3.1.1) birebir portu */
-const SB_UNLU = new Set(["a", "e", "ı", "i", "o", "ö", "u", "ü"]);
-const SB_DAR_UNLU = new Set(["ı", "i", "u", "ü"]);
-const SB_UYUM = {
-  a: new Set(["a", "ı", "o", "u"]),
-  e: new Set(["e", "i", "ö", "ü"]),
-  ı: new Set(["a", "ı"]),
-  i: new Set(["e", "i"]),
-  o: new Set(["o", "u"]),
-  ö: new Set(["ö", "ü"]),
-  u: new Set(["o", "u"]),
-  ü: new Set(["ö", "ü"])
-};
-const sbDiz = (liste) => [...liste].sort((a, b) => b.length - a.length);
-const SB_IYELIK = sbDiz(["m", "n", "miz", "niz", "muz", "nuz", "mız", "nız", "müz", "nüz"]);
-const SB_LARI = ["leri", "ları"];
-const SB_NI = ["ni", "nu", "nı", "nü"];
-const SB_IN = ["in", "un", "ın", "ün"];
-const SB_NA = ["na", "ne"];
-const SB_DA = ["da", "ta", "de", "te"];
-const SB_NDA = ["nda", "nde"];
-const SB_DAN = ["dan", "tan", "den", "ten"];
-const SB_NDAN = ["ndan", "nden"];
-const SB_LA = ["la", "le"];
-const SB_CA = ["ca", "ce"];
-const SB_IM = ["im", "um", "ım", "üm"];
-const SB_SIN = ["sin", "sun", "sın", "sün"];
-const SB_IZ = ["iz", "uz", "ız", "üz"];
-const SB_SINIZ = ["siniz", "sunuz", "sınız", "sünüz"];
-const SB_LAR = ["lar", "ler"];
-const SB_NIZ = ["niz", "nuz", "nız", "nüz"];
-const SB_DIR = ["dir", "tir", "dur", "tur", "dır", "tır", "dür", "tür"];
-const SB_CASINA = ["casına", "cesine"];
-const SB_DI = sbDiz([
-  "di", "ti", "dik", "tik", "duk", "tuk", "dık", "tık", "dük", "tük",
-  "dim", "tim", "dum", "tum", "dım", "tım", "düm", "tüm",
-  "din", "tin", "dun", "tun", "dın", "tın", "dün", "tün",
-  "du", "tu", "dı", "tı", "dü", "tü"
-]);
-const SB_SA = sbDiz(["sa", "se", "sak", "sek", "sam", "sem", "san", "sen"]);
-const SB_MIS = ["miş", "muş", "mış", "müş"];
-const SB_YUMUSAMA = { b: "p", c: "ç", d: "t", ğ: "k" };
-
-function snowballTurkceKok(girdi) {
-  let s = girdi;
-  let c = 0;
-  let l = s.length;
-  let lb = 0;
-  let bra = 0;
-  let ket = 0;
-
-  const kes = (yeni) => {
-    const fark = yeni.length - (ket - bra);
-    s = s.slice(0, bra) + yeni + s.slice(ket);
-    l += fark;
-    if (c >= ket) c += fark;
-    else if (c > bra) c = bra;
-    ket = bra + yeni.length;
-  };
-  const sil = () => kes("");
-  const sonek = (ek) => {
-    if (c - lb < ek.length || !s.endsWith(ek, c)) return false;
-    c -= ek.length;
-    return true;
-  };
-  const listeden = (liste) => {
-    for (const ek of liste) {
-      if (c - lb >= ek.length && s.endsWith(ek, c)) {
-        c -= ek.length;
-        return ek;
-      }
-    }
-    return null;
-  };
-  const grupGeri = (kume) => {
-    if (c <= lb || !kume.has(s[c - 1])) return false;
-    c -= 1;
-    return true;
-  };
-  const grupDisiGeri = (kume) => {
-    if (c <= lb || kume.has(s[c - 1])) return false;
-    c -= 1;
-    return true;
-  };
-  const grubaGitGeri = (kume) => {
-    while (c > lb) {
-      if (kume.has(s[c - 1])) return true;
-      c -= 1;
-    }
-    return false;
-  };
-  const unluUyumu = () => {
-    const v1 = l - c;
-    if (!grubaGitGeri(SB_UNLU)) return false;
-    const sonUnlu = s[c - 1];
-    c -= 1;
-    const beklenen = SB_UYUM[sonUnlu];
-    if (!beklenen || !grubaGitGeri(beklenen)) return false;
-    c = l - v1;
-    return true;
-  };
-  const opsiyonelUnsuz = (harf) => {
-    const v1 = l - c;
-    if (sonek(harf)) {
-      const v2 = l - c;
-      if (grupGeri(SB_UNLU)) { c = l - v2; return true; }
-    }
-    c = l - v1;
-    if (sonek(harf)) return false;
-    const v3 = l - c;
-    if (c <= lb) return false;
-    c -= 1;
-    if (!grupGeri(SB_UNLU)) return false;
-    c = l - v3;
-    return true;
-  };
-  const iyelik = () => {
-    if (!listeden(SB_IYELIK)) return false;
-    const v1 = l - c;
-    if (grupGeri(SB_DAR_UNLU)) {
-      const v2 = l - c;
-      if (grupDisiGeri(SB_UNLU)) { c = l - v2; return true; }
-    }
-    c = l - v1;
-    if (grupGeri(SB_DAR_UNLU)) return false;
-    const v3 = l - c;
-    if (c <= lb) return false;
-    c -= 1;
-    if (!grupDisiGeri(SB_UNLU)) return false;
-    c = l - v3;
-    return true;
-  };
-  const sU = () => unluUyumu() && grupGeri(SB_DAR_UNLU) && opsiyonelUnsuz("s");
-  const lArI = () => Boolean(listeden(SB_LARI));
-  const nUn = () => unluUyumu() && Boolean(listeden(SB_IN)) && opsiyonelUnsuz("n");
-  const DA = () => unluUyumu() && Boolean(listeden(SB_DA));
-  const ndA = () => unluUyumu() && Boolean(listeden(SB_NDA));
-  const yUm = () => unluUyumu() && Boolean(listeden(SB_IM)) && opsiyonelUnsuz("y");
-  const sUn = () => unluUyumu() && Boolean(listeden(SB_SIN));
-  const yUz = () => unluUyumu() && Boolean(listeden(SB_IZ)) && opsiyonelUnsuz("y");
-  const sUnUz = () => Boolean(listeden(SB_SINIZ));
-  const lAr = () => unluUyumu() && Boolean(listeden(SB_LAR));
-  const DUr = () => unluUyumu() && Boolean(listeden(SB_DIR));
-  const yDU = () => unluUyumu() && Boolean(listeden(SB_DI)) && opsiyonelUnsuz("y");
-  const ysA = () => Boolean(listeden(SB_SA)) && opsiyonelUnsuz("y");
-  const ymUs = () => unluUyumu() && Boolean(listeden(SB_MIS)) && opsiyonelUnsuz("y");
-
-  const kiZinciri = () => {
-    ket = c;
-    if (!sonek("ki")) return false;
-    const v1 = l - c;
-    if (DA()) {
-      bra = c; sil();
-      const v2 = l - c;
-      ket = c;
-      const v3 = l - c;
-      if (lAr()) {
-        bra = c; sil();
-        const v4 = l - c;
-        if (!kiZinciri()) c = l - v4;
-        return true;
-      }
-      c = l - v3;
-      if (!iyelik()) { c = l - v2; return true; }
-      bra = c; sil();
-      const v5 = l - c;
-      ket = c;
-      if (!lAr()) { c = l - v5; return true; }
-      bra = c; sil();
-      if (!kiZinciri()) c = l - v5;
-      return true;
-    }
-    c = l - v1;
-    if (nUn()) {
-      bra = c; sil();
-      const v6 = l - c;
-      ket = c;
-      const v7 = l - c;
-      if (lArI()) { bra = c; sil(); return true; }
-      c = l - v7;
-      ket = c;
-      const v8 = l - c;
-      let ok = iyelik();
-      if (!ok) { c = l - v8; ok = sU(); }
-      if (ok) {
-        bra = c; sil();
-        const v9 = l - c;
-        ket = c;
-        if (!lAr()) { c = l - v9; return true; }
-        bra = c; sil();
-        if (!kiZinciri()) c = l - v9;
-        return true;
-      }
-      c = l - v7;
-      if (!kiZinciri()) c = l - v6;
-      return true;
-    }
-    c = l - v1;
-    if (!ndA()) return false;
-    const v10 = l - c;
-    if (lArI()) { bra = c; sil(); return true; }
-    c = l - v10;
-    if (sU()) {
-      bra = c; sil();
-      const v11 = l - c;
-      ket = c;
-      if (!lAr()) { c = l - v11; return true; }
-      bra = c; sil();
-      if (!kiZinciri()) c = l - v11;
-      return true;
-    }
-    c = l - v10;
-    return kiZinciri();
-  };
-
-  let basKesme = 0;
-  while (basKesme < s.length && s[basKesme] === "'") basKesme++;
-  if (basKesme > 0 && basKesme < s.length) {
-    s = s.slice(basKesme);
-    l = s.length;
-  }
-  if (l >= 2) {
-    const icKesme = s.indexOf("'", 2);
-    if (icKesme !== -1) {
-      s = s.slice(0, icKesme);
-      l = s.length;
-    }
-  }
-
-  let unluSayisi = 0;
-  for (let i = 0; i < l; i++) {
-    if (SB_UNLU.has(s[i]) && ++unluSayisi >= 2) break;
-  }
-  if (unluSayisi < 2) return s;
-
-  lb = 0;
-  c = l;
-  const v7 = l - c;
-  let isimDevam = true;
-
-  (() => {
-    ket = c;
-    const v8 = l - c;
-    const v9 = l - c;
-    if (ymUs() || (c = l - v9, yDU()) || (c = l - v9, ysA()) || (c = l - v9, sonek("ken") && opsiyonelUnsuz("y"))) {
-      bra = c; sil(); return;
-    }
-    c = l - v8;
-    if (listeden(SB_CASINA)) {
-      const v10 = l - c;
-      if (!(sUnUz() || (c = l - v10, lAr()) || (c = l - v10, yUm()) || (c = l - v10, sUn()) || (c = l - v10, yUz()))) {
-        c = l - v10;
-      }
-      if (ymUs()) { bra = c; sil(); return; }
-    }
-    c = l - v8;
-    if (lAr()) {
-      bra = c; sil();
-      const v11 = l - c;
-      ket = c;
-      const v12 = l - c;
-      if (!(DUr() || (c = l - v12, yDU()) || (c = l - v12, ysA()) || (c = l - v12, ymUs()))) {
-        c = l - v11;
-      }
-      isimDevam = false;
-      bra = c; sil(); return;
-    }
-    c = l - v8;
-    if (unluUyumu() && listeden(SB_NIZ)) {
-      const v13 = l - c;
-      if (yDU() || (c = l - v13, ysA())) { bra = c; sil(); return; }
-    }
-    c = l - v8;
-    const v14 = l - c;
-    if (sUnUz() || (c = l - v14, yUz()) || (c = l - v14, sUn()) || (c = l - v14, yUm())) {
-      bra = c; sil();
-      const v15 = l - c;
-      ket = c;
-      if (!ymUs()) c = l - v15;
-      bra = c; sil(); return;
-    }
-    c = l - v8;
-    if (!DUr()) return;
-    bra = c; sil();
-    const v16 = l - c;
-    ket = c;
-    const v17 = l - c;
-    if (!(sUnUz() || (c = l - v17, lAr()) || (c = l - v17, yUm()) || (c = l - v17, sUn()) || (c = l - v17, yUz()))) {
-      c = l - v17;
-    }
-    if (!ymUs()) c = l - v16;
-    bra = c; sil();
-  })();
-
-  c = l - v7;
-  if (!isimDevam) return s;
-
-  const v18 = l - c;
-  (() => {
-    const v19 = l - c;
-    ket = c;
-    if (lAr()) {
-      bra = c; sil();
-      const v20 = l - c;
-      if (!kiZinciri()) c = l - v20;
-      return;
-    }
-    c = l - v19;
-    ket = c;
-    if (unluUyumu() && listeden(SB_CA) && opsiyonelUnsuz("n")) {
-      bra = c; sil();
-      const v21 = l - c;
-      const v22 = l - c;
-      ket = c;
-      if (lArI()) { bra = c; sil(); return; }
-      c = l - v22;
-      ket = c;
-      const v23 = l - c;
-      if (iyelik() || (c = l - v23, sU())) {
-        bra = c; sil();
-        const v24 = l - c;
-        ket = c;
-        if (!lAr()) { c = l - v24; return; }
-        bra = c; sil();
-        if (!kiZinciri()) c = l - v24;
+  <script>
+    (function () {
+      var ogeler = document.querySelectorAll("[data-reveal]");
+      if (!ogeler.length) return;
+      if (
+        !("IntersectionObserver" in window) ||
+        (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+      ) {
+        for (var i = 0; i < ogeler.length; i++) ogeler[i].classList.add("is-in");
         return;
       }
-      c = l - v22;
-      ket = c;
-      if (!lAr()) { c = l - v21; return; }
-      bra = c; sil();
-      if (!kiZinciri()) c = l - v21;
-      return;
-    }
-    c = l - v19;
-    ket = c;
-    const v25 = l - c;
-    if (ndA() || (c = l - v25, unluUyumu() && Boolean(listeden(SB_NA)))) {
-      const v26 = l - c;
-      if (lArI()) { bra = c; sil(); return; }
-      c = l - v26;
-      if (sU()) {
-        bra = c; sil();
-        const v27 = l - c;
-        ket = c;
-        if (!lAr()) { c = l - v27; return; }
-        bra = c; sil();
-        if (!kiZinciri()) c = l - v27;
-        return;
-      }
-      c = l - v26;
-      if (kiZinciri()) return;
-    }
-    c = l - v19;
-    ket = c;
-    const v28 = l - c;
-    if ((unluUyumu() && Boolean(listeden(SB_NDAN))) || (c = l - v28, unluUyumu() && Boolean(listeden(SB_NI)))) {
-      const v29 = l - c;
-      if (sU()) {
-        bra = c; sil();
-        const v30 = l - c;
-        ket = c;
-        if (!lAr()) { c = l - v30; return; }
-        bra = c; sil();
-        if (!kiZinciri()) c = l - v30;
-        return;
-      }
-      c = l - v29;
-      if (lArI()) return;
-    }
-    c = l - v19;
-    ket = c;
-    if (unluUyumu() && listeden(SB_DAN)) {
-      bra = c; sil();
-      const v31 = l - c;
-      ket = c;
-      const v32 = l - c;
-      if (iyelik()) {
-        bra = c; sil();
-        const v33 = l - c;
-        ket = c;
-        if (!lAr()) { c = l - v33; return; }
-        bra = c; sil();
-        if (!kiZinciri()) c = l - v33;
-        return;
-      }
-      c = l - v32;
-      if (lAr()) {
-        bra = c; sil();
-        const v34 = l - c;
-        if (!kiZinciri()) c = l - v34;
-        return;
-      }
-      c = l - v32;
-      if (!kiZinciri()) c = l - v31;
-      return;
-    }
-    c = l - v19;
-    ket = c;
-    const v35 = l - c;
-    if (nUn() || (c = l - v35, unluUyumu() && Boolean(listeden(SB_LA)) && opsiyonelUnsuz("y"))) {
-      bra = c; sil();
-      const v36 = l - c;
-      const v37 = l - c;
-      ket = c;
-      if (lAr()) {
-        bra = c; sil();
-        if (kiZinciri()) return;
-      }
-      c = l - v37;
-      ket = c;
-      const v38 = l - c;
-      if (iyelik() || (c = l - v38, sU())) {
-        bra = c; sil();
-        const v39 = l - c;
-        ket = c;
-        if (!lAr()) { c = l - v39; return; }
-        bra = c; sil();
-        if (!kiZinciri()) c = l - v39;
-        return;
-      }
-      c = l - v37;
-      if (!kiZinciri()) c = l - v36;
-      return;
-    }
-    c = l - v19;
-    ket = c;
-    if (lArI()) { bra = c; sil(); return; }
-    c = l - v19;
-    if (kiZinciri()) return;
-    c = l - v19;
-    ket = c;
-    const v40 = l - c;
-    let dOk = DA();
-    if (!dOk) { c = l - v40; dOk = unluUyumu() && grupGeri(SB_DAR_UNLU) && opsiyonelUnsuz("y"); }
-    if (!dOk) {
-      c = l - v40;
-      if (unluUyumu() && c > lb && (s[c - 1] === "a" || s[c - 1] === "e")) {
-        c -= 1;
-        dOk = opsiyonelUnsuz("y");
-      }
-    }
-    if (dOk) {
-      bra = c; sil();
-      const v41 = l - c;
-      ket = c;
-      const v42 = l - c;
-      let pOk = false;
-      if (iyelik()) {
-        bra = c; sil();
-        const v43 = l - c;
-        ket = c;
-        if (!lAr()) c = l - v43;
-        pOk = true;
-      } else {
-        c = l - v42;
-        if (lAr()) pOk = true;
-      }
-      if (!pOk) { c = l - v41; return; }
-      bra = c; sil();
-      ket = c;
-      if (!kiZinciri()) c = l - v41;
-      return;
-    }
-    c = l - v19;
-    ket = c;
-    const v44 = l - c;
-    if (!(iyelik() || (c = l - v44, sU()))) return;
-    bra = c; sil();
-    const v45 = l - c;
-    ket = c;
-    if (!lAr()) { c = l - v45; return; }
-    bra = c; sil();
-    if (!kiZinciri()) c = l - v45;
-  })();
-
-  c = l - v18;
-  lb = 0;
-  c = l;
-  if (s === "ad" || s === "soyad") return s;
-
-  const v48 = l - c;
-  (() => {
-    ket = c;
-    bra = c;
-    if (!sonek("d") && !sonek("g")) return;
-    if (!grubaGitGeri(SB_UNLU)) return;
-    const sonUnlu = s[c - 1];
-    if (sonUnlu === "a" || sonUnlu === "ı") kes("ı");
-    else if (sonUnlu === "e" || sonUnlu === "i") kes("i");
-    else if (sonUnlu === "o" || sonUnlu === "u") kes("u");
-    else if (sonUnlu === "ö" || sonUnlu === "ü") kes("ü");
-  })();
-
-  c = l - v48;
-  if (c > 0 && SB_YUMUSAMA[s[c - 1]]) {
-    s = s.slice(0, c - 1) + SB_YUMUSAMA[s[c - 1]] + s.slice(c);
-  }
-  return s;
-}
-
-function basitKelimeAkisi(metin) {
-  const tokenlar = [];
-  const kalip = /[\p{Alphabetic}\p{Number}]+/gu;
-  let eslesme;
-  while ((eslesme = kalip.exec(metin)) !== null) {
-    const yuzey = eslesme[0];
-    const kucuk = yuzey.toLowerCase();
-    tokenlar.push({
-      yuzey,
-      bas: eslesme.index,
-      son: eslesme.index + yuzey.length,
-      duz: kucuk,
-      snowball: snowballTurkceKok(kucuk)
-    });
-  }
-  return tokenlar;
-}
-
-let indekslenenBelgeler = [];
-
-let cozumleyici = null;
-let esnekKip = false;
-let yuklemeMsYuvarlak = 0;
-let sozlukZamanlayici = null;
-let sonVeri = { cumleler: [] };
-let seciliAnahtar = null;
-let aktifTerimFiltresi = null;
-
-function oge(etiket, sinif, metin) {
-  const e = document.createElement(etiket);
-  if (sinif) e.className = sinif;
-  if (metin !== undefined && metin !== null) e.textContent = metin;
-  return e;
-}
-
-function turEtiketi(hamTur) {
-  if (!hamTur) return "—";
-  if (hamTur.startsWith("Zamir")) return "Zamir";
-  return TUR_AD[hamTur] || hamTur;
-}
-
-function analizEsitMi(a, b) {
-  if (!a || !b) return false;
-  if (a.kok !== b.kok || a.lemma !== b.lemma || a.tur !== b.tur) return false;
-  if (a.ekler.length !== b.ekler.length) return false;
-  for (let i = 0; i < a.ekler.length; i++) {
-    if (a.ekler[i].kimlik !== b.ekler[i].kimlik || a.ekler[i].yuzey !== b.ekler[i].yuzey) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function yedekAramaTerimi(metin) {
-  const kesmesiz = metin.replace(/['’].*$/, "");
-  return (kesmesiz || metin).toLocaleLowerCase("tr-TR")
-    .replace(/â/g, "a").replace(/î/g, "i").replace(/û/g, "u");
-}
-
-function parcaSecimliKok(p) {
-  if (p.tur !== "kelime" && p.tur !== "sayi") return null;
-  if (p.secim) return p.secim.kok;
-  return p.yedek_kok || yedekAramaTerimi(p.metin);
-}
-
-function parcaTumKokler(p) {
-  if (p.tur !== "kelime" && p.tur !== "sayi") return [];
-  if (!p.adaylar || p.adaylar.length === 0) {
-    return p.yedek_kokler && p.yedek_kokler.length > 0
-      ? [...p.yedek_kokler]
-      : [p.yedek_kok || yedekAramaTerimi(p.metin)];
-  }
-  const kume = new Set();
-  for (const a of p.adaylar) kume.add(a.kok);
-  return [...kume];
-}
-
-function sureBicimle(ms) {
-  if (ms < 1) return `${Math.max(1, Math.round(ms * 1000))} µs`;
-  return `${ms.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ms`;
-}
-
-function baytBicimle(bayt) {
-  const mb = bayt / (1024 * 1024);
-  if (mb >= 1) return `${mb.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB`;
-  return `${Math.round(bayt / 1024)} KB`;
-}
-
-function esnekKipAyarla(yeniDeger) {
-  esnekKip = Boolean(yeniDeger);
-  esnekAnahtar.setAttribute("aria-checked", esnekKip ? "true" : "false");
-}
-
-function ozelSozluguUygula(yenile = true) {
-  if (!cozumleyici) return;
-  cozumleyici.sozlukSifirla();
-  const hamSatirlar = ozelSozlukGirdi.value;
-  const doluSatirlar = hamSatirlar
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !s.startsWith("#"));
-  const eklenen = doluSatirlar.length > 0 ? cozumleyici.sozlukEkle(hamSatirlar) : 0;
-  const toplam = cozumleyici.kokSayisi;
-
-  if (doluSatirlar.length === 0) {
-    ozelSozlukDurum.textContent = "özel kök yok";
-  } else if (eklenen > 0) {
-    ozelSozlukDurum.textContent = `${doluSatirlar.length} satır · +${eklenen} yeni kök etkin`;
-  } else {
-    ozelSozlukDurum.textContent = `${doluSatirlar.length} satır (yerleşik sözlükte mevcut)`;
-  }
-
-  const ekBilgi = eklenen > 0
-    ? `(+${eklenen} özel · ${yuklemeMsYuvarlak} ms)`
-    : `(${yuklemeMsYuvarlak} ms)`;
-  rozetSozluk.innerHTML = `Sözlük: <strong>${toplam.toLocaleString("tr-TR")} kök</strong> ${ekBilgi}`;
-
-  aramaIndeksiniKur();
-  if (yenile) {
-    canliAramayiYenile();
-    gorunumuYenile(true);
-  }
-}
-
-function okumaKartiOlustur(analiz, secildiMi) {
-  const kart = oge("div", secildiMi ? "okuma-karti secilen-kart" : "okuma-karti");
-  const ust = oge("div", "okuma-ust");
-  const kokTurYazi = turEtiketi(analiz.tur);
-  const sonTurYazi = analiz.son_tur && analiz.son_tur !== analiz.tur
-    ? `${kokTurYazi} → ${turEtiketi(analiz.son_tur)}`
-    : kokTurYazi;
-  const solEtiket = analiz.lemma && analiz.lemma !== analiz.kok
-    ? `${sonTurYazi} · sözlük: ${analiz.lemma}`
-    : sonTurYazi;
-  ust.append(oge("span", "tur-etiketi", solEtiket));
-  if (secildiMi) {
-    ust.append(oge("span", "secim-etiketi", "BAĞLAMSAL SEÇİM"));
-  }
-  kart.append(ust);
-
-  const zincir = oge("div", "bicimbirim-zinciri");
-  const kokKutu = oge("span", "bicim-kutu kok-kutu");
-  kokKutu.append(oge("span", "bicim-yuzey", analiz.kok), oge("span", "bicim-ad", "kök"));
-  zincir.append(kokKutu);
-
-  for (const ek of analiz.ekler) {
-    zincir.append(oge("span", "zincir-arti", "+"));
-    const ekKutu = oge("span", "bicim-kutu ek-kutu");
-    const aciklama = EK_AD[ek.kimlik] ? `${ek.kimlik} · ${EK_AD[ek.kimlik]}` : ek.kimlik;
-    ekKutu.append(
-      oge("span", "bicim-yuzey", ek.yuzey || "∅"),
-      oge("span", "bicim-ad", aciklama)
-    );
-    zincir.append(ekKutu);
-  }
-
-  kart.append(zincir);
-  return kart;
-}
-
-function paneliGuncelle(parca, kullaniciActi = false) {
-  if (!parca) {
-    panelKelime.textContent = "—";
-    panelKonum.textContent = "İncelemek için metin girin";
-    panelIcerik.replaceChildren(oge("p", "panel-not", "Henüz çözümlenecek parça yok."));
-    incelemePaneli.classList.remove("cekmecede-acik");
-    return;
-  }
-
-  panelKelime.textContent = parca.metin;
-  panelKonum.textContent = `${PARCA_TUR_AD[parca.tur] || parca.tur} · karakter [${parca.bas}..${parca.son}] · ${parca.adaylar.length} aday`;
-
-  const parcalar = [];
-  if (parca.tur === "noktalama" || parca.tur === "adres") {
-    const bilgi = parca.tur === "adres"
-      ? "Bağlantı, e-posta veya etiket parçası bölütleyici tarafından bütün olarak korunur; morfolojik ek çözümlemesine sokulmaz."
-      : "Noktalama işareti cümle sınırını ve bağlamsal komşuluk penceresini belirler; arama indeksine eklenmez.";
-    parcalar.push(oge("p", "panel-not", bilgi));
-  } else if (parca.adaylar.length === 0) {
-    const yedek = parca.yedek_kok || yedekAramaTerimi(parca.metin);
-    const ekYedekler = parca.yedek_kokler && parca.yedek_kokler.length > 1
-      ? ` (iki aşamalı indeks adayları: ${parca.yedek_kokler.map((k) => `"${k}"`).join(", ")})`
-      : "";
-    parcalar.push(
-      oge(
-        "p",
-        "panel-not",
-        `Bu biçim sözlükte veya Zemberek 0.17.1 morfotaktik geçişlerinde yer almıyor. Arama indeksinde veri kaybı olmaması için yüksek kesinlikli OOV yedek kökü ("${yedek}")${ekYedekler} terim olarak korunur.`
-      )
-    );
-  } else {
-    if (parca.secim) {
-      parcalar.push(oge("div", "okuma-grup-baslik", "Seçilen Çözümleme"));
-      parcalar.push(okumaKartiOlustur(parca.secim, true));
-    }
-    const digerler = parca.adaylar.filter((a) => !analizEsitMi(a, parca.secim));
-    if (digerler.length > 0) {
-      parcalar.push(oge("div", "okuma-grup-baslik", `Diğer Olası Okumalar (${digerler.length})`));
-      for (const aday of digerler) {
-        parcalar.push(okumaKartiOlustur(aday, false));
-      }
-    } else {
-      parcalar.push(oge("p", "panel-not", "Bu parça için tek morfolojik okuma üretildi (belirsizlik yok)."));
-    }
-  }
-
-  panelIcerik.replaceChildren(...parcalar);
-  if (kullaniciActi && window.matchMedia("(max-width: 920px)").matches) {
-    incelemePaneli.classList.add("cekmecede-acik");
-  }
-}
-
-function indeksSeridiniCiz(tumParcalar) {
-  const secimliKume = new Set();
-  const tumKume = new Set();
-
-  for (const p of tumParcalar) {
-    const sk = parcaSecimliKok(p);
-    if (sk) secimliKume.add(sk);
-    for (const k of parcaTumKokler(p)) tumKume.add(k);
-  }
-
-  const secimliDizi = [...secimliKume];
-  const ekAdayDizi = [...tumKume].filter((k) => !secimliKume.has(k));
-
-  if (aktifTerimFiltresi && !tumKume.has(aktifTerimFiltresi)) {
-    aktifTerimFiltresi = null;
-  }
-
-  secimliSayac.textContent = `${secimliDizi.length} tekil kök`;
-  cokluSayac.textContent = ekAdayDizi.length
-    ? `+${ekAdayDizi.length} elenen aday kök`
-    : "ek aday yok";
-
-  filtreDurum.textContent = aktifTerimFiltresi
-    ? `Filtre: "${aktifTerimFiltresi}" (kaldırmak için tekrar tıklayın)`
-    : "Terime tıklayarak eşleşen kelimeleri vurgulayın";
-
-  if (secimliDizi.length === 0) {
-    secimliTerimler.replaceChildren(oge("span", "terim-bos", "Arama terimi yok"));
-  } else {
-    secimliTerimler.replaceChildren(...secimliDizi.map((kok) => {
-      const b = oge("button", "terim-etiketi", kok);
-      b.type = "button";
-      if (aktifTerimFiltresi === kok) b.classList.add("aktif");
-      b.addEventListener("click", () => {
-        aktifTerimFiltresi = aktifTerimFiltresi === kok ? null : kok;
-        gorunumuYenile(false);
-      });
-      return b;
-    }));
-  }
-
-  if (ekAdayDizi.length === 0) {
-    cokluTerimler.replaceChildren(oge("span", "terim-bos", "Tüm adaylar seçilen köklerle örtüşüyor"));
-  } else {
-    cokluTerimler.replaceChildren(...ekAdayDizi.map((kok) => {
-      const b = oge("button", "terim-etiketi fazla-kok", `+${kok}`);
-      b.type = "button";
-      if (aktifTerimFiltresi === kok) b.classList.add("aktif");
-      b.addEventListener("click", () => {
-        aktifTerimFiltresi = aktifTerimFiltresi === kok ? null : kok;
-        gorunumuYenile(false);
-      });
-      return b;
-    }));
-  }
-}
-
-function gorunumuYenile(yenidenCozumle = true) {
-  if (!cozumleyici) return;
-
-  const metin = girdi.value;
-  for (const dugme of document.querySelectorAll(".ornek-dugme")) {
-    dugme.setAttribute("aria-pressed", dugme.dataset.metin === metin ? "true" : "false");
-  }
-
-  let sureMs = 0;
-  if (yenidenCozumle) {
-    const t0 = performance.now();
-    sonVeri = cozumleyici.metin(metin, { esnek: esnekKip });
-    sureMs = performance.now() - t0;
-    if (sureMs < 1 && metin.length > 0 && metin.length <= 400) {
-      let tekrar = 0;
-      const tOlc = performance.now();
-      while (tekrar < 12 && performance.now() - tOlc < 2) {
-        cozumleyici.metin(metin, { esnek: esnekKip });
-        tekrar++;
-      }
-      const gecen = performance.now() - tOlc;
-      if (gecen > 0 && tekrar > 0) sureMs = gecen / tekrar;
-    }
-    rozetSure.innerHTML = `Çözümleme: <strong>${sureBicimle(sureMs)}</strong>`;
-  }
-
-  const tumParcalar = [];
-  for (let ci = 0; ci < sonVeri.cumleler.length; ci++) {
-    for (let pi = 0; pi < sonVeri.cumleler[ci].parcalar.length; pi++) {
-      const p = sonVeri.cumleler[ci].parcalar[pi];
-      tumParcalar.push({ ...p, anahtar: `${ci}:${pi}` });
-    }
-  }
-
-  const kelimeSayisi = tumParcalar.filter((p) => p.tur === "kelime" || p.tur === "sayi").length;
-  const belirsizSayisi = tumParcalar.filter((p) => p.adaylar.length > 1).length;
-  const kipEtiket = esnekKip ? " · ASCII/esnek kip açık" : "";
-  metinOzet.textContent = `${sonVeri.cumleler.length} cümle · ${kelimeSayisi} sözcük/sayı · ${belirsizSayisi} çok adaylı belirsiz sözcük${kipEtiket}`;
-
-  indeksSeridiniCiz(tumParcalar);
-
-  if (tumParcalar.length === 0) {
-    seciliAnahtar = null;
-    cumleListesi.replaceChildren(oge("div", "bos-durum", "Çözümlemek için yukarıya Türkçe bir kelime veya cümle yazın."));
-    paneliGuncelle(null);
-    return;
-  }
-
-  let seciliParca = tumParcalar.find((p) => p.anahtar === seciliAnahtar);
-  if (!seciliParca) {
-    seciliParca = tumParcalar.find((p) => p.adaylar.length > 1 && p.secim && p.secim.ekler.length > 0)
-      || tumParcalar.find((p) => p.adaylar.length > 1)
-      || tumParcalar.find((p) => p.tur === "kelime" || p.tur === "sayi")
-      || tumParcalar[0];
-    seciliAnahtar = seciliParca.anahtar;
-  }
-
-  const cumleDugumleri = sonVeri.cumleler.map((cumle, ci) => {
-    const kutu = oge("div", "cumle-kutu");
-    if (sonVeri.cumleler.length > 1) {
-      kutu.append(oge("div", "cumle-meta", `Cümle ${ci + 1} · karakter [${cumle.bas}..${cumle.son}]`));
-    }
-    const akis = oge("div", "parca-akisi");
-
-    cumle.parcalar.forEach((p, pi) => {
-      const anahtar = `${ci}:${pi}`;
-      if (p.tur === "noktalama") {
-        const nok = oge("button", "noktalama-tasi", p.metin);
-        nok.type = "button";
-        if (seciliAnahtar === anahtar) nok.classList.add("secili");
-        nok.addEventListener("click", () => {
-          seciliAnahtar = anahtar;
-          gorunumuYenile(false);
-          paneliGuncelle({ ...p, anahtar }, true);
-        });
-        akis.append(nok);
-        return;
-      }
-
-      const tas = oge("button", "kelime-tasi");
-      tas.type = "button";
-      if (seciliAnahtar === anahtar) tas.classList.add("secili");
-      if (aktifTerimFiltresi && parcaTumKokler(p).includes(aktifTerimFiltresi)) {
-        tas.classList.add("terim-eslesti");
-      }
-
-      const ustSatir = oge("span", "yuzey-satir");
-      ustSatir.append(oge("span", "yuzey-metin", p.metin));
-      if (p.adaylar.length > 1) {
-        ustSatir.append(oge("span", "aday-sayisi", `${p.adaylar.length}`));
-      }
-      tas.append(ustSatir);
-
-      const altSatir = oge("span", "alt-cozum");
-      if (p.tur === "adres") {
-        altSatir.append(oge("span", "alt-yok", "adres"));
-      } else if (p.secim) {
-        altSatir.append(oge("span", "alt-kok", p.secim.kok));
-        for (const ek of p.secim.ekler) {
-          if (!ek.yuzey) continue;
-          altSatir.append(oge("span", "alt-arti", "+"), oge("span", "alt-ek", ek.yuzey));
-        }
-      } else {
-        altSatir.append(oge("span", "alt-yok", "sözlük dışı"));
-      }
-      tas.append(altSatir);
-
-      tas.addEventListener("click", () => {
-        seciliAnahtar = anahtar;
-        gorunumuYenile(false);
-        paneliGuncelle({ ...p, anahtar }, true);
-      });
-
-      akis.append(tas);
-    });
-
-    kutu.append(akis);
-    return kutu;
-  });
-
-  cumleListesi.replaceChildren(...cumleDugumleri);
-  paneliGuncelle(seciliParca, false);
-}
-
-function cumleyiTezgahtaAc(metin, esnek = false) {
-  girdi.value = metin;
-  esnekKipAyarla(esnek);
-  seciliAnahtar = null;
-  aktifTerimFiltresi = null;
-  gorunumuYenile(true);
-  girdi.scrollIntoView({ behavior: "smooth", block: "center" });
-}
-
-function aramaIndeksiniKur() {
-  if (!cozumleyici) return;
-  indekslenenBelgeler = ARAMA_BELGELERI.map((belge) => {
-    const basit = basitKelimeAkisi(belge.metin);
-    const duzKume = new Set(basit.map((t) => t.duz));
-    const snowballKume = new Set(basit.map((t) => t.snowball));
-
-    const veri = cozumleyici.metin(belge.metin);
-    const kokekTokenlar = [];
-    const kokekKume = new Set();
-    for (const cumle of veri.cumleler) {
-      for (const p of cumle.parcalar) {
-        const kok = parcaSecimliKok(p);
-        if (!kok) continue;
-        kokekKume.add(kok);
-        kokekTokenlar.push({
-          yuzey: p.metin,
-          bas: p.bas,
-          son: p.son,
-          kok,
-          bolutleme: p.secim ? p.secim.bolutleme : `OOV→${kok}`
-        });
-      }
-    }
-    return {
-      ...belge,
-      basit,
-      duzKume,
-      snowballKume,
-      kokekTokenlar,
-      kokekKume
-    };
-  });
-
-  havuzListesi.replaceChildren(...indekslenenBelgeler.map((b) => {
-    const satir = oge("div", "havuz-satir");
-    const sol = oge("span");
-    sol.append(oge("strong", "belge-no", `${b.no} · `), document.createTextNode(b.metin));
-    const dugme = oge("button", "tezgaha-gonder", "Tezgâhta aç");
-    dugme.type = "button";
-    dugme.addEventListener("click", () => cumleyiTezgahtaAc(b.metin, false));
-    satir.append(sol, dugme);
-    return satir;
-  }));
-}
-
-function vurguluMetinOlustur(metin, araliklar) {
-  const kapsul = oge("div", "belge-vurgulu");
-  if (!araliklar || araliklar.length === 0) {
-    kapsul.textContent = metin;
-    return kapsul;
-  }
-  const sirali = [...araliklar].sort((a, b) => a.bas - b.bas);
-  const karakterler = Array.from(metin);
-  let imlec = 0;
-  for (const { bas, son } of sirali) {
-    if (bas < imlec) continue;
-    if (bas > imlec) {
-      kapsul.append(document.createTextNode(karakterler.slice(imlec, bas).join("")));
-    }
-    kapsul.append(oge("mark", "", karakterler.slice(bas, son).join("")));
-    imlec = son;
-  }
-  if (imlec < karakterler.length) {
-    kapsul.append(document.createTextNode(karakterler.slice(imlec).join("")));
-  }
-  return kapsul;
-}
-
-function terimSatiriCiz(hedef, onEk, ciftler) {
-  if (ciftler.length === 0) {
-    hedef.replaceChildren(oge("span", "", "Sorgu boş"));
-    return;
-  }
-  const dugumler = [oge("span", "", onEk)];
-  for (const { yuzey, kok } of ciftler) {
-    const yazi = yuzey === kok ? kok : `${yuzey} → ${kok}`;
-    dugumler.push(document.createTextNode(" "), oge("span", "sorgu-kok-etiket", yazi));
-  }
-  hedef.replaceChildren(...dugumler);
-}
-
-function sutunSonuclariniCiz(listeHedef, skorHedef, sonuclar, ilgiliKume, kokekSutunuMu = false) {
-  const dogruSayi = ilgiliKume
-    ? sonuclar.filter((s) => ilgiliKume.has(s.belge.no)).length
-    : sonuclar.length;
-  const yanlisSayi = ilgiliKume ? sonuclar.length - dogruSayi : 0;
-
-  skorHedef.className = "arama-skor";
-  if (ilgiliKume) {
-    const beklenen = ilgiliKume.size;
-    if (yanlisSayi > 0) {
-      skorHedef.textContent = `${dogruSayi}/${beklenen} doğru · ${yanlisSayi} yanlış`;
-      skorHedef.classList.add("arama-skor-uyari");
-    } else if (dogruSayi === beklenen && beklenen > 0) {
-      skorHedef.textContent = `${dogruSayi}/${beklenen} eşleşme`;
-      skorHedef.classList.add("arama-skor-tam");
-    } else {
-      skorHedef.textContent = `${dogruSayi}/${beklenen} eşleşme`;
-      if (dogruSayi === 0) skorHedef.classList.add("arama-skor-uyari");
-    }
-  } else {
-    skorHedef.textContent = `${sonuclar.length} eşleşme`;
-    if (kokekSutunuMu && sonuclar.length > 0) skorHedef.classList.add("arama-skor-tam");
-  }
-
-  if (sonuclar.length === 0) {
-    listeHedef.replaceChildren(oge("div", "arama-bos", "Eşleşen belge bulunamadı."));
-    return;
-  }
-
-  listeHedef.replaceChildren(...sonuclar.map(({ belge, araliklar, ipucu }) => {
-    const yanlisMi = Boolean(ilgiliKume && !ilgiliKume.has(belge.no));
-    const kart = oge("div", yanlisMi ? "arama-belge-karti yanlis-eslesme" : "arama-belge-karti");
-
-    const ust = oge("div", "arama-belge-ust");
-    ust.append(oge("span", "belge-no", belge.no));
-    if (yanlisMi) {
-      ust.append(oge("span", "yanlis-rozet", "YANLIŞ POZİTİF"));
-    }
-    kart.append(ust);
-    kart.append(vurguluMetinOlustur(belge.metin, araliklar));
-
-    const alt = oge("div", "belge-kok-ipucu");
-    alt.append(oge("span", "", ipucu));
-    const dugme = oge("button", "tezgaha-gonder", "Tezgâhta incele");
-    dugme.type = "button";
-    dugme.addEventListener("click", () => cumleyiTezgahtaAc(belge.metin, false));
-    alt.append(dugme);
-    kart.append(alt);
-    return kart;
-  }));
-}
-
-function canliAramayiYenile() {
-  if (!cozumleyici || indekslenenBelgeler.length === 0) return;
-  const hamSorgu = aramaGirdi.value;
-  const temizSorgu = hamSorgu.trim();
-
-  const hazirKayit = HAZIR_SORGULAR.find((h) => h.sorgu === temizSorgu) || null;
-  for (const cip of hazirSorgularKutu.querySelectorAll(".sorgu-cip")) {
-    cip.setAttribute("aria-pressed", cip.dataset.sorgu === temizSorgu ? "true" : "false");
-  }
-
-  aramaNotu.textContent = hazirKayit
-    ? hazirKayit.not
-    : (temizSorgu
-      ? "Özel sorgu: Düz kelime eşleşmesi, Tantivy Snowball 3.1.1 Türkçe kök kesicisi ve kokek (seçimli + ASCII esnek + OOV yedek kök) canlı karşılaştırılıyor."
-      : "Karşılaştırmak için yukarıdan hazır bir sorgu seçin veya kutuya Türkçe / ASCII bir arama ifadesi yazın.");
-
-  const ilgiliKume = hazirKayit ? new Set(hazirKayit.ilgili) : null;
-
-  const basitSorgu = basitKelimeAkisi(temizSorgu);
-  const duzSorguCiftler = basitSorgu.map((t) => ({ yuzey: t.yuzey, kok: t.duz }));
-  const sbSorguCiftler = basitSorgu.map((t) => ({ yuzey: t.yuzey, kok: t.snowball }));
-
-  const t0 = performance.now();
-  const kokekSorguVeri = temizSorgu ? cozumleyici.metin(temizSorgu, { esnek: true }) : { cumleler: [] };
-  const kokekSorguCiftler = [];
-  for (const c of kokekSorguVeri.cumleler) {
-    for (const p of c.parcalar) {
-      const kok = parcaSecimliKok(p);
-      if (kok) kokekSorguCiftler.push({ yuzey: p.metin, kok });
-    }
-  }
-
-  const duzAranan = [...new Set(duzSorguCiftler.map((x) => x.kok))];
-  const sbAranan = [...new Set(sbSorguCiftler.map((x) => x.kok))];
-  const kokekAranan = [...new Set(kokekSorguCiftler.map((x) => x.kok))];
-
-  const duzSonuclar = [];
-  const sbSonuclar = [];
-  const kokekSonuclar = [];
-
-  if (duzAranan.length > 0) {
-    for (const b of indekslenenBelgeler) {
-      if (duzAranan.every((k) => b.duzKume.has(k))) {
-        const eslesen = b.basit.filter((t) => duzAranan.includes(t.duz));
-        duzSonuclar.push({
-          belge: b,
-          araliklar: eslesen.map((t) => ({ bas: Array.from(b.metin.slice(0, t.bas)).length, son: Array.from(b.metin.slice(0, t.son)).length })),
-          ipucu: eslesen.map((t) => t.duz).join(", ")
-        });
-      }
-    }
-  }
-
-  if (sbAranan.length > 0) {
-    for (const b of indekslenenBelgeler) {
-      if (sbAranan.every((k) => b.snowballKume.has(k))) {
-        const eslesen = b.basit.filter((t) => sbAranan.includes(t.snowball));
-        sbSonuclar.push({
-          belge: b,
-          araliklar: eslesen.map((t) => ({ bas: Array.from(b.metin.slice(0, t.bas)).length, son: Array.from(b.metin.slice(0, t.son)).length })),
-          ipucu: eslesen.map((t) => `${t.yuzey} → ${t.snowball}`).join(" · ")
-        });
-      }
-    }
-  }
-
-  if (kokekAranan.length > 0) {
-    for (const b of indekslenenBelgeler) {
-      if (kokekAranan.every((k) => b.kokekKume.has(k))) {
-        const eslesen = b.kokekTokenlar.filter((t) => kokekAranan.includes(t.kok));
-        kokekSonuclar.push({
-          belge: b,
-          araliklar: eslesen.map((t) => ({ bas: t.bas, son: t.son })),
-          ipucu: eslesen.map((t) => `${t.yuzey} → ${t.bolutleme}`).join(" · ")
-        });
-      }
-    }
-  }
-  let aramaSureMs = performance.now() - t0;
-  if (aramaSureMs <= 1.05 && temizSorgu.length > 0 && temizSorgu.length <= 200) {
-    let tekrar = 0;
-    const tOlc = performance.now();
-    while (tekrar < 250 && performance.now() - tOlc < 2.5) {
-      const v = cozumleyici.metin(temizSorgu, { esnek: true });
-      for (const b of indekslenenBelgeler) {
-        kokekAranan.every((k) => b.kokekKume.has(k));
-      }
-      if (!v) break;
-      tekrar++;
-    }
-    const gecen = performance.now() - tOlc;
-    if (gecen > 0 && tekrar > 0) aramaSureMs = gecen / tekrar;
-  }
-  rozetAramaSure.innerHTML = temizSorgu
-    ? `Sorgu: <strong>${sureBicimle(aramaSureMs)}</strong>`
-    : `Sorgu: <strong>—</strong>`;
-
-  terimSatiriCiz(terimDuz, "Terim:", duzSorguCiftler);
-  terimSatiriCiz(terimSnowball, "Kesim:", sbSorguCiftler);
-  terimSatiriCiz(terimKokek, "Kök:", kokekSorguCiftler);
-
-  sutunSonuclariniCiz(listeDuz, skorDuz, duzSonuclar, ilgiliKume, false);
-  sutunSonuclariniCiz(listeSnowball, skorSnowball, sbSonuclar, ilgiliKume, false);
-  sutunSonuclariniCiz(listeKokek, skorKokek, kokekSonuclar, ilgiliKume, true);
-}
-
-for (const h of HAZIR_SORGULAR) {
-  const cip = oge("button", "sorgu-cip");
-  cip.type = "button";
-  cip.dataset.sorgu = h.sorgu;
-  cip.append(oge("span", "", h.sorgu), oge("span", "sorgu-cip-etiket", `· ${h.etiket}`));
-  cip.addEventListener("click", () => {
-    aramaGirdi.value = h.sorgu;
-    canliAramayiYenile();
-  });
-  hazirSorgularKutu.append(cip);
-}
-
-aramaGirdi.addEventListener("input", () => canliAramayiYenile());
-
-const orneklerKutu = $("#ornekler");
-for (const ornek of ORNEKLER) {
-  const b = oge("button", "ornek-dugme", ornek.etiket);
-  b.type = "button";
-  b.dataset.metin = ornek.metin;
-  b.addEventListener("click", () => {
-    girdi.value = ornek.metin;
-    esnekKipAyarla(Boolean(ornek.esnek));
-    if (ornek.ozelAc) {
-      ozelSozlukBolumu.open = true;
-      if (!ozelSozlukGirdi.value.trim()) {
-        ozelSozlukGirdi.value = "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]";
-        ozelSozluguUygula(false);
-      }
-    }
-    seciliAnahtar = null;
-    aktifTerimFiltresi = null;
-    gorunumuYenile(true);
-  });
-  orneklerKutu.append(b);
-}
-
-esnekAnahtar.addEventListener("click", () => {
-  esnekKipAyarla(!esnekKip);
-  gorunumuYenile(true);
-});
-
-$("#sozluk-uygula").addEventListener("click", () => {
-  ozelSozluguUygula(true);
-});
-
-$("#sozluk-sifirla").addEventListener("click", () => {
-  ozelSozlukGirdi.value = "";
-  ozelSozluguUygula(true);
-});
-
-ozelSozlukGirdi.addEventListener("input", () => {
-  clearTimeout(sozlukZamanlayici);
-  sozlukZamanlayici = setTimeout(() => ozelSozluguUygula(true), 140);
-});
-
-$("#temizle-dugme").addEventListener("click", () => {
-  girdi.value = "";
-  seciliAnahtar = null;
-  aktifTerimFiltresi = null;
-  gorunumuYenile(true);
-  girdi.focus();
-});
-
-$("#panel-kapat").addEventListener("click", () => {
-  incelemePaneli.classList.remove("cekmecede-acik");
-});
-
-document.addEventListener("keydown", (olay) => {
-  if (olay.key === "Escape") {
-    incelemePaneli.classList.remove("cekmecede-acik");
-  }
-});
-
-$("#tema-dugme").addEventListener("click", () => {
-  const kok = document.documentElement;
-  const sistemKoyu = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const mevcut = kok.getAttribute("data-tema");
-  const simdiKoyu = mevcut ? mevcut === "koyu" : sistemKoyu;
-  kok.setAttribute("data-tema", simdiKoyu ? "acik" : "koyu");
-});
-
-girdi.addEventListener("input", () => gorunumuYenile(true));
-
-try {
-  const t0 = performance.now();
-  const yanit = await fetch("kokek_wasm.wasm");
-  if (!yanit.ok) throw new Error(`HTTP ${yanit.status}`);
-  const tampon = await yanit.arrayBuffer();
-  cozumleyici = await yukle(tampon);
-  yuklemeMsYuvarlak = Math.round(performance.now() - t0);
-
-  rozetWasm.innerHTML = `WASM: <strong>${baytBicimle(tampon.byteLength)}</strong>`;
-  ozelSozluguUygula(false);
-  canliAramayiYenile();
-  gorunumuYenile(true);
-} catch (hata) {
-  rozetWasm.innerHTML = `WASM: <strong>yüklenemedi</strong>`;
-  metinOzet.textContent = `kokek_wasm.wasm yüklenemedi (${hata.message}). Dizin bir HTTP sunucusu üzerinden sunulmalıdır.`;
-}
-</script>
+      var gozlemci = new IntersectionObserver(
+        function (kayitlar) {
+          for (var j = 0; j < kayitlar.length; j++) {
+            if (kayitlar[j].isIntersecting) {
+              kayitlar[j].target.classList.add("is-in");
+              gozlemci.unobserve(kayitlar[j].target);
+            }
+          }
+        },
+        { threshold: 0.05, rootMargin: "0px 0px 120px 0px" }
+      );
+      for (var k = 0; k < ogeler.length; k++) gozlemci.observe(ogeler[k]);
+    })();
+  </script>
+  <script type="module" src="./tezgah.js"></script>
 </body>
 </html>

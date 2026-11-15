@@ -1,0 +1,2493 @@
+/**
+ * kokek etkileşimli vitrin motoru (sıfır bağımlılık, ES modülü).
+ * Bileşenler:
+ * 1. Hero canlı kelime kök+ek ayırıcı ("One live thing")
+ * 2. Canlı 3'lü Türkçe belge araması (Düz vs. Snowball 3.1.1 vs. kokek Seçimli + ASCII Esnek)
+ * 3. Cümle/parça morfoloji tezgâhı, bağlamsal seçim, esnek kip ve özel sözlük (.dict)
+ * 4. Hızlı başlangıç kod sekmeleri (ARIA tablist, ok tuşları) ve panoya kopyalama
+ *
+ * Lisans: MIT OR Apache-2.0
+ */
+
+import { load, yukle } from "./kokek.js";
+
+export const HERO_ORNEKLER = [
+  "kitaplarımızdan",
+  "kulaklığım",
+  "okuyamadıklarımızdan",
+  "gönlümüzden",
+  "isiktan",
+  "Dockerdan"
+];
+
+export const VARSAYILAN_OZEL_SOZLUK = "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]";
+
+export const ORNEKLER = [
+  {
+    etiket: "Bağlamsal belirsizlik",
+    metin: "Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.",
+    esnek: false
+  },
+  {
+    etiket: "Yapım-koruyan gövde",
+    metin: "Gözlükçüler yeni kulaklığımı ve kitaplığımızda biriken okuyucuların notlarını inceledi.",
+    esnek: false,
+    indeksBirimi: "govde"
+  },
+  {
+    etiket: "Kök çakışmaları",
+    metin: "Yüzü güldü ama yüz metre yüzdü; kazı alanında kazlar vardı.",
+    esnek: false
+  },
+  {
+    etiket: "Uzun türetim ve ses olayları",
+    metin: "Kitaplarını okuyamadıklarımızdanmışsınız, gönlümüzdekileri bilemediniz.",
+    esnek: false
+  },
+  {
+    etiket: "Klavye / ASCII hoşgörüsü",
+    metin: "Ogrencilerimiz sirketin yeni urun fiyatlari listesini inceledi, kitabini isikta okudu.",
+    esnek: true
+  },
+  {
+    etiket: "Özel sözlük + ASCII",
+    metin: "Docker, Togg ve Labra ekipleri sirketin yanitlarini inceledi.",
+    esnek: true,
+    ozelAc: true
+  }
+];
+
+export const EK_AD = {
+  A1sg: "1. tekil kişi", A2sg: "2. tekil kişi", A3sg: "3. tekil",
+  A1pl: "1. çoğul kişi", A2pl: "2. çoğul kişi", A3pl: "çoğul (-lAr)",
+  P1sg: "iyelik 1. tekil", P2sg: "iyelik 2. tekil", P3sg: "iyelik 3. tekil",
+  P1pl: "iyelik 1. çoğul", P2pl: "iyelik 2. çoğul", P3pl: "iyelik 3. çoğul", Pnon: "iyeliksiz",
+  Nom: "yalın hâl", Acc: "belirtme hâli", Dat: "yönelme hâli", Loc: "bulunma hâli",
+  Abl: "ayrılma hâli", Gen: "tamlayan hâli", Ins: "vasıta hâli", Equ: "eşitlik (-cA)",
+  Past: "görülen geçmiş", Narr: "duyulan geçmiş", Fut: "gelecek zaman", Aor: "geniş zaman",
+  Prog1: "şimdiki (-Iyor)", Prog2: "şimdiki (-mAktA)", Opt: "istek kipi", Desr: "dilek-şart",
+  Cond: "şart (-sA)", Neces: "gereklilik (-mAlI)", Imp: "emir kipi", Cop: "bildirme (-dIr)",
+  Neg: "olumsuzluk", Unable: "yetersizlik (-AmA)", Able: "yeterlik (-Abil)",
+  Caus: "ettirgen", Pass: "edilgen", Pres: "ek-fiil geniş",
+  PastPart: "sıfat-fiil (-dIk)", FutPart: "sıfat-fiil (-AcAk)", PresPart: "sıfat-fiil (-An)",
+  AorPart: "sıfat-fiil (-Ir)", NarrPart: "sıfat-fiil (-mIş)",
+  Inf1: "isim-fiil (-mAk)", Inf2: "isim-fiil (-mA)", Inf3: "isim-fiil (-Iş)",
+  When: "ulaç (-IncA)", ByDoingSo: "ulaç (-ArAk)", While: "ulaç (-kEn)",
+  AfterDoingSo: "ulaç (-Ip)", WithoutHavingDoneSo: "ulaç (-mAdAn)",
+  WithoutBeingAbleToHaveDoneSo: "ulaç (-AmAdAn)", AsLongAs: "ulaç (-dIkçA)",
+  SinceDoingSo: "ulaç (-AlI)", AsIf: "gibi (-cAsInA)", Adamantly: "ulaç (-AsIyA)",
+  Become: "isimden fiil (-lAş)", Acquire: "isimden fiil (-lAn)",
+  Ness: "isim yapım (-lIk)", With: "sıfat yapım (-lI)", Without: "sıfat yapım (-sIz)",
+  Rel: "ilgi eki (-ki)", Related: "ilişki (-sAl)", Agt: "meslek/eden (-cI)",
+  Dim: "küçültme (-cIk)", JustLike: "benzerlik (-ImsI)", FeelLike: "istek (-sI)",
+  Ly: "zarf yapım (-cA)", ActOf: "eylem adı", NotState: "olumsuz durum (-mAzlIk)",
+  Hastily: "tezlik (-Iver)", Stay: "sürerlik (-Akal)", Start: "başlama (-Akoy)",
+  Repeat: "tekrar (-Adur)", Almost: "yaklaşma (-Ayaz)", EverSince: "beri", Zero: "sıfır geçiş"
+};
+
+export const TUR_AD = {
+  Isim: "İsim", OzelIsim: "Özel İsim", Ozel: "Özel İsim", Kisaltma: "Kısaltma", Fiil: "Fiil",
+  Sifat: "Sıfat", Sayi: "Sayı", Zarf: "Zarf", Edat: "Edat", Soru: "Soru Eki",
+  Baglac: "Bağlaç", Unlem: "Ünlem", Belirleyici: "Belirleyici", Ikileme: "İkileme"
+};
+
+export const PARCA_TUR_AD = {
+  kelime: "kelime", sayi: "sayı", noktalama: "noktalama", adres: "adres / bağlantı"
+};
+
+export const ARAMA_BELGELERI = [
+  { no: "B01", metin: "Çocuk kütüphaneden aldığı kitabı bitiremedi, son bölümü okuyamadı." },
+  { no: "B02", metin: "Akşamları sessiz bir kitaplıkta roman okumayı çok sever." },
+  { no: "B03", metin: "Parlak ışıktan gözlerimiz kamaştı, perdeyi kapattık." },
+  { no: "B04", metin: "Gönlümüzden geçen dilek nihayet gerçek oldu." },
+  { no: "B05", metin: "Irmak bahar yağmurlarıyla taştı, eski köprüyü su bastı." },
+  { no: "B06", metin: "Doğadan ilham alan mimarlar ahşap malzeme seçti." },
+  { no: "B07", metin: "Sabah güneş erkenden doğdu, ufuk kızıla boyandı." },
+  { no: "B08", metin: "Bakanlık enerji verimliliği için kapsamlı yönetmelik yayımladı." },
+  { no: "B09", metin: "Öğrenci sınavdan önce kırılan çerçevesi yerine yeni gözlük aldı." },
+  { no: "B10", metin: "Geliştirici ekip Dockerdan konteyner imajı indirdi ve teknik podcastleri dinledi." },
+  { no: "B11", metin: "Labra'nın araştırma ekibi Toggdan gelen batarya verilerini şirketin sunucusunda inceledi." },
+  { no: "B12", metin: "Kahvaltıda petek bal vardı; tezgahtaki taze balıklar ise erkenden bitti." },
+  { no: "B13", metin: "Soğuk rüzgârdan kulaklarımız üşüdü, atkıyı sıkıca sardık." },
+  { no: "B14", metin: "Usta gözlükçüler ince camı onardı, kulaklığını masaya bıraktı." },
+  { no: "B15", metin: "Mağazamızdaki yeni ürün fiyatları yarın güncellenecek." }
+];
+
+export const HAZIR_SORGULAR = [
+  {
+    sorgu: "isiktan",
+    etiket: "ASCII + benzeşme",
+    ilgili: ["B03"],
+    not: "Türkçe klavyesiz ASCII sorgu: Snowball 'isiktan -> isikta' kesip 'ışıktan -> ışık' ile eşleştiremez (0 sonuç); kokek ses uyumu doğrulamasıyla 'ışık' kökünü bulur."
+  },
+  {
+    sorgu: "kulakligim",
+    etiket: "yapım-koruyan gövde",
+    ilgili: ["B14"],
+    onerilenKip: "govde",
+    not: "Derin Kök (kok) kipinde 'kulakligim -> kulak' indiği için B14 ('kulaklığını') yanında B13'teki 'kulaklarımız' belgesini de çeker; Yapım-Koruyan Gövde (govde) kipine geçtiğinizde 'kulaklık' korunur ve yalnız B14 eşleşir.",
+    notGovde: "Yapım-Koruyan Gövde (govde) + ASCII: Snowball 'kulakligim -> kulakligi' kesip 0 sonuç döner; Derin Kök 'kulak'a inip B13'ü ('kulaklarımız') yanlış çekerken, govde kipi yapım ekini ve k↔ğ ünsüzünü koruyarak ('kulaklık') yalnız B14'ü bulur."
+  },
+  {
+    sorgu: "okuyamadim",
+    etiket: "fiil çekimi + ASCII",
+    ilgili: ["B01", "B02"],
+    not: "Fiil yeterlik/olumsuzluk çekimi: Snowball fiil eklerini çözemediği için B02'deki 'okumayı -> okuma' çekimini kaçırır ('okumak' arandığında ise 0/2 bulur); kokek her ikisini 'oku' kökünde birleştirir."
+  },
+  {
+    sorgu: "kitap",
+    etiket: "yumuşama + yapım eki",
+    ilgili: ["B01", "B02"],
+    ilgiliGovde: ["B01"],
+    onerilenKip: "kok",
+    not: "Düz arama 'kitabı' ve 'kitaplıkta' biçimlerinin ikisini de kaçırır; Snowball yumuşamayı ('kitabı -> kitap') çözer ancak 'kitaplıkta -> kitaplık' türevini ayırır; kokek Derin Kök kipinde ikisini 'kitap'ta birleştirir, Gövde kipinde ise ayırır.",
+    notGovde: "Yapım-Koruyan Gövde (govde) kipinde 'kitaplıkta -> kitaplık' korunduğu için 'kitap' sorgusu yalnız B01'deki 'kitabı -> kitap' çekimini getirir; tüm türev ailesi için Derin Kök (kok) kipini seçin."
+  },
+  {
+    sorgu: "ırmak",
+    etiket: "büyük I -> ı",
+    ilgili: ["B05"],
+    not: "Standart Unicode küçültme (LowerCaser) cümle başındaki 'Irmak' kelimesini 'irmak' yaptığı için Snowball 'ırmak' sorgusunda 0 sonuç döner; kokek Türkçe I/ı ve İ/i dönüşümünü doğru uygular."
+  },
+  {
+    sorgu: "doğa",
+    etiket: "eş sesli tuzağı",
+    ilgili: ["B06"],
+    not: "Snowball '-a' ekini soyup ğ->k sertleştirmesiyle hem 'doğa' sorgusunu hem 'doğdu' fiilini 'dok' terimine indirir: ilgili 'Doğadan' belgesini (B06) kaçırır ve ilgisiz 'güneş doğdu' belgesini (B07) yanlış getirir!"
+  },
+  {
+    sorgu: "yeni gozluk",
+    etiket: "çok kelimeli ASCII",
+    ilgili: ["B09"],
+    not: "Çok kelimeli ASCII sorgu: Snowball 'yeni -> ye' ve 'gozluk -> gozluk' üretip 'gözlük' ile eşleşemez (0 sonuç); kokek Türkçe yüzey bağlam onarımıyla 'yeni + gözlük' seçip B09'u bulur."
+  },
+  {
+    sorgu: "gönül",
+    etiket: "ünlü düşmesi",
+    ilgili: ["B04"],
+    not: "Ünlü düşmesi: B04'teki 'Gönlümüzden' kelimesini Snowball 'gönl' gövdesine keser ve 'gönül' sorgusuyla eşleştiremez; kokek düşen dar ünlüyü onararak 'gönül' kökünü üretir."
+  },
+  {
+    sorgu: "bakanligin",
+    etiket: "ASCII yumuşama",
+    ilgili: ["B08"],
+    not: "ASCII yumuşama sorgusu: Snowball 'bakanligin -> bakanligi' kesip 'Bakanlık' belgesini kaçırır; kokek esnek kipte 'bakanlık+ın -> bakanlık' çözümlemesiyle eşleştirir."
+  },
+  {
+    sorgu: "docker",
+    etiket: "kesmesiz OOV",
+    ilgili: ["B10"],
+    not: "Sözlük dışı (OOV) teknik terim: B10'daki kesmesiz 'Dockerdan' kelimesinde kokek Zemberek cozumle() davranışını bozmadan yüksek kesinlikli OOV yedek kökü ('docker') soyar."
+  },
+  {
+    sorgu: "podcast",
+    etiket: "OOV çoğul+hâl",
+    ilgili: ["B10"],
+    not: "Sözlük dışı çoğul + belirtme eki: B10'daki 'podcastleri' kelimesi kokek OOV yedek kök yardımcısıyla 'podcast' terimine indirgenir ('claude', 'sqlite', 'vscode' gibi yalın kelimeler ise bozulmaz)."
+  },
+  {
+    sorgu: "togg",
+    etiket: "OOV son ünsüz",
+    ilgili: ["B11"],
+    not: "B11'deki 'Toggdan' kelimesinde Snowball '-dan' ekini soyduktan sonra son 'g' harfini 'u'ya çevirip 'toggu' ürettiği için 'togg' sorgusunda 0 sonuç döner; kokek 'togg' kökünü korur."
+  },
+  {
+    sorgu: "yeni urun fiyatlari",
+    etiket: "kısa ASCII eş sesli",
+    ilgili: ["B15"],
+    not: "Kısa ve diyakritiksiz ASCII sorgu: Snowball 'yeni -> ye' ve 'urun -> ur' ürettiği için 'ürün -> ür' içeren B15'i kaçırır (0 sonuç); kokek bağlamsal ASCII onarımıyla ['yeni', 'ürün', 'fiyat'] seçip B15'i bulur."
+  }
+];
+
+export const KOD_SEKMELERI = [
+  {
+    anahtar: "rust",
+    etiket: "Rust",
+    kod: `// Cargo.toml -> kokek = { version = "0.1", default-features = false }
+let mut c = kokek::Cozumleyici::new();
+c.sozluk_ekle("Docker [P:Prop]\\nTogg [P:Prop]\\nLabra [P:Prop]");
+
+for a in c.cozumle("kulaklığım") {
+    println!("{} | kök: {} | gövde: {} ({:?} -> {:?})", a.bolutleme(), a.kok, a.govde(), a.tur, a.son_tur());
+}
+
+let secilen = c.cumle(&["Kitapları", "okuyamadım", "."]); // kesin Viterbi
+assert_eq!(secilen[0].as_ref().unwrap().bolutleme(), "kitap+lar+ı");
+assert_eq!(c.govde_esnek("kulakligim"), "kulaklık");`
+  },
+  {
+    anahtar: "tantivy",
+    etiket: "Tantivy",
+    kod: `// Cargo.toml -> kokek-tantivy = "0.1"
+// Derin kök için: kokek_tantivy::kaydet(&index);
+// Yapım-koruyan gövde (kulaklığım -> kulaklık) için:
+kokek_tantivy::kaydet_govde(&index); // şemada: .set_tokenizer(kokek_tantivy::AD)
+
+let ayristirici = kokek_tantivy::sorgu_ayristirici_govde_esnek(
+    &index,
+    vec![baslik_alani, govde_alani],
+);
+let sorgu = ayristirici.parse_query("kulakligim yeni gozluk")?;`
+  },
+  {
+    anahtar: "python",
+    etiket: "Python",
+    kod: `# maturin build --release --manifest-path python/Cargo.toml
+from kokek import Analyzer  # Türkçe takma adlar da korunur: Cozumleyici, metin, kok, govde
+
+a = Analyzer(dictionary="Docker [P:Prop]\\nTogg [P:Prop]\\nLabra [P:Prop]")
+print(a.root("kulakligim", flexible=True))  # "kulak"
+print(a.stem("kulakligim", flexible=True))  # "kulaklık"
+
+bm25_govdeleri = a.search_stems_batch([
+    "Usta gözlükçüler kulaklığını masaya bıraktı.",
+    "Geliştirici ekip Dockerdan konteyner imajı indirdi.",
+])`
+  },
+  {
+    anahtar: "wasm",
+    etiket: "WASM / JS",
+    kod: `import { load } from "./kokek.js"; // Türkçe takma adlar: yukle, metin, kok, govde
+
+const a = await load("./kokek_wasm.wasm", {
+  dictionary: "Docker [P:Prop]\\nTogg [P:Prop]\\nLabra [P:Prop]",
+});
+
+console.log(a.root("kulakligim", { flexible: true })); // "kulak"
+console.log(a.stem("kulakligim", { flexible: true })); // "kulaklık"
+console.log(a.searchStems("Kulaklığını takıp kitabı okudu."));
+console.log(a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true }));`
+  }
+];
+
+/* Tantivy 0.27 SimpleTokenizer + LowerCaser + Stemmer(Language::Turkish) (Snowball 3.1.1) birebir portu */
+const SB_UNLU = new Set(["a", "e", "ı", "i", "o", "ö", "u", "ü"]);
+const SB_DAR_UNLU = new Set(["ı", "i", "u", "ü"]);
+const SB_UYUM = {
+  a: new Set(["a", "ı", "o", "u"]),
+  e: new Set(["e", "i", "ö", "ü"]),
+  ı: new Set(["a", "ı"]),
+  i: new Set(["e", "i"]),
+  o: new Set(["o", "u"]),
+  ö: new Set(["ö", "ü"]),
+  u: new Set(["o", "u"]),
+  ü: new Set(["ö", "ü"])
+};
+const sbDiz = (liste) => [...liste].sort((a, b) => b.length - a.length);
+const SB_IYELIK = sbDiz(["m", "n", "miz", "niz", "muz", "nuz", "mız", "nız", "müz", "nüz"]);
+const SB_LARI = ["leri", "ları"];
+const SB_NI = ["ni", "nu", "nı", "nü"];
+const SB_IN = ["in", "un", "ın", "ün"];
+const SB_NA = ["na", "ne"];
+const SB_DA = ["da", "ta", "de", "te"];
+const SB_NDA = ["nda", "nde"];
+const SB_DAN = ["dan", "tan", "den", "ten"];
+const SB_NDAN = ["ndan", "nden"];
+const SB_LA = ["la", "le"];
+const SB_CA = ["ca", "ce"];
+const SB_IM = ["im", "um", "ım", "üm"];
+const SB_SIN = ["sin", "sun", "sın", "sün"];
+const SB_IZ = ["iz", "uz", "ız", "üz"];
+const SB_SINIZ = ["siniz", "sunuz", "sınız", "sünüz"];
+const SB_LAR = ["lar", "ler"];
+const SB_NIZ = ["niz", "nuz", "nız", "nüz"];
+const SB_DIR = ["dir", "tir", "dur", "tur", "dır", "tır", "dür", "tür"];
+const SB_CASINA = ["casına", "cesine"];
+const SB_DI = sbDiz([
+  "di", "ti", "dik", "tik", "duk", "tuk", "dık", "tık", "dük", "tük",
+  "dim", "tim", "dum", "tum", "dım", "tım", "düm", "tüm",
+  "din", "tin", "dun", "tun", "dın", "tın", "dün", "tün",
+  "du", "tu", "dı", "tı", "dü", "tü"
+]);
+const SB_SA = sbDiz(["sa", "se", "sak", "sek", "sam", "sem", "san", "sen"]);
+const SB_MIS = ["miş", "muş", "mış", "müş"];
+const SB_YUMUSAMA = { b: "p", c: "ç", d: "t", ğ: "k" };
+
+export function snowballTurkceKok(girdi) {
+  let s = girdi;
+  let c = 0;
+  let l = s.length;
+  let lb = 0;
+  let bra = 0;
+  let ket = 0;
+
+  const kes = (yeni) => {
+    const fark = yeni.length - (ket - bra);
+    s = s.slice(0, bra) + yeni + s.slice(ket);
+    l += fark;
+    if (c >= ket) c += fark;
+    else if (c > bra) c = bra;
+    ket = bra + yeni.length;
+  };
+  const sil = () => kes("");
+  const sonek = (ek) => {
+    if (c - lb < ek.length || !s.endsWith(ek, c)) return false;
+    c -= ek.length;
+    return true;
+  };
+  const listeden = (liste) => {
+    for (const ek of liste) {
+      if (c - lb >= ek.length && s.endsWith(ek, c)) {
+        c -= ek.length;
+        return ek;
+      }
+    }
+    return null;
+  };
+  const grupGeri = (kume) => {
+    if (c <= lb || !kume.has(s[c - 1])) return false;
+    c -= 1;
+    return true;
+  };
+  const grupDisiGeri = (kume) => {
+    if (c <= lb || kume.has(s[c - 1])) return false;
+    c -= 1;
+    return true;
+  };
+  const grubaGitGeri = (kume) => {
+    while (c > lb) {
+      if (kume.has(s[c - 1])) return true;
+      c -= 1;
+    }
+    return false;
+  };
+  const unluUyumu = () => {
+    const v1 = l - c;
+    if (!grubaGitGeri(SB_UNLU)) return false;
+    const sonUnlu = s[c - 1];
+    c -= 1;
+    const beklenen = SB_UYUM[sonUnlu];
+    if (!beklenen || !grubaGitGeri(beklenen)) return false;
+    c = l - v1;
+    return true;
+  };
+  const opsiyonelUnsuz = (harf) => {
+    const v1 = l - c;
+    if (sonek(harf)) {
+      const v2 = l - c;
+      if (grupGeri(SB_UNLU)) { c = l - v2; return true; }
+    }
+    c = l - v1;
+    if (sonek(harf)) return false;
+    const v3 = l - c;
+    if (c <= lb) return false;
+    c -= 1;
+    if (!grupGeri(SB_UNLU)) return false;
+    c = l - v3;
+    return true;
+  };
+  const iyelik = () => {
+    if (!listeden(SB_IYELIK)) return false;
+    const v1 = l - c;
+    if (grupGeri(SB_DAR_UNLU)) {
+      const v2 = l - c;
+      if (grupDisiGeri(SB_UNLU)) { c = l - v2; return true; }
+    }
+    c = l - v1;
+    if (grupGeri(SB_DAR_UNLU)) return false;
+    const v3 = l - c;
+    if (c <= lb) return false;
+    c -= 1;
+    if (!grupDisiGeri(SB_UNLU)) return false;
+    c = l - v3;
+    return true;
+  };
+  const sU = () => unluUyumu() && grupGeri(SB_DAR_UNLU) && opsiyonelUnsuz("s");
+  const lArI = () => Boolean(listeden(SB_LARI));
+  const nUn = () => unluUyumu() && Boolean(listeden(SB_IN)) && opsiyonelUnsuz("n");
+  const DA = () => unluUyumu() && Boolean(listeden(SB_DA));
+  const ndA = () => unluUyumu() && Boolean(listeden(SB_NDA));
+  const yUm = () => unluUyumu() && Boolean(listeden(SB_IM)) && opsiyonelUnsuz("y");
+  const sUn = () => unluUyumu() && Boolean(listeden(SB_SIN));
+  const yUz = () => unluUyumu() && Boolean(listeden(SB_IZ)) && opsiyonelUnsuz("y");
+  const sUnUz = () => Boolean(listeden(SB_SINIZ));
+  const lAr = () => unluUyumu() && Boolean(listeden(SB_LAR));
+  const DUr = () => unluUyumu() && Boolean(listeden(SB_DIR));
+  const yDU = () => unluUyumu() && Boolean(listeden(SB_DI)) && opsiyonelUnsuz("y");
+  const ysA = () => Boolean(listeden(SB_SA)) && opsiyonelUnsuz("y");
+  const ymUs = () => unluUyumu() && Boolean(listeden(SB_MIS)) && opsiyonelUnsuz("y");
+
+  const kiZinciri = () => {
+    ket = c;
+    if (!sonek("ki")) return false;
+    const v1 = l - c;
+    if (DA()) {
+      bra = c; sil();
+      const v2 = l - c;
+      ket = c;
+      const v3 = l - c;
+      if (lAr()) {
+        bra = c; sil();
+        const v4 = l - c;
+        if (!kiZinciri()) c = l - v4;
+        return true;
+      }
+      c = l - v3;
+      if (!iyelik()) { c = l - v2; return true; }
+      bra = c; sil();
+      const v5 = l - c;
+      ket = c;
+      if (!lAr()) { c = l - v5; return true; }
+      bra = c; sil();
+      if (!kiZinciri()) c = l - v5;
+      return true;
+    }
+    c = l - v1;
+    if (nUn()) {
+      bra = c; sil();
+      const v6 = l - c;
+      ket = c;
+      const v7 = l - c;
+      if (lArI()) { bra = c; sil(); return true; }
+      c = l - v7;
+      ket = c;
+      const v8 = l - c;
+      let ok = iyelik();
+      if (!ok) { c = l - v8; ok = sU(); }
+      if (ok) {
+        bra = c; sil();
+        const v9 = l - c;
+        ket = c;
+        if (!lAr()) { c = l - v9; return true; }
+        bra = c; sil();
+        if (!kiZinciri()) c = l - v9;
+        return true;
+      }
+      c = l - v7;
+      if (!kiZinciri()) c = l - v6;
+      return true;
+    }
+    c = l - v1;
+    if (!ndA()) return false;
+    const v10 = l - c;
+    if (lArI()) { bra = c; sil(); return true; }
+    c = l - v10;
+    if (sU()) {
+      bra = c; sil();
+      const v11 = l - c;
+      ket = c;
+      if (!lAr()) { c = l - v11; return true; }
+      bra = c; sil();
+      if (!kiZinciri()) c = l - v11;
+      return true;
+    }
+    c = l - v10;
+    return kiZinciri();
+  };
+
+  let basKesme = 0;
+  while (basKesme < s.length && s[basKesme] === "'") basKesme++;
+  if (basKesme > 0 && basKesme < s.length) {
+    s = s.slice(basKesme);
+    l = s.length;
+  }
+  if (l >= 2) {
+    const icKesme = s.indexOf("'", 2);
+    if (icKesme !== -1) {
+      s = s.slice(0, icKesme);
+      l = s.length;
+    }
+  }
+
+  let unluSayisi = 0;
+  for (let i = 0; i < l; i++) {
+    if (SB_UNLU.has(s[i]) && ++unluSayisi >= 2) break;
+  }
+  if (unluSayisi < 2) return s;
+
+  lb = 0;
+  c = l;
+  const v7 = l - c;
+  let isimDevam = true;
+
+  (() => {
+    ket = c;
+    const v8 = l - c;
+    const v9 = l - c;
+    if (ymUs() || (c = l - v9, yDU()) || (c = l - v9, ysA()) || (c = l - v9, sonek("ken") && opsiyonelUnsuz("y"))) {
+      bra = c; sil(); return;
+    }
+    c = l - v8;
+    if (listeden(SB_CASINA)) {
+      const v10 = l - c;
+      if (!(sUnUz() || (c = l - v10, lAr()) || (c = l - v10, yUm()) || (c = l - v10, sUn()) || (c = l - v10, yUz()))) {
+        c = l - v10;
+      }
+      if (ymUs()) { bra = c; sil(); return; }
+    }
+    c = l - v8;
+    if (lAr()) {
+      bra = c; sil();
+      const v11 = l - c;
+      ket = c;
+      const v12 = l - c;
+      if (!(DUr() || (c = l - v12, yDU()) || (c = l - v12, ysA()) || (c = l - v12, ymUs()))) {
+        c = l - v11;
+      }
+      isimDevam = false;
+      bra = c; sil(); return;
+    }
+    c = l - v8;
+    if (unluUyumu() && listeden(SB_NIZ)) {
+      const v13 = l - c;
+      if (yDU() || (c = l - v13, ysA())) { bra = c; sil(); return; }
+    }
+    c = l - v8;
+    const v14 = l - c;
+    if (sUnUz() || (c = l - v14, yUz()) || (c = l - v14, sUn()) || (c = l - v14, yUm())) {
+      bra = c; sil();
+      const v15 = l - c;
+      ket = c;
+      if (!ymUs()) c = l - v15;
+      bra = c; sil(); return;
+    }
+    c = l - v8;
+    if (!DUr()) return;
+    bra = c; sil();
+    const v16 = l - c;
+    ket = c;
+    const v17 = l - c;
+    if (!(sUnUz() || (c = l - v17, lAr()) || (c = l - v17, yUm()) || (c = l - v17, sUn()) || (c = l - v17, yUz()))) {
+      c = l - v17;
+    }
+    if (!ymUs()) c = l - v16;
+    bra = c; sil();
+  })();
+
+  c = l - v7;
+  if (!isimDevam) return s;
+
+  const v18 = l - c;
+  (() => {
+    const v19 = l - c;
+    ket = c;
+    if (lAr()) {
+      bra = c; sil();
+      const v20 = l - c;
+      if (!kiZinciri()) c = l - v20;
+      return;
+    }
+    c = l - v19;
+    ket = c;
+    if (unluUyumu() && listeden(SB_CA) && opsiyonelUnsuz("n")) {
+      bra = c; sil();
+      const v21 = l - c;
+      const v22 = l - c;
+      ket = c;
+      if (lArI()) { bra = c; sil(); return; }
+      c = l - v22;
+      ket = c;
+      const v23 = l - c;
+      if (iyelik() || (c = l - v23, sU())) {
+        bra = c; sil();
+        const v24 = l - c;
+        ket = c;
+        if (!lAr()) { c = l - v24; return; }
+        bra = c; sil();
+        if (!kiZinciri()) c = l - v24;
+        return;
+      }
+      c = l - v22;
+      ket = c;
+      if (!lAr()) { c = l - v21; return; }
+      bra = c; sil();
+      if (!kiZinciri()) c = l - v21;
+      return;
+    }
+    c = l - v19;
+    ket = c;
+    const v25 = l - c;
+    if (ndA() || (c = l - v25, unluUyumu() && Boolean(listeden(SB_NA)))) {
+      const v26 = l - c;
+      if (lArI()) { bra = c; sil(); return; }
+      c = l - v26;
+      if (sU()) {
+        bra = c; sil();
+        const v27 = l - c;
+        ket = c;
+        if (!lAr()) { c = l - v27; return; }
+        bra = c; sil();
+        if (!kiZinciri()) c = l - v27;
+        return;
+      }
+      c = l - v26;
+      if (kiZinciri()) return;
+    }
+    c = l - v19;
+    ket = c;
+    const v28 = l - c;
+    if ((unluUyumu() && Boolean(listeden(SB_NDAN))) || (c = l - v28, unluUyumu() && Boolean(listeden(SB_NI)))) {
+      const v29 = l - c;
+      if (sU()) {
+        bra = c; sil();
+        const v30 = l - c;
+        ket = c;
+        if (!lAr()) { c = l - v30; return; }
+        bra = c; sil();
+        if (!kiZinciri()) c = l - v30;
+        return;
+      }
+      c = l - v29;
+      if (lArI()) return;
+    }
+    c = l - v19;
+    ket = c;
+    if (unluUyumu() && listeden(SB_DAN)) {
+      bra = c; sil();
+      const v31 = l - c;
+      ket = c;
+      const v32 = l - c;
+      if (iyelik()) {
+        bra = c; sil();
+        const v33 = l - c;
+        ket = c;
+        if (!lAr()) { c = l - v33; return; }
+        bra = c; sil();
+        if (!kiZinciri()) c = l - v33;
+        return;
+      }
+      c = l - v32;
+      if (lAr()) {
+        bra = c; sil();
+        const v34 = l - c;
+        if (!kiZinciri()) c = l - v34;
+        return;
+      }
+      c = l - v32;
+      if (!kiZinciri()) c = l - v31;
+      return;
+    }
+    c = l - v19;
+    ket = c;
+    const v35 = l - c;
+    if (nUn() || (c = l - v35, unluUyumu() && Boolean(listeden(SB_LA)) && opsiyonelUnsuz("y"))) {
+      bra = c; sil();
+      const v36 = l - c;
+      const v37 = l - c;
+      ket = c;
+      if (lAr()) {
+        bra = c; sil();
+        if (kiZinciri()) return;
+      }
+      c = l - v37;
+      ket = c;
+      const v38 = l - c;
+      if (iyelik() || (c = l - v38, sU())) {
+        bra = c; sil();
+        const v39 = l - c;
+        ket = c;
+        if (!lAr()) { c = l - v39; return; }
+        bra = c; sil();
+        if (!kiZinciri()) c = l - v39;
+        return;
+      }
+      c = l - v37;
+      if (!kiZinciri()) c = l - v36;
+      return;
+    }
+    c = l - v19;
+    ket = c;
+    if (lArI()) { bra = c; sil(); return; }
+    c = l - v19;
+    if (kiZinciri()) return;
+    c = l - v19;
+    ket = c;
+    const v40 = l - c;
+    let dOk = DA();
+    if (!dOk) { c = l - v40; dOk = unluUyumu() && grupGeri(SB_DAR_UNLU) && opsiyonelUnsuz("y"); }
+    if (!dOk) {
+      c = l - v40;
+      if (unluUyumu() && c > lb && (s[c - 1] === "a" || s[c - 1] === "e")) {
+        c -= 1;
+        dOk = opsiyonelUnsuz("y");
+      }
+    }
+    if (dOk) {
+      bra = c; sil();
+      const v41 = l - c;
+      ket = c;
+      const v42 = l - c;
+      let pOk = false;
+      if (iyelik()) {
+        bra = c; sil();
+        const v43 = l - c;
+        ket = c;
+        if (!lAr()) c = l - v43;
+        pOk = true;
+      } else {
+        c = l - v42;
+        if (lAr()) pOk = true;
+      }
+      if (!pOk) { c = l - v41; return; }
+      bra = c; sil();
+      ket = c;
+      if (!kiZinciri()) c = l - v41;
+      return;
+    }
+    c = l - v19;
+    ket = c;
+    const v44 = l - c;
+    if (!(iyelik() || (c = l - v44, sU()))) return;
+    bra = c; sil();
+    const v45 = l - c;
+    ket = c;
+    if (!lAr()) { c = l - v45; return; }
+    bra = c; sil();
+    if (!kiZinciri()) c = l - v45;
+  })();
+
+  c = l - v18;
+  lb = 0;
+  c = l;
+  if (s === "ad" || s === "soyad") return s;
+
+  const v48 = l - c;
+  (() => {
+    ket = c;
+    bra = c;
+    if (!sonek("d") && !sonek("g")) return;
+    if (!grubaGitGeri(SB_UNLU)) return;
+    const sonUnlu = s[c - 1];
+    if (sonUnlu === "a" || sonUnlu === "ı") kes("ı");
+    else if (sonUnlu === "e" || sonUnlu === "i") kes("i");
+    else if (sonUnlu === "o" || sonUnlu === "u") kes("u");
+    else if (sonUnlu === "ö" || sonUnlu === "ü") kes("ü");
+  })();
+
+  c = l - v48;
+  if (c > 0 && SB_YUMUSAMA[s[c - 1]]) {
+    s = s.slice(0, c - 1) + SB_YUMUSAMA[s[c - 1]] + s.slice(c);
+  }
+  return s;
+}
+
+export function basitKelimeAkisi(metin) {
+  const tokenlar = [];
+  const kalip = /[\p{Alphabetic}\p{Number}]+/gu;
+  let eslesme;
+  while ((eslesme = kalip.exec(metin)) !== null) {
+    const yuzey = eslesme[0];
+    const kucuk = yuzey.toLowerCase();
+    tokenlar.push({
+      yuzey,
+      bas: eslesme.index,
+      son: eslesme.index + yuzey.length,
+      duz: kucuk,
+      snowball: snowballTurkceKok(kucuk)
+    });
+  }
+  return tokenlar;
+}
+
+export function turEtiketi(hamTur) {
+  if (!hamTur) return "Belirsiz";
+  if (hamTur.startsWith("Zamir")) return "Zamir";
+  return TUR_AD[hamTur] || hamTur;
+}
+
+export function turDonusumEtiketi(analiz) {
+  if (!analiz) return "Sözlük Dışı (OOV)";
+  const kokTur = turEtiketi(analiz.tur);
+  if (analiz.son_tur && analiz.son_tur !== analiz.tur) {
+    return `${kokTur} -> ${turEtiketi(analiz.son_tur)}`;
+  }
+  return kokTur;
+}
+
+export function analizEsitMi(a, b) {
+  if (!a || !b) return false;
+  if (a.kok !== b.kok || a.govde !== b.govde || a.lemma !== b.lemma || a.tur !== b.tur) return false;
+  if (a.ekler.length !== b.ekler.length) return false;
+  for (let i = 0; i < a.ekler.length; i++) {
+    if (a.ekler[i].kimlik !== b.ekler[i].kimlik || a.ekler[i].yuzey !== b.ekler[i].yuzey) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function yedekAramaTerimi(metin) {
+  const kesmesiz = metin.replace(/['’].*$/, "");
+  return (kesmesiz || metin)
+    .toLocaleLowerCase("tr-TR")
+    .replace(/â/g, "a")
+    .replace(/î/g, "i")
+    .replace(/û/g, "u");
+}
+
+export function parcaSecimliKok(p) {
+  if (p.tur !== "kelime" && p.tur !== "sayi") return null;
+  if (p.secim) return p.secim.kok;
+  return p.yedek_kok || yedekAramaTerimi(p.metin);
+}
+
+export function parcaSecimliGovde(p) {
+  if (p.tur !== "kelime" && p.tur !== "sayi") return null;
+  if (p.secim) return p.secim.govde || p.secim.kok;
+  return p.yedek_kok || yedekAramaTerimi(p.metin);
+}
+
+export function parcaTumKokler(p) {
+  if (p.tur !== "kelime" && p.tur !== "sayi") return [];
+  if (!p.adaylar || p.adaylar.length === 0) {
+    return p.yedek_kokler && p.yedek_kokler.length > 0
+      ? [...p.yedek_kokler]
+      : [p.yedek_kok || yedekAramaTerimi(p.metin)];
+  }
+  const kume = new Set();
+  for (const a of p.adaylar) kume.add(a.kok);
+  return [...kume];
+}
+
+export function parcaTumGovdeler(p) {
+  if (p.tur !== "kelime" && p.tur !== "sayi") return [];
+  if (!p.adaylar || p.adaylar.length === 0) {
+    return p.yedek_kokler && p.yedek_kokler.length > 0
+      ? [...p.yedek_kokler]
+      : [p.yedek_kok || yedekAramaTerimi(p.metin)];
+  }
+  const kume = new Set();
+  for (const a of p.adaylar) kume.add(a.govde || a.kok);
+  return [...kume];
+}
+
+export function sureBicimle(ms) {
+  if (ms < 1) return `${Math.max(1, Math.round(ms * 1000))} µs`;
+  return `${ms.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ms`;
+}
+
+export function baytBicimle(bayt) {
+  const mb = bayt / (1024 * 1024);
+  if (mb >= 1) return `${mb.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MB`;
+  return `${Math.round(bayt / 1024)} KB`;
+}
+
+function simdiMs() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+export function oovParcala(parca) {
+  const yedekKok = parca.yedek_kok || yedekAramaTerimi(parca.metin);
+  const kucuk = parca.metin.toLocaleLowerCase("tr-TR");
+  const kokHarfSayisi = Array.from(yedekKok).length;
+  const metinHarfleri = Array.from(parca.metin);
+  if (
+    parca.yedek_kok &&
+    kucuk.startsWith(parca.yedek_kok) &&
+    Array.from(kucuk).length > kokHarfSayisi
+  ) {
+    return {
+      kok: yedekKok,
+      kalanEk: metinHarfleri.slice(kokHarfSayisi).join("")
+    };
+  }
+  return { kok: yedekKok, kalanEk: "" };
+}
+
+export function heroCozumleVerisi(cozumleyici, girdiMetni) {
+  const temiz = String(girdiMetni || "").trim();
+  if (!temiz) {
+    return {
+      kelimeler: [],
+      sureMs: 0,
+      ozetTur: "Girdi bekleniyor",
+      bolutlemeMetni: "",
+      govdeMetni: "",
+      notMetni: "Ayırmak için Türkçe bir kelime veya kısa ifade yazın."
+    };
+  }
+
+  const t0 = simdiMs();
+  const veri = cozumleyici.analyzeText(temiz, { flexible: true });
+  let sureMs = simdiMs() - t0;
+  if (sureMs < 1 && temiz.length <= 160) {
+    let tekrar = 0;
+    const tOlc = simdiMs();
+    while (tekrar < 16 && simdiMs() - tOlc < 2) {
+      cozumleyici.analyzeText(temiz, { flexible: true });
+      tekrar++;
+    }
+    const gecen = simdiMs() - tOlc;
+    if (gecen > 0 && tekrar > 0) sureMs = gecen / tekrar;
+  }
+
+  const kelimeler = [];
+  for (const cumle of veri.cumleler) {
+    for (const p of cumle.parcalar) {
+      if (p.tur === "kelime" || p.tur === "sayi") {
+        kelimeler.push(p);
+      }
+    }
+  }
+
+  if (kelimeler.length === 0) {
+    return {
+      kelimeler: [],
+      sureMs,
+      ozetTur: "Sözcük bulunamadı",
+      bolutlemeMetni: "",
+      govdeMetni: "",
+      notMetni: "Harf veya rakam içeren bir Türkçe ifade girin."
+    };
+  }
+
+  if (kelimeler.length === 1) {
+    const p = kelimeler[0];
+    if (p.secim) {
+      const kokTur = turEtiketi(p.secim.tur);
+      const ozetTur = p.secim.son_tur && p.secim.son_tur !== p.secim.tur
+        ? `${kokTur} → ${turEtiketi(p.secim.son_tur)}`
+        : kokTur;
+      const govde = p.secim.govde || p.secim.kok;
+      const govdeFarkliMi = govde !== p.secim.kok;
+      const turkceHarfVarMi = /[ğüşıöçĞÜŞİÖÇ]/.test(p.metin);
+      const cozumdeTurkceVarMi = /[ğüşıöç]/.test(p.secim.bolutleme);
+      const adayKokleri = new Set(p.adaylar.map((a) => a.kok));
+      const adayGovdeleri = new Set(p.adaylar.map((a) => a.govde || a.kok));
+
+      let notMetni = p.adaylar.length > 1
+        ? `${p.adaylar.length} olası okumadan bağlamsal seçim`
+        : "Zemberek 0.17.1 uyumlu tek morfolojik okuma";
+      if (!turkceHarfVarMi && cozumdeTurkceVarMi) {
+        notMetni = govdeFarkliMi
+          ? `ASCII girdi onarıldı · kök: ${p.secim.kok}`
+          : "ASCII klavye girdisinden ses uyumu doğrulamasıyla çözümlendi";
+      } else if (govdeFarkliMi) {
+        notMetni = `Yapım-koruyan gövde ayrıldı · derin kök: ${p.secim.kok}`;
+      } else if (adayKokleri.size > 1 && adayGovdeleri.size === 1) {
+        notMetni = `${p.adaylar.length} olası okuma · tüm adaylarda gövde: ${govde}`;
+      } else if (!p.metin.toLocaleLowerCase("tr-TR").startsWith(p.secim.kok)) {
+        notMetni = `Ses olayı onarıldı · sözlük kökü: ${p.secim.kok}`;
+      }
+      return {
+        kelimeler,
+        sureMs,
+        ozetTur,
+        bolutlemeMetni: p.secim.bolutleme,
+        govdeMetni: govdeFarkliMi ? govde : "",
+        notMetni
+      };
+    }
+    const oov = oovParcala(p);
+    return {
+      kelimeler,
+      sureMs,
+      ozetTur: "Sözlük Dışı (OOV) → Yedek Kök",
+      bolutlemeMetni: oov.kalanEk ? `${oov.kok}+${oov.kalanEk}` : oov.kok,
+      govdeMetni: "",
+      notMetni: "Sözlük dışı terim; yüksek kesinlikli OOV arama kökü korundu"
+    };
+  }
+
+  const bolutlemeler = kelimeler.map((p) => {
+    if (p.secim) return p.secim.bolutleme;
+    const oov = oovParcala(p);
+    return oov.kalanEk ? `${oov.kok}+${oov.kalanEk}` : oov.kok;
+  });
+
+  return {
+    kelimeler,
+    sureMs,
+    ozetTur: `${kelimeler.length} sözcük · bağlamsal seçim`,
+    bolutlemeMetni: bolutlemeler.join(" · "),
+    govdeMetni: "",
+    notMetni: "Cümle bağlamında kesin Viterbi okumaları seçildi"
+  };
+}
+
+export function belgeIndeksiOlustur(cozumleyici, belgeler = ARAMA_BELGELERI) {
+  return belgeler.map((belge) => {
+    const basit = basitKelimeAkisi(belge.metin);
+    const duzKume = new Set(basit.map((t) => t.duz));
+    const snowballKume = new Set(basit.map((t) => t.snowball));
+
+    const veri = cozumleyici.analyzeText(belge.metin);
+    const kokekTokenlar = [];
+    const kokekKume = new Set();
+    const kokekGovdeKume = new Set();
+    for (const cumle of veri.cumleler) {
+      for (const p of cumle.parcalar) {
+        const kok = parcaSecimliKok(p);
+        const govde = parcaSecimliGovde(p);
+        if (!kok || !govde) continue;
+        kokekKume.add(kok);
+        kokekGovdeKume.add(govde);
+        kokekTokenlar.push({
+          yuzey: p.metin,
+          bas: p.bas,
+          son: p.son,
+          kok,
+          govde,
+          bolutleme: p.secim ? p.secim.bolutleme : `OOV→${kok}`
+        });
+      }
+    }
+    return {
+      ...belge,
+      basit,
+      duzKume,
+      snowballKume,
+      kokekTokenlar,
+      kokekKume,
+      kokekGovdeKume
+    };
+  });
+}
+
+export function belgelerdeAra(cozumleyici, indekslenenBelgeler, hamSorgu, kokekKipi = "kok") {
+  const govdeMi = kokekKipi === "govde" || kokekKipi === "stem";
+  const temizSorgu = String(hamSorgu || "").trim();
+  const hazirKayit = HAZIR_SORGULAR.find((h) => h.sorgu === temizSorgu) || null;
+  const notMetni = hazirKayit
+    ? (govdeMi && hazirKayit.notGovde ? hazirKayit.notGovde : hazirKayit.not)
+    : (temizSorgu
+      ? `Özel sorgu: Düz kelime eşleşmesi, Tantivy Snowball 3.1.1 ve kokek (${govdeMi ? "yapım-koruyan gövde" : "derin kök"} + ASCII esnek) canlı karşılaştırılıyor.`
+      : "Karşılaştırmak için hazır bir sorgu seçin veya arama kutusuna Türkçe ya da ASCII bir ifade yazın.");
+
+  const ilgiliListe = hazirKayit
+    ? (govdeMi && Array.isArray(hazirKayit.ilgiliGovde) ? hazirKayit.ilgiliGovde : hazirKayit.ilgili)
+    : null;
+  const ilgiliKume = ilgiliListe ? new Set(ilgiliListe) : null;
+  const basitSorgu = basitKelimeAkisi(temizSorgu);
+  const duzSorguCiftler = basitSorgu.map((t) => ({ yuzey: t.yuzey, kok: t.duz }));
+  const sbSorguCiftler = basitSorgu.map((t) => ({ yuzey: t.yuzey, kok: t.snowball }));
+
+  const t0 = simdiMs();
+  const kokekSorguVeri = temizSorgu ? cozumleyici.analyzeText(temizSorgu, { flexible: true }) : { cumleler: [] };
+  const kokekSorguCiftler = [];
+  for (const c of kokekSorguVeri.cumleler) {
+    for (const p of c.parcalar) {
+      const terim = govdeMi ? parcaSecimliGovde(p) : parcaSecimliKok(p);
+      if (terim) kokekSorguCiftler.push({ yuzey: p.metin, kok: terim });
+    }
+  }
+
+  const duzAranan = [...new Set(duzSorguCiftler.map((x) => x.kok))];
+  const sbAranan = [...new Set(sbSorguCiftler.map((x) => x.kok))];
+  const kokekAranan = [...new Set(kokekSorguCiftler.map((x) => x.kok))];
+
+  const duzSonuclar = [];
+  const sbSonuclar = [];
+  const kokekSonuclar = [];
+
+  if (duzAranan.length > 0) {
+    for (const b of indekslenenBelgeler) {
+      if (duzAranan.every((k) => b.duzKume.has(k))) {
+        const eslesen = b.basit.filter((t) => duzAranan.includes(t.duz));
+        duzSonuclar.push({
+          belge: b,
+          araliklar: eslesen.map((t) => ({
+            bas: Array.from(b.metin.slice(0, t.bas)).length,
+            son: Array.from(b.metin.slice(0, t.son)).length
+          })),
+          ipucu: eslesen.map((t) => t.duz).join(", ")
+        });
+      }
+    }
+  }
+
+  if (sbAranan.length > 0) {
+    for (const b of indekslenenBelgeler) {
+      if (sbAranan.every((k) => b.snowballKume.has(k))) {
+        const eslesen = b.basit.filter((t) => sbAranan.includes(t.snowball));
+        sbSonuclar.push({
+          belge: b,
+          araliklar: eslesen.map((t) => ({
+            bas: Array.from(b.metin.slice(0, t.bas)).length,
+            son: Array.from(b.metin.slice(0, t.son)).length
+          })),
+          ipucu: eslesen.map((t) => `${t.yuzey} → ${t.snowball}`).join(" · ")
+        });
+      }
+    }
+  }
+
+  if (kokekAranan.length > 0) {
+    for (const b of indekslenenBelgeler) {
+      const hedefKume = govdeMi ? b.kokekGovdeKume : b.kokekKume;
+      if (kokekAranan.every((k) => hedefKume.has(k))) {
+        const eslesen = b.kokekTokenlar.filter((t) => kokekAranan.includes(govdeMi ? t.govde : t.kok));
+        kokekSonuclar.push({
+          belge: b,
+          araliklar: eslesen.map((t) => ({ bas: t.bas, son: t.son })),
+          ipucu: eslesen.map((t) => (
+            govdeMi && t.govde !== t.kok
+              ? `${t.yuzey} → ${t.bolutleme} (gövde: ${t.govde})`
+              : `${t.yuzey} → ${t.bolutleme}`
+          )).join(" · ")
+        });
+      }
+    }
+  }
+
+  let sureMs = simdiMs() - t0;
+  if (sureMs <= 1.05 && temizSorgu.length > 0 && temizSorgu.length <= 200) {
+    let tekrar = 0;
+    const tOlc = simdiMs();
+    while (tekrar < 180 && simdiMs() - tOlc < 2.5) {
+      const v = cozumleyici.analyzeText(temizSorgu, { flexible: true });
+      for (const b of indekslenenBelgeler) {
+        const hedefKume = govdeMi ? b.kokekGovdeKume : b.kokekKume;
+        kokekAranan.every((k) => hedefKume.has(k));
+      }
+      if (!v) break;
+      tekrar++;
+    }
+    const gecen = simdiMs() - tOlc;
+    if (gecen > 0 && tekrar > 0) sureMs = gecen / tekrar;
+  }
+
+  return {
+    temizSorgu,
+    kokekKipi: govdeMi ? "govde" : "kok",
+    hazirKayit,
+    notMetni,
+    ilgiliKume,
+    sureMs,
+    duz: { ciftler: duzSorguCiftler, sonuclar: duzSonuclar },
+    snowball: { ciftler: sbSorguCiftler, sonuclar: sbSonuclar },
+    kokek: { ciftler: kokekSorguCiftler, sonuclar: kokekSonuclar }
+  };
+}
+
+export async function wasmYukle(secenekler) {
+  const wasmUrl = new URL("./kokek_wasm.wasm", import.meta.url);
+  const t0 = simdiMs();
+  const nodeMu = typeof process !== "undefined" && Boolean(process.versions && process.versions.node);
+
+  if (!nodeMu && typeof fetch === "function" && wasmUrl.protocol !== "file:") {
+    const yanit = await fetch(wasmUrl);
+    if (!yanit.ok) {
+      throw new Error(`HTTP ${yanit.status}`);
+    }
+    const tampon = await yanit.arrayBuffer();
+    const cozumleyici = await load(tampon, secenekler);
+    return {
+      cozumleyici,
+      baytUzunlugu: tampon.byteLength,
+      yuklemeMs: Math.round(simdiMs() - t0)
+    };
+  }
+
+  const cozumleyici = await (load || yukle)(wasmUrl, secenekler);
+  return {
+    cozumleyici,
+    baytUzunlugu: 0,
+    yuklemeMs: Math.round(simdiMs() - t0)
+  };
+}
+
+function rozetMetniGuncelle(hedef, onEk, deger) {
+  if (!hedef) return;
+  const altVurgu = hedef.querySelector("strong, [data-deger]");
+  if (altVurgu) {
+    altVurgu.textContent = deger;
+    return;
+  }
+  const dogrudanDegerMi =
+    hedef.dataset.yalnizDeger !== undefined ||
+    hedef.tagName === "STRONG" ||
+    hedef.tagName === "CODE" ||
+    hedef.tagName === "OUTPUT";
+  hedef.textContent = dogrudanDegerMi || !onEk ? deger : `${onEk}: ${deger}`;
+}
+
+function yedekPanoyaKopyala(belge, metin) {
+  if (!belge || !belge.body) return false;
+  const alan = belge.createElement("textarea");
+  alan.value = metin;
+  alan.setAttribute("readonly", "");
+  alan.setAttribute("aria-hidden", "true");
+  alan.className = "sr-only";
+  belge.body.appendChild(alan);
+  alan.select();
+  let basarili = false;
+  try {
+    basarili = typeof belge.execCommand === "function" && belge.execCommand("copy");
+  } catch {
+    basarili = false;
+  }
+  alan.remove();
+  return basarili;
+}
+
+export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? document : null) {
+  if (!kokBelge) return null;
+
+  const $ = (secici) => kokBelge.querySelector(secici);
+  const oge = (etiket, sinif, metin) => {
+    const e = kokBelge.createElement(etiket);
+    if (sinif) e.className = sinif;
+    if (metin !== undefined && metin !== null) e.textContent = metin;
+    return e;
+  };
+
+  /* Ortak telemetri kancaları */
+  const rozetWasm = $("#wasm-durum") || $("#rozet-wasm");
+  const rozetSozluk = $("#sozluk-toplam-kok") || $("#rozet-sozluk");
+  const rozetSure = $("#tezgah-sure") || $("#rozet-sure");
+  const temaDugme = $("#tema-dugme");
+
+  /* Bileşen 1: Hero canlı kelime kök+ek ayırıcı */
+  const heroGirdi = $("#hero-girdi");
+  const heroOrneklerKutu = $("#hero-ornekler");
+  const heroZincir = $("#hero-zincir");
+  const heroTur = $("#hero-tur");
+  const heroBolutleme = $("#hero-bolutleme");
+  const heroGovde = $("#hero-govde");
+  const heroSure = $("#hero-sure");
+  const heroNot = $("#hero-not");
+  const heroTezgahaAktar = $("#hero-tezgaha-aktar");
+
+  /* Bileşen 2: Canlı 3'lü Türkçe belge araması */
+  const aramaGirdi = $("#arama-girdi");
+  const hazirSorgularKutu = $("#hazir-sorgular");
+  const aramaKipSecici = $("#arama-kip-secici");
+  const kokekSutunAd = $("#kokek-sutun-ad");
+  const aramaNotu = $("#arama-notu");
+  const aramaSure = $("#arama-sure") || $("#rozet-arama-sure");
+  const skorDuz = $("#skor-duz");
+  const skorSnowball = $("#skor-snowball");
+  const skorKokek = $("#skor-kokek");
+  const terimDuz = $("#terim-duz");
+  const terimSnowball = $("#terim-snowball");
+  const terimKokek = $("#terim-kokek");
+  const listeDuz = $("#liste-duz");
+  const listeSnowball = $("#liste-snowball");
+  const listeKokek = $("#liste-kokek");
+  const havuzListesi = $("#havuz-listesi");
+
+  /* Bileşen 3: Cümle/parça morfoloji tezgâhı + özel sözlük */
+  const tezgahBolumu = $("#morfoloji-tezgahi");
+  const girdi = $("#girdi");
+  const orneklerKutu = $("#ornekler");
+  const metinOzet = $("#metin-ozet");
+  const cumleListesi = $("#cumle-listesi");
+  const tezgahIndeksSecici = $("#tezgah-indeks-secici");
+  const secimliBaslik = $("#secimli-baslik");
+  const cokluBaslik = $("#coklu-baslik");
+  const secimliTerimler = $("#secimli-terimler");
+  const cokluTerimler = $("#coklu-terimler");
+  const secimliSayac = $("#secimli-sayac");
+  const cokluSayac = $("#coklu-sayac");
+  const filtreDurum = $("#filtre-durum");
+  const incelemePaneli = $("#inceleme-paneli");
+  const panelKelime = $("#panel-kelime");
+  const panelKonum = $("#panel-konum");
+  const panelIcerik = $("#panel-icerik");
+  const panelKapat = $("#panel-kapat");
+  const esnekAnahtar = $("#esnek-anahtar");
+  const temizleDugme = $("#temizle-dugme");
+  const ozelSozlukBolumu = $("#ozel-sozluk-bolumu");
+  const ozelSozlukGirdi = $("#ozel-sozluk-girdi");
+  const ozelSozlukDurum = $("#ozel-sozluk-durum");
+  const sozlukUygulaDugme = $("#sozluk-uygula");
+  const sozlukSifirlaDugme = $("#sozluk-sifirla");
+
+  /* Bileşen 4: Hızlı başlangıç kod sekmeleri ve kopyalama */
+  const kodSekmeleriKutu = $("#kod-sekmeleri");
+  const kodPanelleriKutu = $("#kod-panelleri");
+  const kopyaBildirim = $("#kopya-bildirim");
+
+  let cozumleyici = null;
+  let indekslenenBelgeler = [];
+  let aramaKokekKipi = "kok";
+  let indeksBirimi = "kok";
+  let esnekKip = esnekAnahtar ? esnekAnahtar.getAttribute("aria-checked") === "true" : false;
+  let yuklemeMsYuvarlak = 0;
+  let sozlukZamanlayici = null;
+  let sonVeri = { cumleler: [] };
+  let seciliAnahtar = null;
+  let aktifTerimFiltresi = null;
+
+  if (kokBelge.documentElement) {
+    kokBelge.documentElement.dataset.wasmDurum = "yukleniyor";
+  }
+
+  /* Yardımcı: tek kelimenin kök + ek zinciri DOM üretimi (Hero ve İnceleme Paneli ortak) */
+  function zincirDugumuOlustur(analiz, kokAciklamasi = "kök") {
+    const zincir = oge("div", "bicimbirim-zinciri");
+    const kokKutu = oge("span", "bicim-kutu kok-kutu");
+    kokKutu.dataset.birim = "kok";
+    kokKutu.append(
+      oge("code", "bicim-yuzey", analiz.kok),
+      oge("span", "bicim-ad", kokAciklamasi)
+    );
+    zincir.append(kokKutu);
+
+    for (const ek of analiz.ekler) {
+      const arti = oge("span", "zincir-arti", "+");
+      arti.setAttribute("aria-hidden", "true");
+      zincir.append(arti);
+
+      const ekKutu = oge("span", "bicim-kutu ek-kutu");
+      ekKutu.dataset.birim = "ek";
+      ekKutu.dataset.ekKimlik = ek.kimlik;
+      const aciklama = EK_AD[ek.kimlik] ? `${EK_AD[ek.kimlik]} (${ek.kimlik})` : ek.kimlik;
+      ekKutu.append(
+        oge("code", "bicim-yuzey", ek.yuzey || "∅"),
+        oge("span", "bicim-ad", aciklama)
+      );
+      zincir.append(ekKutu);
+    }
+
+    return zincir;
+  }
+
+  function oovZincirDugumuOlustur(parca) {
+    const { kok, kalanEk } = oovParcala(parca);
+    const zincir = oge("div", "bicimbirim-zinciri");
+    const kokKutu = oge("span", "bicim-kutu kok-kutu oov-kok-kutu");
+    kokKutu.dataset.birim = "oov-kok";
+    kokKutu.append(
+      oge("code", "bicim-yuzey", kok),
+      oge("span", "bicim-ad", "OOV yedek kök")
+    );
+    zincir.append(kokKutu);
+
+    if (kalanEk) {
+      const arti = oge("span", "zincir-arti", "+");
+      arti.setAttribute("aria-hidden", "true");
+      zincir.append(arti);
+
+      const ekKutu = oge("span", "bicim-kutu ek-kutu oov-ek-kutu");
+      ekKutu.dataset.birim = "oov-ek";
+      ekKutu.append(
+        oge("code", "bicim-yuzey", kalanEk),
+        oge("span", "bicim-ad", "soyulan çekim eki")
+      );
+      zincir.append(ekKutu);
+    }
+
+    return zincir;
+  }
+
+  /* ==================== BİLEŞEN 1: HERO CANLI AYIRICI ==================== */
+  function heroCipDurumlariniGuncelle(aktifMetin) {
+    if (!heroOrneklerKutu) return;
+    const temiz = String(aktifMetin || "").trim();
+    for (const cip of heroOrneklerKutu.querySelectorAll("[data-hero-ornek]")) {
+      const seciliMi = cip.dataset.heroOrnek === temiz;
+      cip.setAttribute("aria-pressed", seciliMi ? "true" : "false");
+      cip.classList.toggle("aktif", seciliMi);
+    }
+  }
+
+  function heroYenile() {
+    const girilen = heroGirdi ? heroGirdi.value : HERO_ORNEKLER[0];
+    heroCipDurumlariniGuncelle(girilen);
+
+    /* WASM henüz yüklenmediyse HTML içindeki statik başlangıç verisini koru */
+    if (!cozumleyici || !heroZincir) return;
+
+    const sonuc = heroCozumleVerisi(cozumleyici, girilen);
+    if (heroTur) {
+      heroTur.textContent = sonuc.ozetTur.replace(" -> ", " → ");
+    }
+    if (heroBolutleme) {
+      heroBolutleme.textContent = sonuc.bolutlemeMetni;
+    }
+    if (heroGovde) {
+      if (sonuc.govdeMetni) {
+        heroGovde.textContent = `gövde: ${sonuc.govdeMetni}`;
+        heroGovde.hidden = false;
+      } else {
+        heroGovde.textContent = "";
+        heroGovde.hidden = true;
+      }
+    }
+    if (heroSure) {
+      rozetMetniGuncelle(
+        heroSure,
+        "Süre",
+        sonuc.kelimeler.length > 0 ? sureBicimle(sonuc.sureMs) : "Hazır"
+      );
+    }
+    if (heroNot) {
+      heroNot.textContent = sonuc.notMetni;
+    }
+
+    if (sonuc.kelimeler.length === 0) {
+      heroZincir.replaceChildren(oge("p", "hero-bos", sonuc.notMetni));
+      return;
+    }
+
+    if (sonuc.kelimeler.length === 1) {
+      const p = sonuc.kelimeler[0];
+      const dugum = p.secim
+        ? zincirDugumuOlustur(p.secim, `kök · ${turEtiketi(p.secim.tur)}`)
+        : oovZincirDugumuOlustur(p);
+      dugum.dataset.kelime = p.metin;
+      heroZincir.replaceChildren(dugum);
+      return;
+    }
+
+    const satirlar = sonuc.kelimeler.map((p) => {
+      const satir = oge("div", "hero-kelime-satiri");
+      satir.dataset.kelime = p.metin;
+      const baslik = oge("div", "hero-kelime-baslik");
+      baslik.append(
+        oge("strong", "hero-kelime-yuzey", p.metin),
+        oge(
+          "span",
+          "tur-etiketi",
+          p.secim ? turDonusumEtiketi(p.secim).replace(" -> ", " → ") : "Sözlük Dışı (OOV)"
+        )
+      );
+      const zincir = p.secim
+        ? zincirDugumuOlustur(p.secim, `kök · ${turEtiketi(p.secim.tur)}`)
+        : oovZincirDugumuOlustur(p);
+      satir.append(baslik, zincir);
+      return satir;
+    });
+    heroZincir.replaceChildren(...satirlar);
+  }
+
+  if (heroOrneklerKutu) {
+    const mevcutCipler = heroOrneklerKutu.querySelectorAll("[data-hero-ornek]");
+    if (mevcutCipler.length === 0) {
+      for (const ornekKelime of HERO_ORNEKLER) {
+        const cip = oge("button", "hero-cip");
+        cip.type = "button";
+        cip.dataset.heroOrnek = ornekKelime;
+        cip.append(oge("code", "hero-cip-kod", ornekKelime));
+        heroOrneklerKutu.append(cip);
+      }
+    }
+    for (const cip of heroOrneklerKutu.querySelectorAll("[data-hero-ornek]")) {
+      cip.addEventListener("click", () => {
+        const secilen = cip.dataset.heroOrnek || "";
+        if (heroGirdi) heroGirdi.value = secilen;
+        heroYenile();
+      });
+    }
+    heroCipDurumlariniGuncelle(heroGirdi ? heroGirdi.value : HERO_ORNEKLER[0]);
+  }
+
+  if (heroGirdi) {
+    heroGirdi.addEventListener("input", () => heroYenile());
+    heroGirdi.addEventListener("keydown", (olay) => {
+      if (olay.key === "Enter") {
+        olay.preventDefault();
+        heroYenile();
+      }
+    });
+  }
+
+  /* ==================== BİLEŞEN 3: CÜMLE / PARÇA TEZGÂHI ==================== */
+  function esnekKipAyarla(yeniDeger) {
+    esnekKip = Boolean(yeniDeger);
+    if (!esnekAnahtar) return;
+    esnekAnahtar.setAttribute("aria-checked", esnekKip ? "true" : "false");
+    esnekAnahtar.dataset.acik = esnekKip ? "true" : "false";
+    esnekAnahtar.classList.toggle("aktif", esnekKip);
+  }
+
+  function indeksBiriminiAyarla(yeniBirim) {
+    indeksBirimi = yeniBirim === "govde" ? "govde" : "kok";
+    if (!tezgahIndeksSecici) return;
+    for (const dugme of tezgahIndeksSecici.querySelectorAll("[data-indeks-birimi]")) {
+      const seciliMi = dugme.dataset.indeksBirimi === indeksBirimi;
+      dugme.setAttribute("aria-pressed", seciliMi ? "true" : "false");
+      dugme.classList.toggle("aktif", seciliMi);
+    }
+  }
+
+  function okumaKartiOlustur(analiz, secildiMi) {
+    const kart = oge("div", secildiMi ? "okuma-karti secilen-kart" : "okuma-karti");
+    kart.dataset.secilen = secildiMi ? "true" : "false";
+    const ust = oge("div", "okuma-ust");
+    const sonTurYazi = turDonusumEtiketi(analiz).replace(" -> ", " → ");
+    const parcalar = [sonTurYazi];
+    if (analiz.govde && analiz.govde !== analiz.kok) {
+      parcalar.push(`gövde: ${analiz.govde}`);
+    }
+    if (analiz.lemma && analiz.lemma !== analiz.kok && analiz.lemma !== analiz.govde) {
+      parcalar.push(`sözlük: ${analiz.lemma}`);
+    }
+    ust.append(oge("span", "tur-etiketi", parcalar.join(" · ")));
+    if (secildiMi) {
+      ust.append(oge("span", "secim-etiketi", "Kesin Viterbi seçimi"));
+    }
+    kart.append(ust);
+    kart.append(zincirDugumuOlustur(analiz, "kök"));
+    return kart;
+  }
+
+  function paneliGuncelle(parca, kullaniciActi = false) {
+    if (!incelemePaneli || !panelIcerik) return;
+    if (!parca) {
+      if (panelKelime) panelKelime.textContent = "Seçim yok";
+      if (panelKonum) panelKonum.textContent = "İncelemek için metin girin";
+      panelIcerik.replaceChildren(oge("p", "panel-not", "Henüz çözümlenecek parça yok."));
+      incelemePaneli.classList.remove("cekmecede-acik");
+      return;
+    }
+
+    if (panelKelime) panelKelime.textContent = parca.metin;
+    if (panelKonum) {
+      panelKonum.textContent = `${PARCA_TUR_AD[parca.tur] || parca.tur} · karakter [${parca.bas}..${parca.son}] · ${parca.adaylar.length} aday`;
+    }
+
+    const parcalar = [];
+    if (parca.tur === "noktalama" || parca.tur === "adres") {
+      const bilgi = parca.tur === "adres"
+        ? "Bağlantı, e-posta veya etiket parçası bölütleyici tarafından bütün olarak korunur; morfolojik ek çözümlemesine sokulmaz."
+        : "Noktalama işareti cümle sınırını ve bağlamsal komşuluk penceresini belirler; arama indeksine eklenmez.";
+      parcalar.push(oge("p", "panel-not", bilgi));
+    } else if (parca.adaylar.length === 0) {
+      const yedek = parca.yedek_kok || yedekAramaTerimi(parca.metin);
+      const ekYedekler = parca.yedek_kokler && parca.yedek_kokler.length > 1
+        ? ` (iki aşamalı indeks adayları: ${parca.yedek_kokler.map((k) => `"${k}"`).join(", ")})`
+        : "";
+      parcalar.push(oovZincirDugumuOlustur(parca));
+      parcalar.push(
+        oge(
+          "p",
+          "panel-not",
+          `Bu biçim sözlükte veya Zemberek 0.17.1 morfotaktik geçişlerinde yer almıyor. Arama indeksinde veri kaybı olmaması için yüksek kesinlikli OOV yedek kökü ("${yedek}")${ekYedekler} terim olarak korunur.`
+        )
+      );
+    } else {
+      if (parca.secim) {
+        parcalar.push(oge("div", "okuma-grup-baslik", "Seçilen çözümleme"));
+        parcalar.push(okumaKartiOlustur(parca.secim, true));
+      }
+      const digerler = parca.adaylar.filter((a) => !analizEsitMi(a, parca.secim));
+      if (digerler.length > 0) {
+        parcalar.push(oge("div", "okuma-grup-baslik", `Diğer olası okumalar (${digerler.length})`));
+        for (const aday of digerler) {
+          parcalar.push(okumaKartiOlustur(aday, false));
+        }
+      } else {
+        parcalar.push(oge("p", "panel-not", "Bu parça için tek morfolojik okuma üretildi (belirsizlik yok)."));
+      }
+    }
+
+    panelIcerik.replaceChildren(...parcalar);
+    if (
+      kullaniciActi &&
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(max-width: 920px)").matches
+    ) {
+      incelemePaneli.classList.add("cekmecede-acik");
+    }
+  }
+
+  function indeksSeridiniCiz(tumParcalar) {
+    const govdeMi = indeksBirimi === "govde";
+    const secimliKume = new Set();
+    const tumKume = new Set();
+
+    for (const p of tumParcalar) {
+      const sk = govdeMi ? parcaSecimliGovde(p) : parcaSecimliKok(p);
+      if (sk) secimliKume.add(sk);
+      const tumListe = govdeMi ? parcaTumGovdeler(p) : parcaTumKokler(p);
+      for (const k of tumListe) tumKume.add(k);
+    }
+
+    const secimliDizi = [...secimliKume];
+    const ekAdayDizi = [...tumKume].filter((k) => !secimliKume.has(k));
+
+    if (aktifTerimFiltresi && !tumKume.has(aktifTerimFiltresi)) {
+      aktifTerimFiltresi = null;
+    }
+
+    if (secimliBaslik) {
+      secimliBaslik.textContent = govdeMi ? "Seçimli Gövdeler" : "Seçimli Kökler";
+    }
+    if (cokluBaslik) {
+      cokluBaslik.textContent = govdeMi ? "Çoklu Gövde Ek Adayları" : "Çoklu Kök Ek Adayları";
+    }
+    if (secimliSayac) {
+      secimliSayac.textContent = `${secimliDizi.length} tekil ${govdeMi ? "gövde" : "kök"}`;
+    }
+    if (cokluSayac) {
+      cokluSayac.textContent = ekAdayDizi.length
+        ? `+${ekAdayDizi.length} elenen aday ${govdeMi ? "gövde" : "kök"}`
+        : "ek aday yok";
+    }
+    if (filtreDurum) {
+      filtreDurum.textContent = aktifTerimFiltresi
+        ? `Filtre: "${aktifTerimFiltresi}" (kaldırmak için tekrar tıklayın)`
+        : "Terime tıklayarak eşleşen kelimeleri vurgulayın";
+    }
+
+    if (secimliTerimler) {
+      if (secimliDizi.length === 0) {
+        secimliTerimler.replaceChildren(oge("span", "terim-bos", "Arama terimi yok"));
+      } else {
+        secimliTerimler.replaceChildren(...secimliDizi.map((terim) => {
+          const b = oge("button", "terim-etiketi");
+          b.type = "button";
+          b.dataset.terim = terim;
+          const aktifMi = aktifTerimFiltresi === terim;
+          b.classList.toggle("aktif", aktifMi);
+          b.setAttribute("aria-pressed", aktifMi ? "true" : "false");
+          b.append(oge("code", "terim-etiketi-kod", terim));
+          b.addEventListener("click", () => {
+            aktifTerimFiltresi = aktifTerimFiltresi === terim ? null : terim;
+            gorunumuYenile(false);
+          });
+          return b;
+        }));
+      }
+    }
+
+    if (cokluTerimler) {
+      if (ekAdayDizi.length === 0) {
+        cokluTerimler.replaceChildren(
+          oge("span", "terim-bos", govdeMi ? "Tüm adaylar seçilen gövdelerle örtüşüyor" : "Tüm adaylar seçilen köklerle örtüşüyor")
+        );
+      } else {
+        cokluTerimler.replaceChildren(...ekAdayDizi.map((terim) => {
+          const b = oge("button", "terim-etiketi fazla-kok");
+          b.type = "button";
+          b.dataset.terim = terim;
+          const aktifMi = aktifTerimFiltresi === terim;
+          b.classList.toggle("aktif", aktifMi);
+          b.setAttribute("aria-pressed", aktifMi ? "true" : "false");
+          b.append(oge("code", "terim-etiketi-kod", `+${terim}`));
+          b.addEventListener("click", () => {
+            aktifTerimFiltresi = aktifTerimFiltresi === terim ? null : terim;
+            gorunumuYenile(false);
+          });
+          return b;
+        }));
+      }
+    }
+  }
+
+  function gorunumuYenile(yenidenCozumle = true) {
+    if (!cozumleyici || !girdi) return;
+
+    const metin = girdi.value;
+    if (orneklerKutu) {
+      for (const dugme of orneklerKutu.querySelectorAll("[data-metin]")) {
+        const eslestiMi = dugme.dataset.metin === metin;
+        dugme.setAttribute("aria-pressed", eslestiMi ? "true" : "false");
+        dugme.classList.toggle("aktif", eslestiMi);
+      }
+    }
+
+    if (yenidenCozumle) {
+      const t0 = simdiMs();
+      sonVeri = cozumleyici.analyzeText(metin, { flexible: esnekKip });
+      let sureMs = simdiMs() - t0;
+      if (sureMs < 1 && metin.length > 0 && metin.length <= 400) {
+        let tekrar = 0;
+        const tOlc = simdiMs();
+        while (tekrar < 12 && simdiMs() - tOlc < 2) {
+          cozumleyici.analyzeText(metin, { flexible: esnekKip });
+          tekrar++;
+        }
+        const gecen = simdiMs() - tOlc;
+        if (gecen > 0 && tekrar > 0) sureMs = gecen / tekrar;
+      }
+      rozetMetniGuncelle(rozetSure, "Çözümleme", metin.trim() ? sureBicimle(sureMs) : "Hazır");
+    }
+
+    const tumParcalar = [];
+    for (let ci = 0; ci < sonVeri.cumleler.length; ci++) {
+      for (let pi = 0; pi < sonVeri.cumleler[ci].parcalar.length; pi++) {
+        const p = sonVeri.cumleler[ci].parcalar[pi];
+        tumParcalar.push({ ...p, anahtar: `${ci}:${pi}` });
+      }
+    }
+
+    const kelimeSayisi = tumParcalar.filter((p) => p.tur === "kelime" || p.tur === "sayi").length;
+    const belirsizSayisi = tumParcalar.filter((p) => p.adaylar.length > 1).length;
+    const kipEtiket = esnekKip ? " · ASCII esnek kip açık" : "";
+    if (metinOzet) {
+      metinOzet.textContent = `${sonVeri.cumleler.length} cümle · ${kelimeSayisi} sözcük/sayı · ${belirsizSayisi} çok adaylı sözcük${kipEtiket}`;
+    }
+
+    indeksSeridiniCiz(tumParcalar);
+
+    if (!cumleListesi) {
+      paneliGuncelle(tumParcalar[0] || null, false);
+      return;
+    }
+
+    if (tumParcalar.length === 0) {
+      seciliAnahtar = null;
+      cumleListesi.replaceChildren(
+        oge("div", "bos-durum", "Çözümlemek için yukarıya Türkçe bir kelime veya cümle yazın.")
+      );
+      paneliGuncelle(null, false);
+      return;
+    }
+
+    let seciliParca = tumParcalar.find((p) => p.anahtar === seciliAnahtar);
+    if (!seciliParca) {
+      seciliParca = tumParcalar.find((p) => p.adaylar.length > 1 && p.secim && p.secim.ekler.length > 0)
+        || tumParcalar.find((p) => p.adaylar.length > 1)
+        || tumParcalar.find((p) => p.tur === "kelime" || p.tur === "sayi")
+        || tumParcalar[0];
+      seciliAnahtar = seciliParca.anahtar;
+    }
+
+    const govdeMi = indeksBirimi === "govde";
+    const cumleDugumleri = sonVeri.cumleler.map((cumle, ci) => {
+      const kutu = oge("div", "cumle-kutu");
+      if (sonVeri.cumleler.length > 1) {
+        kutu.append(oge("div", "cumle-meta", `Cümle ${ci + 1} · karakter [${cumle.bas}..${cumle.son}]`));
+      }
+      const akis = oge("div", "parca-akisi");
+
+      cumle.parcalar.forEach((p, pi) => {
+        const anahtar = `${ci}:${pi}`;
+        const seciliMi = seciliAnahtar === anahtar;
+
+        if (p.tur === "noktalama") {
+          const nok = oge("button", "noktalama-tasi", p.metin);
+          nok.type = "button";
+          nok.dataset.parcaAnahtar = anahtar;
+          nok.setAttribute("aria-pressed", seciliMi ? "true" : "false");
+          if (seciliMi) nok.classList.add("secili");
+          nok.addEventListener("click", () => {
+            seciliAnahtar = anahtar;
+            gorunumuYenile(false);
+            paneliGuncelle({ ...p, anahtar }, true);
+          });
+          akis.append(nok);
+          return;
+        }
+
+        const tas = oge("button", "kelime-tasi");
+        tas.type = "button";
+        tas.dataset.parcaAnahtar = anahtar;
+        tas.dataset.parcaTur = p.tur;
+        tas.dataset.cokAdayli = p.adaylar.length > 1 ? "true" : "false";
+        tas.setAttribute("aria-pressed", seciliMi ? "true" : "false");
+        if (seciliMi) tas.classList.add("secili");
+        if (p.adaylar.length > 1) tas.classList.add("cok-adayli");
+        if (p.tur === "kelime" && p.adaylar.length === 0) tas.classList.add("sozluk-disi");
+        const parcaTerimleri = govdeMi ? parcaTumGovdeler(p) : parcaTumKokler(p);
+        if (aktifTerimFiltresi && parcaTerimleri.includes(aktifTerimFiltresi)) {
+          tas.classList.add("terim-eslesti");
+        }
+
+        const ustSatir = oge("span", "yuzey-satir");
+        ustSatir.append(oge("span", "yuzey-metin", p.metin));
+        if (p.adaylar.length > 1) {
+          const adayRozet = oge("span", "aday-sayisi", `${p.adaylar.length}`);
+          adayRozet.title = `${p.adaylar.length} aday çözümleme`;
+          ustSatir.append(adayRozet);
+        }
+        tas.append(ustSatir);
+
+        const altSatir = oge("code", "alt-cozum");
+        if (p.tur === "adres") {
+          altSatir.append(oge("span", "alt-yok", "adres"));
+        } else if (p.secim) {
+          altSatir.append(oge("span", "alt-kok", p.secim.kok));
+          for (const ek of p.secim.ekler) {
+            if (!ek.yuzey) continue;
+            altSatir.append(oge("span", "alt-arti", "+"), oge("span", "alt-ek", ek.yuzey));
+          }
+          if (govdeMi && p.secim.govde && p.secim.govde !== p.secim.kok) {
+            altSatir.append(oge("span", "alt-arti", " → "), oge("span", "alt-kok", p.secim.govde));
+          }
+        } else {
+          altSatir.append(oge("span", "alt-yok", "sözlük dışı"));
+        }
+        tas.append(altSatir);
+
+        tas.addEventListener("click", () => {
+          seciliAnahtar = anahtar;
+          gorunumuYenile(false);
+          paneliGuncelle({ ...p, anahtar }, true);
+        });
+
+        akis.append(tas);
+      });
+
+      kutu.append(akis);
+      return kutu;
+    });
+
+    cumleListesi.replaceChildren(...cumleDugumleri);
+    paneliGuncelle(seciliParca, false);
+  }
+
+  function cumleyiTezgahtaAc(metin, esnek = false, belgeNo = "", hedefBirim = "") {
+    if (!girdi) return;
+    girdi.value = metin;
+    if (belgeNo) {
+      girdi.dataset.sonAktarilanBelge = belgeNo;
+      if (tezgahBolumu) tezgahBolumu.dataset.sonAktarilanBelge = belgeNo;
+    }
+    if (hedefBirim) {
+      indeksBiriminiAyarla(hedefBirim);
+    }
+    esnekKipAyarla(esnek);
+    seciliAnahtar = null;
+    aktifTerimFiltresi = null;
+    gorunumuYenile(true);
+
+    const azaltilmisHareket =
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const kaydirmaHedefi = tezgahBolumu || girdi;
+    if (kaydirmaHedefi && typeof kaydirmaHedefi.scrollIntoView === "function") {
+      kaydirmaHedefi.scrollIntoView({
+        behavior: azaltilmisHareket ? "auto" : "smooth",
+        block: "start"
+      });
+    }
+  }
+
+  if (heroTezgahaAktar && heroGirdi) {
+    heroTezgahaAktar.addEventListener("click", () => {
+      const deger = heroGirdi.value.trim();
+      if (!deger) return;
+      const asciiMi = !/[ğüşıöçĞÜŞİÖÇ]/.test(deger);
+      cumleyiTezgahtaAc(deger, asciiMi);
+    });
+  }
+
+  if (tezgahIndeksSecici) {
+    for (const dugme of tezgahIndeksSecici.querySelectorAll("[data-indeks-birimi]")) {
+      dugme.addEventListener("click", () => {
+        indeksBiriminiAyarla(dugme.dataset.indeksBirimi || "kok");
+        aktifTerimFiltresi = null;
+        gorunumuYenile(false);
+      });
+    }
+  }
+
+  /* ==================== BİLEŞEN 2: CANLI 3'LÜ BELGE ARAMASI ==================== */
+  function aramaKipiniAyarla(yeniKip) {
+    aramaKokekKipi = yeniKip === "govde" ? "govde" : "kok";
+    if (aramaKipSecici) {
+      for (const dugme of aramaKipSecici.querySelectorAll("[data-kokek-kip]")) {
+        const seciliMi = dugme.dataset.kokekKip === aramaKokekKipi;
+        dugme.setAttribute("aria-pressed", seciliMi ? "true" : "false");
+        dugme.classList.toggle("aktif", seciliMi);
+      }
+    }
+    if (kokekSutunAd) {
+      kokekSutunAd.textContent = aramaKokekKipi === "govde"
+        ? "kokek (Yapım-Koruyan Gövde + ASCII)"
+        : "kokek (Derin Kök + ASCII Esnek)";
+    }
+  }
+
+  function vurguluMetinOlustur(metin, araliklar) {
+    const kapsul = oge("p", "belge-vurgulu");
+    if (!araliklar || araliklar.length === 0) {
+      kapsul.textContent = metin;
+      return kapsul;
+    }
+    const sirali = [...araliklar].sort((a, b) => a.bas - b.bas);
+    const karakterler = Array.from(metin);
+    let imlec = 0;
+    for (const { bas, son } of sirali) {
+      if (bas < imlec) continue;
+      if (bas > imlec) {
+        kapsul.append(kokBelge.createTextNode(karakterler.slice(imlec, bas).join("")));
+      }
+      kapsul.append(oge("mark", "", karakterler.slice(bas, son).join("")));
+      imlec = son;
+    }
+    if (imlec < karakterler.length) {
+      kapsul.append(kokBelge.createTextNode(karakterler.slice(imlec).join("")));
+    }
+    return kapsul;
+  }
+
+  function terimSatiriCiz(hedef, onEk, ciftler) {
+    if (!hedef) return;
+    if (ciftler.length === 0) {
+      hedef.replaceChildren(oge("span", "terim-bos", "Sorgu boş"));
+      return;
+    }
+    const dugumler = [oge("span", "terim-baslik", onEk)];
+    for (const { yuzey, kok } of ciftler) {
+      const yazi = yuzey === kok ? kok : `${yuzey} → ${kok}`;
+      dugumler.push(kokBelge.createTextNode(" "), oge("code", "sorgu-kok-etiket", yazi));
+    }
+    hedef.replaceChildren(...dugumler);
+  }
+
+  function sutunSonuclariniCiz(listeHedef, skorHedef, sonuclar, ilgiliKume, kokekSutunuMu = false) {
+    if (skorHedef) {
+      const dogruSayi = ilgiliKume
+        ? sonuclar.filter((s) => ilgiliKume.has(s.belge.no)).length
+        : sonuclar.length;
+      const yanlisSayi = ilgiliKume ? sonuclar.length - dogruSayi : 0;
+
+      skorHedef.className = "arama-skor";
+      skorHedef.dataset.durum = "notr";
+      if (ilgiliKume) {
+        const beklenen = ilgiliKume.size;
+        if (yanlisSayi > 0) {
+          skorHedef.textContent = `${dogruSayi}/${beklenen} doğru · ${yanlisSayi} yanlış`;
+          skorHedef.classList.add("arama-skor-uyari");
+          skorHedef.dataset.durum = "uyari";
+        } else if (dogruSayi === beklenen && beklenen > 0) {
+          skorHedef.textContent = `${dogruSayi}/${beklenen} eşleşme`;
+          skorHedef.classList.add("arama-skor-tam");
+          skorHedef.dataset.durum = "tam";
+        } else {
+          skorHedef.textContent = `${dogruSayi}/${beklenen} eşleşme`;
+          if (dogruSayi === 0) {
+            skorHedef.classList.add("arama-skor-uyari");
+            skorHedef.dataset.durum = "eksik";
+          }
+        }
+      } else {
+        skorHedef.textContent = `${sonuclar.length} eşleşme`;
+        if (kokekSutunuMu && sonuclar.length > 0) {
+          skorHedef.classList.add("arama-skor-tam");
+          skorHedef.dataset.durum = "tam";
+        }
+      }
+    }
+
+    if (!listeHedef) return;
+    if (sonuclar.length === 0) {
+      listeHedef.replaceChildren(oge("div", "arama-bos", "Eşleşen belge bulunamadı."));
+      return;
+    }
+
+    listeHedef.replaceChildren(...sonuclar.map(({ belge, araliklar, ipucu }) => {
+      const yanlisMi = Boolean(ilgiliKume && !ilgiliKume.has(belge.no));
+      const kart = oge("article", yanlisMi ? "arama-belge-karti yanlis-eslesme" : "arama-belge-karti");
+      kart.dataset.belgeNo = belge.no;
+      kart.dataset.yanlisEslesme = yanlisMi ? "true" : "false";
+
+      const ust = oge("div", "arama-belge-ust");
+      ust.append(oge("code", "belge-no", belge.no));
+      if (yanlisMi) {
+        ust.append(oge("span", "yanlis-rozet", "Yanlış eşleşme"));
+      }
+      kart.append(ust);
+      kart.append(vurguluMetinOlustur(belge.metin, araliklar));
+
+      const alt = oge("div", "belge-kok-ipucu");
+      alt.append(oge("code", "belge-eslesme-iz", ipucu));
+      const dugme = oge("button", "tezgaha-gonder", "Tezgâhta incele");
+      dugme.type = "button";
+      dugme.dataset.tezgahBelge = belge.no;
+      dugme.addEventListener("click", (olay) => {
+        olay.stopPropagation();
+        cumleyiTezgahtaAc(belge.metin, false, belge.no, aramaKokekKipi);
+      });
+      alt.append(dugme);
+      kart.append(alt);
+
+      kart.addEventListener("click", () => {
+        if (
+          typeof window !== "undefined" &&
+          typeof window.getSelection === "function" &&
+          String(window.getSelection()).length > 0
+        ) {
+          return;
+        }
+        cumleyiTezgahtaAc(belge.metin, false, belge.no, aramaKokekKipi);
+      });
+
+      return kart;
+    }));
+  }
+
+  function aramaIndeksiniKur() {
+    if (!cozumleyici) return;
+    indekslenenBelgeler = belgeIndeksiOlustur(cozumleyici, ARAMA_BELGELERI);
+
+    if (!havuzListesi) return;
+    havuzListesi.replaceChildren(...indekslenenBelgeler.map((b) => {
+      const satir = oge("div", "havuz-satir");
+      satir.dataset.belgeNo = b.no;
+      const sol = oge("span", "havuz-metin");
+      sol.append(oge("code", "belge-no", b.no), kokBelge.createTextNode(` ${b.metin}`));
+      const dugme = oge("button", "tezgaha-gonder", "Tezgâhta aç");
+      dugme.type = "button";
+      dugme.dataset.tezgahBelge = b.no;
+      dugme.addEventListener("click", (olay) => {
+        olay.stopPropagation();
+        cumleyiTezgahtaAc(b.metin, false, b.no, aramaKokekKipi);
+      });
+      satir.addEventListener("click", () => {
+        if (
+          typeof window !== "undefined" &&
+          typeof window.getSelection === "function" &&
+          String(window.getSelection()).length > 0
+        ) {
+          return;
+        }
+        cumleyiTezgahtaAc(b.metin, false, b.no, aramaKokekKipi);
+      });
+      satir.append(sol, dugme);
+      return satir;
+    }));
+  }
+
+  function canliAramayiYenile() {
+    const hamSorgu = aramaGirdi ? aramaGirdi.value : HAZIR_SORGULAR[0].sorgu;
+    const temizSorgu = String(hamSorgu || "").trim();
+
+    if (hazirSorgularKutu) {
+      for (const cip of hazirSorgularKutu.querySelectorAll("[data-sorgu]")) {
+        const eslestiMi = cip.dataset.sorgu === temizSorgu;
+        cip.setAttribute("aria-pressed", eslestiMi ? "true" : "false");
+        cip.classList.toggle("aktif", eslestiMi);
+      }
+    }
+
+    if (!cozumleyici || indekslenenBelgeler.length === 0) return;
+
+    const aramaSonucu = belgelerdeAra(cozumleyici, indekslenenBelgeler, hamSorgu, aramaKokekKipi);
+    if (aramaNotu) {
+      aramaNotu.textContent = aramaSonucu.notMetni.replace(/->/g, "→");
+    }
+    rozetMetniGuncelle(
+      aramaSure,
+      "Sorgu",
+      aramaSonucu.temizSorgu ? sureBicimle(aramaSonucu.sureMs) : "Hazır"
+    );
+
+    terimSatiriCiz(terimDuz, "Terim:", aramaSonucu.duz.ciftler);
+    terimSatiriCiz(terimSnowball, "Kesim:", aramaSonucu.snowball.ciftler);
+    terimSatiriCiz(terimKokek, aramaKokekKipi === "govde" ? "Gövde:" : "Kök:", aramaSonucu.kokek.ciftler);
+
+    sutunSonuclariniCiz(listeDuz, skorDuz, aramaSonucu.duz.sonuclar, aramaSonucu.ilgiliKume, false);
+    sutunSonuclariniCiz(listeSnowball, skorSnowball, aramaSonucu.snowball.sonuclar, aramaSonucu.ilgiliKume, false);
+    sutunSonuclariniCiz(listeKokek, skorKokek, aramaSonucu.kokek.sonuclar, aramaSonucu.ilgiliKume, true);
+  }
+
+  if (aramaKipSecici) {
+    for (const dugme of aramaKipSecici.querySelectorAll("[data-kokek-kip]")) {
+      dugme.addEventListener("click", () => {
+        aramaKipiniAyarla(dugme.dataset.kokekKip || "kok");
+        canliAramayiYenile();
+      });
+    }
+  }
+
+  if (hazirSorgularKutu) {
+    const mevcutSorgular = hazirSorgularKutu.querySelectorAll("[data-sorgu]");
+    if (mevcutSorgular.length === 0) {
+      for (const h of HAZIR_SORGULAR) {
+        const cip = oge("button", "sorgu-cip");
+        cip.type = "button";
+        cip.dataset.sorgu = h.sorgu;
+        cip.append(
+          oge("code", "sorgu-cip-kod", h.sorgu),
+          oge("span", "sorgu-cip-etiket", h.etiket)
+        );
+        hazirSorgularKutu.append(cip);
+      }
+    }
+    for (const cip of hazirSorgularKutu.querySelectorAll("[data-sorgu]")) {
+      cip.addEventListener("click", () => {
+        const secilen = cip.dataset.sorgu || "";
+        const kayit = HAZIR_SORGULAR.find((h) => h.sorgu === secilen);
+        if (kayit && kayit.onerilenKip) {
+          aramaKipiniAyarla(kayit.onerilenKip);
+        }
+        if (aramaGirdi) aramaGirdi.value = secilen;
+        canliAramayiYenile();
+      });
+    }
+    const baslangicSorgu = aramaGirdi ? aramaGirdi.value.trim() : HAZIR_SORGULAR[0].sorgu;
+    for (const cip of hazirSorgularKutu.querySelectorAll("[data-sorgu]")) {
+      const eslestiMi = cip.dataset.sorgu === baslangicSorgu;
+      cip.setAttribute("aria-pressed", eslestiMi ? "true" : "false");
+      cip.classList.toggle("aktif", eslestiMi);
+    }
+  }
+
+  if (aramaGirdi) {
+    aramaGirdi.addEventListener("input", () => canliAramayiYenile());
+    aramaGirdi.addEventListener("keydown", (olay) => {
+      if (olay.key === "Enter") {
+        olay.preventDefault();
+        canliAramayiYenile();
+      }
+    });
+  }
+
+  /* ==================== ÖZEL SÖZLÜK VE ÖRNEK CÜMLELER ==================== */
+  function ozelSozluguUygula(yenile = true) {
+    if (!cozumleyici) return;
+    cozumleyici.resetDictionary();
+    const hamSatirlar = ozelSozlukGirdi ? ozelSozlukGirdi.value : VARSAYILAN_OZEL_SOZLUK;
+    const doluSatirlar = hamSatirlar
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !s.startsWith("#"));
+    const eklenen = doluSatirlar.length > 0 ? cozumleyici.addDictionary(hamSatirlar) : 0;
+    const toplam = cozumleyici.rootCount;
+
+    if (ozelSozlukDurum) {
+      if (doluSatirlar.length === 0) {
+        ozelSozlukDurum.textContent = "özel kök yok";
+      } else if (eklenen > 0) {
+        ozelSozlukDurum.textContent = `${doluSatirlar.length} satır · +${eklenen} yeni kök etkin`;
+      } else {
+        ozelSozlukDurum.textContent = `${doluSatirlar.length} satır (yerleşik sözlükte mevcut)`;
+      }
+    }
+
+    const sozlukMetni = eklenen > 0
+      ? `${toplam.toLocaleString("tr-TR")} kök (+${eklenen} özel)`
+      : `${toplam.toLocaleString("tr-TR")} kök`;
+    rozetMetniGuncelle(rozetSozluk, "Sözlük", sozlukMetni);
+
+    aramaIndeksiniKur();
+    if (yenile) {
+      heroYenile();
+      canliAramayiYenile();
+      gorunumuYenile(true);
+    }
+  }
+
+  if (orneklerKutu) {
+    const mevcutOrnekler = orneklerKutu.querySelectorAll("[data-metin], [data-ornek-indeks]");
+    if (mevcutOrnekler.length === 0) {
+      ORNEKLER.forEach((ornek, indeks) => {
+        const b = oge("button", "ornek-dugme", ornek.etiket);
+        b.type = "button";
+        b.dataset.ornekIndeks = String(indeks);
+        b.dataset.metin = ornek.metin;
+        orneklerKutu.append(b);
+      });
+    }
+    orneklerKutu.querySelectorAll("button").forEach((dugme, sira) => {
+      const kayitIndeks = dugme.dataset.ornekIndeks !== undefined
+        ? Number(dugme.dataset.ornekIndeks)
+        : sira;
+      const ornek = ORNEKLER[kayitIndeks] || ORNEKLER.find((o) => o.metin === dugme.dataset.metin);
+      if (!ornek) return;
+      if (!dugme.dataset.metin) dugme.dataset.metin = ornek.metin;
+      dugme.addEventListener("click", () => {
+        if (girdi) girdi.value = ornek.metin;
+        esnekKipAyarla(Boolean(ornek.esnek));
+        indeksBiriminiAyarla(ornek.indeksBirimi || "kok");
+        if (ornek.ozelAc) {
+          if (ozelSozlukBolumu && "open" in ozelSozlukBolumu) {
+            ozelSozlukBolumu.open = true;
+          }
+          if (ozelSozlukGirdi && !ozelSozlukGirdi.value.trim()) {
+            ozelSozlukGirdi.value = VARSAYILAN_OZEL_SOZLUK;
+            ozelSozluguUygula(false);
+          }
+        }
+        seciliAnahtar = null;
+        aktifTerimFiltresi = null;
+        gorunumuYenile(true);
+      });
+    });
+  }
+
+  if (esnekAnahtar) {
+    esnekAnahtar.addEventListener("click", () => {
+      esnekKipAyarla(!esnekKip);
+      gorunumuYenile(true);
+    });
+  }
+
+  if (sozlukUygulaDugme) {
+    sozlukUygulaDugme.addEventListener("click", () => {
+      ozelSozluguUygula(true);
+    });
+  }
+
+  if (sozlukSifirlaDugme) {
+    sozlukSifirlaDugme.addEventListener("click", () => {
+      if (ozelSozlukGirdi) ozelSozlukGirdi.value = "";
+      ozelSozluguUygula(true);
+    });
+  }
+
+  if (ozelSozlukGirdi) {
+    ozelSozlukGirdi.addEventListener("input", () => {
+      clearTimeout(sozlukZamanlayici);
+      sozlukZamanlayici = setTimeout(() => ozelSozluguUygula(true), 140);
+    });
+  }
+
+  if (temizleDugme && girdi) {
+    temizleDugme.addEventListener("click", () => {
+      girdi.value = "";
+      seciliAnahtar = null;
+      aktifTerimFiltresi = null;
+      gorunumuYenile(true);
+      girdi.focus();
+    });
+  }
+
+  if (girdi) {
+    girdi.addEventListener("input", () => gorunumuYenile(true));
+  }
+
+  if (panelKapat && incelemePaneli) {
+    panelKapat.addEventListener("click", () => {
+      incelemePaneli.classList.remove("cekmecede-acik");
+    });
+  }
+
+  kokBelge.addEventListener("keydown", (olay) => {
+    if (olay.key === "Escape" && incelemePaneli) {
+      incelemePaneli.classList.remove("cekmecede-acik");
+    }
+  });
+
+  if (temaDugme && kokBelge.documentElement) {
+    temaDugme.addEventListener("click", () => {
+      const kok = kokBelge.documentElement;
+      const sistemKoyu =
+        typeof window !== "undefined" &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const mevcut = kok.getAttribute("data-tema");
+      const simdiKoyu = mevcut ? mevcut === "koyu" : sistemKoyu;
+      kok.setAttribute("data-tema", simdiKoyu ? "acik" : "koyu");
+    });
+  }
+
+  /* ==================== BİLEŞEN 4: KOD SEKMELERİ VE KOPYALAMA ==================== */
+  if (kodSekmeleriKutu && kodSekmeleriKutu.querySelectorAll('[role="tab"]').length === 0) {
+    kodSekmeleriKutu.setAttribute("role", "tablist");
+    if (!kodSekmeleriKutu.getAttribute("aria-label")) {
+      kodSekmeleriKutu.setAttribute("aria-label", "Hızlı başlangıç kod örnekleri");
+    }
+    KOD_SEKMELERI.forEach((sekmeVeri, indeks) => {
+      const sekme = oge("button", "kod-sekme", sekmeVeri.etiket);
+      sekme.type = "button";
+      sekme.setAttribute("role", "tab");
+      sekme.id = `sekme-${sekmeVeri.anahtar}`;
+      sekme.dataset.sekme = sekmeVeri.anahtar;
+      sekme.setAttribute("aria-controls", `panel-${sekmeVeri.anahtar}`);
+      sekme.setAttribute("aria-selected", indeks === 0 ? "true" : "false");
+      sekme.tabIndex = indeks === 0 ? 0 : -1;
+      if (indeks === 0) sekme.classList.add("aktif");
+      kodSekmeleriKutu.append(sekme);
+
+      if (kodPanelleriKutu && !kokBelge.getElementById(`panel-${sekmeVeri.anahtar}`)) {
+        const panel = oge("div", "kod-panel");
+        panel.setAttribute("role", "tabpanel");
+        panel.id = `panel-${sekmeVeri.anahtar}`;
+        panel.dataset.panel = sekmeVeri.anahtar;
+        panel.setAttribute("aria-labelledby", sekme.id);
+        panel.hidden = indeks !== 0;
+        panel.dataset.aktif = indeks === 0 ? "true" : "false";
+
+        const ustCubuk = oge("div", "kod-panel-ust");
+        const kopyaDugme = oge("button", "kod-kopyala", "Kodu kopyala");
+        kopyaDugme.type = "button";
+        kopyaDugme.dataset.kopyala = "";
+        ustCubuk.append(kopyaDugme);
+
+        const pre = oge("pre", "kod-icerik");
+        pre.append(oge("code", "", sekmeVeri.kod));
+        panel.append(ustCubuk, pre);
+        kodPanelleriKutu.append(panel);
+      }
+    });
+  }
+
+  function kopyaDugmesiniSifirla(dugme) {
+    if (!dugme) return;
+    if (dugme._kopyaZamanlayici) {
+      clearTimeout(dugme._kopyaZamanlayici);
+      dugme._kopyaZamanlayici = null;
+    }
+    if (dugme.dataset.ilkMetin) {
+      dugme.textContent = dugme.dataset.ilkMetin;
+    }
+    delete dugme.dataset.durum;
+    dugme.classList.remove("kopyalandi");
+  }
+
+  for (const sekmeListesi of kokBelge.querySelectorAll('[role="tablist"]')) {
+    const sekmeler = () => [...sekmeListesi.querySelectorAll('[role="tab"]')];
+
+    const paneliBul = (sekme) => {
+      const hedefId = sekme.getAttribute("aria-controls");
+      if (hedefId) {
+        const hedef = kokBelge.getElementById(hedefId);
+        if (hedef) return hedef;
+      }
+      if (sekme.dataset.sekme) {
+        return kokBelge.querySelector(`[role="tabpanel"][data-panel="${sekme.dataset.sekme}"]`);
+      }
+      return null;
+    };
+
+    const sekmeEtkinlestir = (hedefSekme, odakla = false) => {
+      const liste = sekmeler();
+      for (const s of liste) {
+        const seciliMi = s === hedefSekme;
+        s.setAttribute("aria-selected", seciliMi ? "true" : "false");
+        s.tabIndex = seciliMi ? 0 : -1;
+        s.classList.toggle("aktif", seciliMi);
+        const p = paneliBul(s);
+        if (p) {
+          p.hidden = !seciliMi;
+          p.dataset.aktif = seciliMi ? "true" : "false";
+        }
+      }
+      const kapsayiciBolum = sekmeListesi.closest("[data-kod-bolumu], section") || kokBelge;
+      for (const kopyaDugme of kapsayiciBolum.querySelectorAll("[data-kopyala], #kod-kopyala")) {
+        kopyaDugmesiniSifirla(kopyaDugme);
+      }
+      if (odakla && typeof hedefSekme.focus === "function") {
+        hedefSekme.focus();
+      }
+    };
+
+    const ilkSecili = sekmeler().find((s) => s.getAttribute("aria-selected") === "true") || sekmeler()[0];
+    if (ilkSecili) {
+      sekmeEtkinlestir(ilkSecili, false);
+    }
+
+    for (const sekme of sekmeler()) {
+      sekme.addEventListener("click", () => sekmeEtkinlestir(sekme, false));
+    }
+
+    sekmeListesi.addEventListener("keydown", (olay) => {
+      const liste = sekmeler();
+      if (liste.length === 0) return;
+      const aktifOge = olay.target && olay.target.closest ? olay.target.closest('[role="tab"]') : null;
+      const mevcutIndeks = Math.max(0, liste.indexOf(aktifOge));
+      let yeniIndeks = -1;
+
+      if (olay.key === "ArrowRight") {
+        yeniIndeks = (mevcutIndeks + 1) % liste.length;
+      } else if (olay.key === "ArrowLeft") {
+        yeniIndeks = (mevcutIndeks - 1 + liste.length) % liste.length;
+      } else if (olay.key === "Home") {
+        yeniIndeks = 0;
+      } else if (olay.key === "End") {
+        yeniIndeks = liste.length - 1;
+      }
+
+      if (yeniIndeks !== -1) {
+        olay.preventDefault();
+        sekmeEtkinlestir(liste[yeniIndeks], true);
+      }
+    });
+  }
+
+  function kopyalanacakMetniCikar(dugme) {
+    if (dugme.dataset.kopyalaHedef) {
+      const hedef = kokBelge.getElementById(dugme.dataset.kopyalaHedef);
+      if (hedef) return hedef.textContent || "";
+    }
+    if (dugme.dataset.kopyalaMetin) {
+      return dugme.dataset.kopyalaMetin;
+    }
+    const kodKutu = dugme.closest("[data-kod-kutu]");
+    if (kodKutu) {
+      const kod = kodKutu.querySelector("pre code, pre, code");
+      if (kod) return kod.textContent || "";
+    }
+    const panel = dugme.closest('[role="tabpanel"]');
+    if (panel) {
+      const anaKod = panel.querySelector("[data-ana-kod] code, [data-ana-kod]");
+      if (anaKod) return anaKod.textContent || "";
+      const bloklar = [...panel.querySelectorAll("pre code, pre")];
+      const tekilBloklar = bloklar.filter((b) => !bloklar.some((ebeveyn) => ebeveyn !== b && ebeveyn.contains(b)));
+      if (tekilBloklar.length > 0) {
+        return tekilBloklar.map((b) => (b.textContent || "").trim()).filter(Boolean).join("\n\n");
+      }
+    }
+    const bolum = dugme.closest("[data-kod-bolumu], #hizli-baslangic, section") || kokBelge;
+    const aktifPanel = bolum.querySelector('[role="tabpanel"]:not([hidden])');
+    if (aktifPanel) {
+      const bloklar = [...aktifPanel.querySelectorAll("pre code, pre")];
+      const tekilBloklar = bloklar.filter((b) => !bloklar.some((ebeveyn) => ebeveyn !== b && ebeveyn.contains(b)));
+      if (tekilBloklar.length > 0) {
+        return tekilBloklar.map((b) => (b.textContent || "").trim()).filter(Boolean).join("\n\n");
+      }
+    }
+    return "";
+  }
+
+  const kopyaDugmeleri = new Set([
+    ...kokBelge.querySelectorAll("[data-kopyala]"),
+    ...(kokBelge.getElementById("kod-kopyala") ? [kokBelge.getElementById("kod-kopyala")] : [])
+  ]);
+
+  for (const dugme of kopyaDugmeleri) {
+    dugme.addEventListener("click", async () => {
+      const metin = kopyalanacakMetniCikar(dugme).trim();
+      if (!metin) return;
+
+      let kopyalandiMi = false;
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try {
+          await navigator.clipboard.writeText(metin);
+          kopyalandiMi = true;
+        } catch {
+          kopyalandiMi = yedekPanoyaKopyala(kokBelge, metin);
+        }
+      } else {
+        kopyalandiMi = yedekPanoyaKopyala(kokBelge, metin);
+      }
+
+      if (!dugme.dataset.ilkMetin) {
+        dugme.dataset.ilkMetin = (dugme.textContent || "Kopyala").trim();
+      }
+      const onayEtiketi = dugme.dataset.kopyalandiMetin || "Kopyalandı";
+      dugme.textContent = onayEtiketi;
+      dugme.dataset.durum = "kopyalandi";
+      dugme.dataset.sonKopyaUzunluk = String(metin.length);
+      dugme.classList.add("kopyalandi");
+      if (kopyaBildirim) {
+        kopyaBildirim.textContent = kopyalandiMi ? "Kod panoya kopyalandı." : "Kod seçildi.";
+      }
+
+      if (dugme._kopyaZamanlayici) clearTimeout(dugme._kopyaZamanlayici);
+      dugme._kopyaZamanlayici = setTimeout(() => kopyaDugmesiniSifirla(dugme), 1800);
+    });
+  }
+
+  /* ==================== WASM YÜKLEME VE İLK ÇALIŞTIRMA ==================== */
+  try {
+    const yuklenen = await wasmYukle();
+    cozumleyici = yuklenen.cozumleyici;
+    yuklemeMsYuvarlak = yuklenen.yuklemeMs;
+
+    if (kokBelge.documentElement) {
+      kokBelge.documentElement.dataset.wasmDurum = "hazir";
+    }
+    const wasmEtiketi = yuklenen.baytUzunlugu > 0
+      ? `${baytBicimle(yuklenen.baytUzunlugu)} (${yuklemeMsYuvarlak} ms)`
+      : `hazır (${yuklemeMsYuvarlak} ms)`;
+    rozetMetniGuncelle(rozetWasm, "WASM", wasmEtiketi);
+
+    ozelSozluguUygula(false);
+    heroYenile();
+    canliAramayiYenile();
+    gorunumuYenile(true);
+    return { cozumleyici, yuklemeMs: yuklemeMsYuvarlak };
+  } catch (hata) {
+    if (kokBelge.documentElement) {
+      kokBelge.documentElement.dataset.wasmDurum = "hata";
+    }
+    rozetMetniGuncelle(rozetWasm, "WASM", "yüklenemedi");
+    if (metinOzet) {
+      metinOzet.textContent = `kokek_wasm.wasm yüklenemedi (${hata.message}). Dizin bir HTTP sunucusu üzerinden sunulmalıdır.`;
+    }
+    return null;
+  }
+}
+
+if (typeof document !== "undefined" && (!document.documentElement || document.documentElement.dataset.tezgahOtomatik !== "kapali")) {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      void baslatTezgah(document);
+    }, { once: true });
+  } else {
+    void baslatTezgah(document);
+  }
+}
