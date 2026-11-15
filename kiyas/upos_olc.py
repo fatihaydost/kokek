@@ -35,12 +35,13 @@ ARACLAR = {
     "Zemberek 0.17.1 (Java)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/ZemberekUpos.java", "{girdi}"],
     **({"Zemberek 0.18.0 (Java)": ["java", "-Xmx2g", "-cp", f"{Z018_DIR}/*", "kiyas/ZemberekUpos.java", "{girdi}"]}
        if os.path.isdir(Z018_DIR) else {}),
-    "Stanza 1.15 (UD IMST)": uv("stanza", "stanza"),
-    "spaCy tr_core_news_md": uv("spacy", "spacy>=3.8,<3.9",
+    "Stanza 1.15 (UD IMST)": uv("stanza", "stanza==1.15.0", "torch==2.15.0", "numpy==2.4.6", "huggingface-hub==2.4.0"),
+    "spaCy tr_core_news_md": uv("spacy", "spacy==3.8.18",
                                 "https://huggingface.co/turkish-nlp-suite/tr_core_news_md/resolve/main/"
                                 "tr_core_news_md-1.0-py3-none-any.whl"),
-    "VNLP 0.2.4 (evaluate)": uv("vnlp", "vngrs-nlp"),
-    "Trankit 1.1 (UD IMST)": uv("trankit", "trankit", "transformers<4.40", "huggingface_hub<0.26", "numpy<2"),
+    "VNLP 0.2.4 (evaluate)": uv("vnlp", "vngrs-nlp==0.2.4"),
+    "Trankit 1.1 (UD IMST)": uv("trankit", "trankit==1.1.2", "torch==2.0.1", "transformers==4.39.3", "tokenizers==0.15.2",
+                                 "huggingface_hub==0.25.2", "numpy==1.26.4"),
 }
 
 

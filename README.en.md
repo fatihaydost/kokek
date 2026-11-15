@@ -31,7 +31,7 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 ## Key Highlights & Zero-Dependency WASM Live Demo
 
 - **Zemberek 0.17.1 morphotactic parity:** Exact candidate-set match (`0` extra, `0` missing) across all `163,112` words (`269,957` segmentations) in `TrMorphTester`, plus `1.13M+` generated nominal and verbal forms, at **`139,606.2` (`~139.6k`) CPU instructions/word** (`perf stat -e instructions:u` on `Intel Core i5-11400H` Tiger Lake-H / Willow Cove, `IPC = 1.79`, vs `akana-core 0.11` at `153,058.2` instructions/word, `IPC = 1.49`).
-- **Three indexing granularities:** Deep dictionary roots (`kok` / `root`: **`81.03` 4-dataset micro nDCG@10**; Two-Stage **`81.04`**), derivation-preserving stems (`govde` / `stem`: **`88.01` nDCG@10 on `TQuAD-2`**), and optional Universal Dependencies lexicalized lemmas (`cumle_lemma`), UPOS tags (`cumle_upos`), joint disambiguation (`cumle_tam`), and derived part-of-speech tracking (`Analiz::son_tur`, e.g., `önem+li`: `Isim → Sifat`).
+- **Three indexing granularities:** Deep dictionary roots (`kok` / `root`: **`78.87` 3-dataset / `3,132`-query clean micro nDCG@10**; Two-Stage **`78.86`**), derivation-preserving stems (`govde` / `stem`: **`78.89` micro nDCG@10**, **`88.01` on `TQuAD-2`**), and optional Universal Dependencies lexicalized lemmas (`cumle_lemma`), UPOS tags (`cumle_upos`), joint disambiguation (`cumle_tam`), and derived part-of-speech tracking (`Analiz::son_tur`, e.g., `önem+li`: `Isim → Sifat`).
 - **Single-pass segmentation:** `bolutleme::cumle_parcalari`, `parcalar`, and `cumleler` preserve Turkish/TDK abbreviations (`Dr.`, `Prof.`, `T.C.'nin`, `5.'si`), lowercase homograph abbreviations (`bul.`, `öl.`, `kim.`), URLs, emails, and byte/character spans in a single pass.
 - **Clean `MIT OR Apache-2.0` search builds:** Disabling the default `ud` feature (`default-features = false`) strips out `CC BY-SA 4.0` UD weights (`lemma.bin`, `upos.bin`), keeping `kokek` core, `kokek-tantivy`, and `kokek-wasm` 100% `MIT OR Apache-2.0`.
 - **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`demo/kokek_wasm.wasm`: **3,659,177 bytes / ~3.49 MB**, **`gzip -9`: 2,492,186 bytes / ~2.38 MB**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (comparing exact match, Turkish Snowball, and `kokek` in both deep-root and derivation-preserving stem modes), or run it locally:
@@ -144,11 +144,11 @@ fn main() -> tantivy::Result<()> {
 }
 ```
 
-**Measured Tantivy Retrieval (`cargo run --release -p kokek-tantivy --example kiyas`, `Intel Core i5-11400H`):**
+**Measured Tantivy Retrieval & `163k` Lexicon Throughput (`Intel Core i5-11400H`):**
 
-- **Standard Turkish queries (`25` queries):** `kokek` single-root **`24/25`** (`96.0%` recall, `100.0%` precision; `148,896` docs/s, `532,591` words/s) · `kokek` two-stage **`25/25`** (`100.0%` recall, `92.6%` precision; `447,894` docs/s, `1,602,082` words/s) vs Tantivy Turkish `Snowball` **`17/25`** (`68.0%` recall, `94.4%` precision; `328,345` docs/s, `1,174,467` words/s; misses verbal inflections like `okumak ↛ okuyamadı` and uppercase `Irmak → irmak`).
-- **ASCII / English-keyboard queries (`14` queries):** `kokek` (`esnek`) **`14/14` (`100.0%` recall, `100.0%` precision)** vs Tantivy Turkish `Snowball` **`5/14` (`35.7%`)**.
-- **`TrMorphTester` lexicon benchmark (`examples/kume_kiyas`, `163,078` words):** `kokek` reaches **`100.0% / 100.0%`** pair recall/precision on `136,531` single-root words and **`85.4%`** (`secimli`, `47,629` words/s) / **`100.0%`** (`iki aşamalı`, `53,718` words/s) gold root coverage across all words, vs `Snowball` **`3.0%`** same-root pair recall (`99.3%` precision, `523,005` words/s).
+- **Standard Turkish query accuracy (`examples/kiyas`, `25` queries):** `kokek` single-root **`24/25`** (`96.0%` recall, `100.0%` precision) · `kokek` two-stage **`25/25`** (`100.0%` recall, `92.6%` precision) vs Tantivy Turkish `Snowball` **`17/25`** (`68.0%` recall, `94.4%` precision; misses verbal inflections like `okumak ↛ okuyamadı` and uppercase `Irmak → irmak`).
+- **ASCII / English-keyboard query accuracy (`examples/kiyas`, `14` queries):** `kokek` (`esnek`) **`14/14` (`100.0%` recall, `100.0%` precision)** vs Tantivy Turkish `Snowball` **`5/14` (`35.7%`)**.
+- **`TrMorphTester` lexicon benchmark & indexing throughput (`cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`, `163,078` words, `16` words/doc, single writer thread, `taskset -c 5` 5-run median `[min–max]`):** `kokek` reaches **`100.0% / 100.0%`** pair recall/precision on `136,531` single-root words and **`85.4%`** (`secimli`, **`43,249`** `[40,295–43,722]` words/s) / **`100.0%`** (`iki aşamalı`, **`48,947`** `[46,401–49,265]` words/s) gold root coverage across all words, vs `Snowball` **`3.0%`** same-root pair recall (`99.3%` precision, **`477,091`** `[469,005–492,776]` words/s).
 
 ### 3. Python (`kokek`)
 
@@ -268,23 +268,23 @@ Per-word candidate-set equivalence measured directly against `Zemberek 0.17.1` (
 Evaluated on `TrMor2018` (`ai-ku`, MIT; Oflazer gold analyses: `34,673` sentences, `379,525` alphabetic tokens, `77,409` unique words; `python3 kiyas/olc.py`):
 
 - **Primary document split (`<DOC>` index `% 10 == 9`, `32,784` tokens, `2,905` sentences — zero intra-document context leakage):**
-  Exact Viterbi selected root accuracy: **`95.87%`** · LCS-aligned full morphological reading: **`93.63%`** (strict exact tag chain: **`90.63%`**; `cumle_acgozlu` greedy: `95.85%` root).
-- **Sentence split (`BOLME=cumle`, sentence index `% 10 == 9`, `37,720` tokens — `+1.01` pt optimistic shift from intra-document leakage):**
-  Exact Viterbi selected root accuracy: **`96.88%`** (`cumle_acgozlu` greedy: `96.85%`).
+  Embedded `secim.bin` exact Viterbi selected root accuracy: **`95.87%`** · LCS-aligned full morphological reading: **`93.63%`** (strict exact tag chain: **`90.63%`**; `cumle_acgozlu` greedy: `95.85%` root).
+- **Sentence split & retrained leakage audit (`sent mod 10 = 9`, `3,467` sentences, `37,720` tokens):**
+  Retraining the disambiguator on each split yields **`96.51%`** root (`94.36%` compatible full / `91.52%` strict full) on the deterministic sentence split vs **`95.85%`** root (`93.62%` compatible / `90.62%` strict) on the deterministic `<DOC>` split (`+0.65` pp root shift; across 5 random 80/10/10 seeds: `96.59 ± 0.12%` random sentence vs `96.32 ± 0.48%` `<DOC>`-grouped, `0.27` pp gap within seed spread). Out-of-domain controls shift by only `-0.10` to `+0.35` pp between the two test sets; all intrinsic evaluations enforce strict `<DOC>` separation.
 
-Single-core (`taskset -c 5`, `Intel Core i5-11400H`) `TrMor2018` comparison (`deney1_morfoloji` full run + isolated warm-cache/uncached JVM pass):
+Single-core (`taskset -c 5`, `Intel Core i5-11400H`) `TrMor2018` comparison (`deney1_morfoloji` full run):
 
 | Tool | Coverage | Oracle Ceiling | Selected Root (`<DOC>` Leak-Free) | Selected Root (Sentence Split) | Words/sec (`<DOC>`) | Tokens/sec (in Sentence) | Load Time | Memory (RSS) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **kokek (Exact Viterbi, in-domain `secim.bin`)** | 98.88% | 97.09% | **95.87%** (93.63% aligned / 90.63% strict) | **96.88%** | **101,988** *(iso: 107,304)* | **180,640** *(iso: 213,019)* | 88 ms | 66 MB *(79 MB)* |
-| **kokek (`cumle_acgozlu`)** | 98.88% | 97.09% | 95.85% | 96.85% | 100,141 | **188,167** | 110 ms | 66 MB |
+| **kokek (Exact Viterbi, in-domain `secim.bin`)** | 98.88% | 97.09% | **95.87%** (93.63% aligned / 90.63% strict) | **96.51%** *(retrained)* | **101,988** | **180,640** | 88 ms | 66 MB |
+| **kokek (`cumle_acgozlu`)** | 98.88% | 97.09% | 95.85% | — | 100,141 | **188,167** | 110 ms | 66 MB |
 | **kokek (`UD zero-shot`, out-of-domain weights)** | 98.88% | 97.09% | **93.01%** | 92.91% | **104,325** | 170,773 | 88 ms | 66 MB |
 | `Zemberek 0.17.1` (Java, uncached / cached) | 98.89% | 97.09% | 93.61% | 93.96% | 61,387 / 42,185 | 27,934 / 26,845 | 996 / 1,181 ms | 247 / 278 MB |
 | `akana-core 0.11` (Rust) | 98.88% | 96.92% | 92.93% | 92.89% | 72,890 | 101,104 | 54 ms | 54 MB |
 | `Zemberek 0.18.0` (Java, Viterbi, uncached / cached) | 98.90% | 97.11% | 92.65% | 92.92% | 74,147 / 49,845 | 26,341 / 25,562 | 1,073 / 1,174 ms | 259 / 338 MB |
 | `Zemberek 0.18.0 ignoreDiacritics` *(clean / 100% ASCII)* | 98.73% / 98.66% | 96.68% / 95.85% | 90.95% / 89.53% | — | 50,298 / 31,908 *(cached)* | 18,325 / 19,512 *(cached)* | 1,269 / 1,237 ms | 323 / 355 MB |
 
-> **Training-Scope Transparency & Out-of-Domain `UD zero-shot` Control (`data/secim.bin`, ~1.99 MB, MIT):** `kokek`'s structured Viterbi averaged perceptron disambiguator is trained on the document-level `TrMor2018` `<DOC>` training split (`% 10 < 8`, with `handtagged` strictly excluded via lock). `Zemberek 0.17.1`, `Zemberek 0.18.0`, and `akana-core 0.11` ship their own external models and were not trained on `TrMor2018`; **`kokek` therefore holds an in-domain advantage on `TrMor2018`** (`95.87%`, $p < 10^{-37}$). When we run the **exact same `kokek` analyzer and lexicon with out-of-domain UD weights (`kokek UD zero-shot`)**, `<DOC>` root accuracy is **`93.01%`**—statistically tied with `akana-core 0.11` (`92.93%`) and outperforming `Zemberek 0.18.0` (`92.65%`, Holm $p < 10^{-4}$). In single-core `taskset -c 5` `<DOC>` throughput, `kokek` runs at **`180,640–213,019` sent tok/s (`101,988–107,304` word/s, `88–106 ms`, `66–79 MB` RSS)**—**`6.8×–8.3×` faster** than both warm-cache `Zemberek 0.18.0` (**`25,562–26,273` tok/s, `336–338 MB` RSS**) and uncached `Zemberek 0.18.0` (**`25,773–26,341` tok/s, `259–313 MB` RSS**), as well as `Zemberek 0.18.0 ignoreDiacritics` (warm-cache `19,512` tok/s / `355 MB`, uncached `18,325` tok/s / `323 MB`).
+> **Training-Scope Transparency & Out-of-Domain `UD zero-shot` Control (`data/secim.bin`, ~1.99 MB, MIT):** `kokek`'s structured Viterbi averaged perceptron disambiguator is trained on the document-level `TrMor2018` `<DOC>` training split (`% 10 < 8`, with `handtagged` strictly excluded via lock). `Zemberek 0.17.1`, `Zemberek 0.18.0`, and `akana-core 0.11` ship their own external models and were not trained on `TrMor2018`; **`kokek` therefore holds an in-domain advantage on `TrMor2018`** (`95.87%`, $p < 10^{-37}$). When we run the **exact same `kokek` analyzer and lexicon with out-of-domain UD weights (`kokek UD zero-shot`)**, `<DOC>` root accuracy is **`93.01%`**—equivalent within $\delta = 0.5$ pp to `akana-core 0.11` (`92.93%`) and outperforming `Zemberek 0.18.0` (`92.65%`, Holm $p < 10^{-4}$). In single-core `taskset -c 5` `<DOC>` throughput, `kokek` runs at **`180,640` sent tok/s (`101,988` word/s, `88 ms` load, `66 MB` peak RSS)**—**`6.86×` faster** than uncached `Zemberek 0.18.0` (**`26,341` tok/s, `259 MB` RSS**) and **`7.07×` faster** than warm-cache `Zemberek 0.18.0` (**`25,562` tok/s, `338 MB` RSS**, `3.92×` lower peak RSS; `Zemberek 0.18.0 ignoreDiacritics`: warm-cache `19,512` tok/s / `355 MB`, uncached `18,325` tok/s / `323 MB`).
 
 ### 3. Flexible ASCII / English-Keyboard Tolerance (`TrMor2018 <DOC>` & `TrMorphTester k ≥ 7`)
 
@@ -349,48 +349,51 @@ Token boundary / sentence boundary F1 across full UD 2.18 test splits (`python3 
 
 *Transparency note:* Abbreviation lists derive from Zemberek's TDK abbreviations; hyphenated and institutional edge cases in the UD test splits were inspected while refining boundary rules, giving `kokek` a slight rule-tuning advantage in this table.
 
-### 7. Extrinsic BM25 Information Retrieval (`TQuAD-1`, `TQuAD-2`, `SciFact-TR`, `NFCorpus-TR`)
+### 7. Extrinsic BM25 Information Retrieval (3 Datasets / 3,132 Queries: `TQuAD-2`, `SciFact-TR`, `NFCorpus-TR`)
 
-End-to-end BM25 (`nDCG@10`) across all `4` Turkish benchmarks (`11,596` documents, `4,024` queries: `TQuAD-1` `892` q / `275` docs, `TQuAD-2` `2,509` q / `2,505` docs, `SciFact-TR` `300` q / `5,183` docs, `NFCorpus-TR` `323` q / `3,633` biomedical docs) under clean Turkish and `100% ASCII` queries:
+End-to-end BM25 (`nDCG@10`) across three independent Turkish benchmarks (`11,321` documents, `3,132` queries: `TQuAD-2` `2,509` q / `2,505` docs, `SciFact-TR` `300` q / `5,183` docs, `NFCorpus-TR` `323` q / `3,633` biomedical docs; the smaller `trmteb/tquad` v1 set is excluded because all `888` of its distinct questions also appear in `TQuAD-2`, avoiding double-counted queries) under clean Turkish and `100% ASCII` queries:
 
-| Method | TQuAD-1 (Clean / ASCII) | TQuAD-2 (Clean / ASCII) | SciFact-TR (Clean / ASCII) | NFCorpus-TR (Clean / ASCII) | 4-Set Macro (Clean / ASCII) | 4,024-Q Micro (Clean / ASCII) |
-|---|---:|---:|---:|---:|---:|---:|
-| `Prefix-5 + ASCII-Fold` | 87.68 / 87.68 | 87.12 / 87.12 | **62.21** / **62.21** | 25.96 / 25.96 | **65.74** / **65.74** | 80.47 / **80.47** |
-| `Prefix-5 (F5)` | 87.75 / 80.36 | 87.28 / 75.21 | 62.04 / 55.45 | 25.81 / 21.91 | 65.72 / 58.23 | 80.57 / 70.60 |
-| **kokek Two-Stage All-Roots** *(standard)* | 88.67 / 75.54 | 87.93 / 68.80 | 60.26 / 50.65 | 25.68 / 19.69 | 65.64 / 53.67 | **81.04** / 65.00 |
-| **kokek Two-Stage** *(`+flexible`)* | 88.16 / **86.95** | 87.47 / 85.92 | 60.42 / 59.17 | 25.21 / 24.84 | 65.31 / 64.22 | 80.61 / 79.25 |
-| **kokek Deep Root** *(standard)* | 88.64 / 75.52 | 87.91 / 68.73 | 60.46 / 50.48 | 25.74 / 19.77 | 65.69 / 53.62 | 81.03 / 64.94 |
-| **kokek Deep Root** *(`+flexible`)* | 88.03 / 86.57 | 87.47 / 85.82 | 60.58 / 59.33 | 25.26 / 24.89 | 65.33 / 64.15 | 80.60 / 79.12 |
-| **kokek Stem** *(standard)* | 88.30 / 75.43 | **88.01** / 68.74 | 59.80 / 50.07 | 25.81 / 19.45 | 65.48 / 53.42 | 80.98 / 64.88 |
-| **kokek Stem** *(`+flexible`)* | 87.71 / 86.50 | 87.59 / **86.00** | 60.09 / 58.44 | 25.34 / 24.98 | 65.18 / 63.98 | 80.57 / 79.16 |
-| **kokek UD Lemma** *(std / `+flex` ASCII)* | **88.81** / 86.61 | 87.76 / 85.63 | 59.99 / 58.09 | 25.31 / 24.53 | 65.47 / 63.72 | 80.91 / 78.89 |
-| `Zemberek 0.18.0` (Root) | 88.40 / 75.04 | 87.66 / 68.52 | 60.05 / 49.48 | **26.27** / 19.89 | 65.59 / 53.23 | 80.84 / 64.64 |
-| `Zemberek 0.18.0` `ignoreDiac sym` | 87.68 / 86.06 | 87.17 / 85.80 | 60.55 / 59.87 | 26.21 / **26.13** | 65.40 / 64.47 | 80.40 / 79.14 |
-| `akana 0.11.0` *(std / `+Deasciifier` ASCII)* | 88.51 / **87.33** | 87.43 / **86.06** | 60.44 / 59.26 | 25.23 / 24.32 | 65.40 / 64.24 | 80.66 / 79.39 |
-| `Snowball Stemmer 3.1` | 87.59 / 75.60 | 86.26 / 69.54 | 58.84 / 49.92 | 24.36 / 19.19 | 64.26 / 53.56 | 79.54 / 65.38 |
-| `TurkishStemmer 1.3` | 87.58 / 74.58 | 86.50 / 66.90 | 58.39 / 48.66 | 25.20 / 19.24 | 64.42 / 52.35 | 79.73 / 63.41 |
-| `BPE Subword (16k)` | 87.11 / 67.30 | 86.49 / 64.11 | 61.61 / 46.91 | 23.36 / 17.52 | 64.64 / 48.96 | 79.71 / 59.80 |
-| `Surface` (unnormalized) | 84.30 / 72.14 | 81.29 / 63.93 | 53.00 / 44.22 | 21.47 / 17.74 | 60.02 / 49.51 | 75.05 / 60.57 |
+| Method | TQuAD-2 (Clean / ASCII) | SciFact-TR (Clean / ASCII) | NFCorpus-TR (Clean / ASCII) | 3-Set Macro (Clean / ASCII) | 3,132-Q Micro (Clean / ASCII) |
+|---|---:|---:|---:|---:|---:|
+| `Prefix-5 + ASCII-Fold` | 87.12 / **87.12** | **62.21** / **62.21** | 25.96 / 25.96 | **58.43** / **58.43** | 78.42 / **78.42** |
+| `Prefix-5 (F5)` | 87.28 / 75.21 | 62.04 / 55.45 | 25.81 / 21.91 | 58.38 / 50.86 | 78.52 / 67.82 |
+| **kokek Deep Root + ASCII-Fold** | 87.85 / 78.95 | 60.66 / 56.10 | 25.88 / 22.90 | 58.13 / 52.65 | 78.85 / 70.98 |
+| **kokek Deep Root** *(standard)* | 87.91 / 68.73 | 60.46 / 50.48 | 25.74 / 19.77 | 58.04 / 46.33 | 78.87 / 61.93 |
+| **kokek Deep Root** *(`+flexible`)* | 87.47 / 85.82 | 60.58 / 59.33 | 25.26 / 24.89 | 57.77 / 56.68 | 78.48 / 77.00 |
+| **kokek Two-Stage All-Roots** *(standard)* | 87.93 / 68.80 | 60.26 / 50.65 | 25.68 / 19.69 | 57.96 / 46.38 | 78.86 / 62.00 |
+| **kokek Two-Stage** *(`+flexible`)* | 87.47 / 85.92 | 60.42 / 59.17 | 25.21 / 24.84 | 57.70 / 56.64 | 78.46 / 77.06 |
+| **kokek Stem** *(standard)* | **88.01** / 68.74 | 59.80 / 50.07 | 25.81 / 19.45 | 57.87 / 46.09 | **78.89** / 61.87 |
+| **kokek Stem** *(`+flexible`)* | 87.59 / 86.00 | 60.09 / 58.44 | 25.34 / 24.98 | 57.67 / 56.47 | 78.53 / 77.07 |
+| **kokek UD Lemma** *(std clean / `+flex` ASCII)* | 87.76 / 85.63 | 59.99 / 58.09 | 25.31 / 24.53 | 57.69 / 56.08 | 78.66 / 76.69 |
+| `Zemberek 0.18.0` (Root) | 87.66 / 68.52 | 60.05 / 49.48 | **26.27** / 19.89 | 57.99 / 45.96 | 78.68 / 61.68 |
+| `Zemberek 0.18.0` `ignoreDiac sym` | 87.17 / 85.80 | 60.55 / 59.87 | 26.21 / **26.13** | 57.98 / 57.27 | 78.33 / 77.16 |
+| `akana 0.11.0` *(std clean / `+Deasciifier` ASCII)* | 87.43 / 86.06 | 60.44 / 59.26 | 25.23 / 24.32 | 57.70 / 56.55 | 78.43 / 77.13 |
+| `BPE Subword (16k)` | 86.49 / 64.11 | 61.61 / 46.91 | 23.36 / 17.52 | 57.15 / 42.85 | 77.60 / 57.66 |
+| `TurkishStemmer 1.3` | 86.50 / 66.90 | 58.39 / 48.66 | 25.20 / 19.24 | 56.70 / 44.93 | 77.49 / 60.24 |
+| `Snowball Stemmer 3.1` | 86.26 / 69.54 | 58.84 / 49.92 | 24.36 / 19.19 | 56.49 / 46.22 | 77.25 / 62.47 |
+| `Surface + ASCII-Fold` | 81.22 / 81.22 | 53.52 / 53.52 | 21.78 / 21.78 | 52.17 / 52.17 | 72.44 / 72.44 |
+| `Surface` (unnormalized) | 81.29 / 63.93 | 53.00 / 44.22 | 21.47 / 17.74 | 51.92 / 41.96 | 72.41 / 57.28 |
 
-- **Balanced summary (no overclaim):** On the unweighted 4-dataset macro average, **`Prefix-5 + ASCII-Fold`** (`65.74 / 65.74`) edges out morphological analyzers—mainly because fixed 5-character truncation handles foreign/biomedical loanwords on `SciFact-TR` (`62.21`) and `NFCorpus-TR` (`25.96`) without lexicon gaps. On the **4,024-query micro average (clean)**, `kokek Two-Stage` (**`81.04`**), `kokek Deep Root` (`81.03`), and `kokek Stem` (`80.98`)—as well as `TQuAD-1` (`88.81` / `88.67`) and `TQuAD-2` (`88.01` stem)—outperform `Prefix-5` (`80.57` / `+Fold` `80.47`), `Zemberek`, `akana`, and `Snowball`, while producing linguistically valid Turkish dictionary stems for phrase matching and preserving `63.98–64.22` macro / `79.12–79.25` micro nDCG@10 (`89.68%–89.76%` micro Recall@100) under `100% ASCII`.
+- **Balanced summary (no overclaim):** On clean queries (`3,132` queries), the top systems are statistically indistinguishable ($p_{\mathrm{Holm}} \ge 0.83$): **`Prefix-5 + ASCII-Fold`** (`58.43`) and `Prefix-5` (`58.38`) lead unweighted 3-dataset macro `nDCG@10`—helped by foreign/biomedical loanwords in `SciFact-TR` (`62.21`) and `NFCorpus-TR` (`25.96`)—whereas **`kokek Stem`** (**`78.89`**, `88.01` on `TQuAD-2`), `kokek Deep Root` (`78.87`), and `kokek Two-Stage` (`78.86`) numerically lead `3,132`-query micro `nDCG@10` and significantly outperform `BPE 16k` (`77.60`), `TurkishStemmer` (`77.49`), `Snowball` (`77.25`), and `Surface` (`72.41`). Under `100% ASCII` queries, bag-of-words BM25 tolerates false conflation, so `Prefix-5 + ASCII-Fold` (`58.43` macro / `78.42` micro) leads significantly (`+1.36` micro over `kokek Stem +flexible`, $p_{\mathrm{Holm}} = 0.0022$, at the cost of `43.03%` co-root clustering collapse), while `kokek (+flexible)` recovers **`56.47–56.68` macro / `77.00–77.07` micro `nDCG@10`** (`89.68%–89.76%` micro `Recall@100`)—matching `akana + Deasciifier` (`56.55 / 77.13`) and symmetric `Zemberek 0.18 ignoreDiac` (`57.27 / 77.16`) while emitting linguistically valid dictionary roots/stems.
 
-### 8. Hybrid RAG (`multilingual-e5-small` + BM25 RRF, $k = 60$, 4 Datasets / 4,024 Queries)
+### 8. Hybrid Retrieval / RAG (`multilingual-e5-small` + BM25 RRF, $k = 60$, 3 Datasets / 3,132 Queries)
 
-Combining `multilingual-e5-small` dense embeddings with BM25 via Reciprocal Rank Fusion (`nDCG@10`):
+Combining `intfloat/multilingual-e5-small` dense embeddings with sparse BM25 via Reciprocal Rank Fusion (`RRF`, $k = 60$, `3,132` queries):
 
-| Retriever | 4-Set Macro (Clean / 100% ASCII) | 4,024-Q Micro (Clean / 100% ASCII) |
-|---|---:|---:|
-| Dense only (`multilingual-e5-small`) | 64.07 / 56.67 | 76.94 / 68.75 |
-| RRF (`e5-small` + `Prefix-5 + ASCII-Fold`) | **68.88** / **65.54** | **81.80** / **78.42** |
-| RRF (`e5-small` + `kokek Stem +flexible`) | 68.02 / 64.69 | 81.42 / 77.81 *(R@100: 91.44 / 91.16)* |
-| RRF (`e5-small` + `kokek Root +flexible`) | 67.92 / 64.62 | 81.37 / 77.68 |
-| RRF (`e5-small` + `akana + Deasciifier`) | 67.99 / 64.78 | 81.43 / 77.88 |
-| RRF (`e5-small` + `Zemberek 0.18 ignoreDiac sym`) | 67.91 / 64.74 | 81.32 / 77.77 |
-| RRF (`e5-small` + `Snowball 3.1`) | 68.23 / 60.24 | 81.56 / 72.65 |
-| RRF (`e5-small` + `Zemberek 0.18 Root`) | 67.86 / 59.28 | 81.39 / 71.89 |
-| RRF (`e5-small` + `Surface`) | 66.98 / 59.12 | 80.36 / 71.35 |
+| Hybrid Pipeline | 3-Set Macro nDCG@10 (Clean / 100% ASCII) | 3,132-Q Micro nDCG@10 (Clean / 100% ASCII) | 3,132-Q Micro Recall@100 (Clean / 100% ASCII) |
+|---|---:|---:|---:|
+| Dense only (`multilingual-e5-small`) | 55.74 / 47.19 | 73.48 / 64.10 | 88.93 / 85.66 |
+| RRF (`e5-small` + `Prefix-5 + ASCII-Fold`) | **61.63** / **57.64** | **79.29** / **75.35** | **91.57** / **91.24** |
+| RRF (`e5-small` + `kokek Stem +flexible`) | 60.68 / 56.90 | 78.98 / 74.89 | 91.44 / 91.16 |
+| RRF (`e5-small` + `akana + Deasciifier`) | 60.61 / 56.90 | 78.96 / 74.87 | 91.49 / 91.15 |
+| RRF (`e5-small` + `Zemberek 0.18 ignoreDiac sym`) | 60.52 / 56.86 | 78.83 / 74.74 | 91.43 / 91.12 |
+| RRF (`e5-small` + `kokek Root +flexible`) | 60.43 / 56.75 | 78.80 / 74.66 | 91.45 / 91.16 |
+| RRF (`e5-small` + `Surface + ASCII-Fold`) | 59.51 / 55.95 | 77.69 / 74.42 | 91.08 / 90.57 |
+| RRF (`e5-small` + `Snowball 3.1`) | 60.81 / 52.54 | 79.01 / 69.60 | 91.31 / 89.65 |
+| RRF (`e5-small` + `Zemberek 0.18 Root`) | 60.44 / 51.23 | 78.91 / 68.61 | 91.43 / 89.54 |
+| RRF (`e5-small` + `Surface`) | 59.36 / 51.05 | 77.65 / 67.95 | 91.05 / 89.28 |
 
-Hybrid RRF lifts dense retrieval (`multilingual-e5-small`) by `+4.0–4.9` micro nDCG@10 on clean queries and recovers **`+8.0` macro (`64.69` vs `56.67`) / `+9.1` micro (`77.81` vs `68.75`) nDCG@10** with `kokek Stem +flexible` under `100% ASCII` queries (`+8.9` macro / `+9.7` micro with `Prefix-5 + ASCII-Fold`); `Prefix-5 + ASCII-Fold` leads overall RRF `nDCG@10`, while `kokek (+flexible)` matches `akana+Deasciifier` and `Zemberek ignoreDiac` natively in Rust/WASM without external deasciifiers.
+Under `100% ASCII` queries, standalone `multilingual-e5-small` drops from `55.74 / 73.48` to `47.19` macro / `64.10` micro `nDCG@10` (`85.66%` `Recall@100`), and pairing it with non-tolerant `Surface`, `Zemberek 0.18 Root`, or `Snowball` BM25 leaves micro `nDCG@10` at `67.95–69.60`. Any diacritic-folding sparse baseline recovers most of this loss: `RRF + kokek Stem +flexible` reaches **`56.90` macro / `74.89` micro `nDCG@10`** (`+9.71` macro / `+10.79` micro over dense-only, $p_{\mathrm{Holm}} = 8.0 \times 10^{-4}$; `91.16%` `Recall@100`), while `RRF + Surface + ASCII-Fold` already reaches `55.95 / 74.42` (`90.57%` `Recall@100`) and is not significantly different from `kokek (+flexible)` in `nDCG@10` (`+0.47` micro, $p_{\mathrm{Holm}} = 0.44$). `RRF + Prefix-5 + ASCII-Fold` is numerically highest (`57.64 / 75.35`; its `+0.46` micro lead over `Stem +flexible` is non-significant, $p_{\mathrm{Holm}} = 0.23$). In hybrid retrieval, `kokek`'s contribution is therefore parity with folding and deasciifier pipelines without external runtime dependencies, alongside readable, co-root-consistent index terms.
 
 ### 9. Extrinsic Text Classification & Heaps' Law (`TTC-4900` 5-Seed × 5-Fold CV & `TR-NewsCat`)
 
@@ -426,5 +429,5 @@ Vocabulary compression (Heaps' law $V = K \cdot N^\beta$), **5-seed × 5-fold st
 | Exact-Viterbi disambiguation model (`data/secim.bin`, ~1.99 MB, from `TrMor2018`) | `MIT` ([NOTICE](NOTICE)) | Yes | Yes |
 | UD lemma & UPOS models (`data/lemma.bin` ~1.66 MB, `data/upos.bin` ~1.49 MB, from `UD_Turkish-BOUN/Kenet/Penn`) | **`CC BY-SA 4.0`** ([NOTICE](NOTICE)) | **No** *(100% `MIT OR Apache-2.0`)* | **Yes** |
 
-- Benchmark evaluation corpora (`TrMorphTester`, `CC BY-SA 4.0`) are not stored in the repository and are fetched on demand via `tools/altin-veri.sh`.
+- Benchmark and evaluation corpora (`TrMorphTester`, `TrMor2018`, `UD 2.18`, IR/TC datasets, and competitor JARs) are not stored in the repository and are fetched and SHA-256-verified on demand via `tools/veri-indir.sh` and `tools/altin-veri.sh` (see [makale/deneyler/README.md](makale/deneyler/README.md) and [kiyas/README.md](kiyas/README.md)).
 - Full attribution and upstream license notices are documented in [NOTICE](NOTICE).

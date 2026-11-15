@@ -7,13 +7,13 @@
 Depo kökünden:
 
 ```bash
-./tools/veri-indir.sh                                    # veri/trmor/ ve veri/ud/
+./tools/veri-indir.sh                                    # veri/{trmor,ud} + ~/.cache/kokek-deney/zemberek-0.18.0/ (ve IR/TC)
 ./tools/altin-veri.sh                                    # veri/lib/ (Zemberek 0.17.1 JAR'ları)
 cargo build --release --examples                         # target/release/examples/{bolut,upos_cikti}
 (cd kiyas && cargo build --release)                      # kiyas/target/release/{kiyas,akana_bolut,akana_upos}
 ```
 
-İsteğe bağlı olarak `~/.cache/kokek-deney/zemberek-0.18.0/` dizininde Zemberek `0.18.0` JAR'ları varsa betikler `0.18.0` kolunu otomatik ekler (indirme adımı için bkz. `makale/deneyler/README.md`).
+`./tools/veri-indir.sh` varsayılan olarak `~/.cache/kokek-deney/zemberek-0.18.0/` altındaki 9 Zemberek `0.18.0` JAR'ını da SHA-256 doğrulamasıyla kurar ve betikler `0.18.0` kolunu otomatik ekler (yalnız `veri/` için `YALNIZ_ICSEL=1 ./tools/veri-indir.sh`).
 
 ## Betikler ve Kullanım
 
@@ -51,4 +51,4 @@ cargo build --release --examples                         # target/release/exampl
 
 - `src/main.rs` (`kiyas` ikilisi): `kiyas <aday|cumle> <kokek|kokek-acgozlu|kokek-lemma|kokek-ud-kok|akana> <girdi>`.
 - `Zemberek.java`, `ZemberekBolut.java`, `ZemberekUpos.java`: Zemberek `0.17.1` / `0.18.0` için tek süreçli Java sarmalayıcıları (`cached` argümanıyla önbellekli kip).
-- `python_arac.py`, `upos_arac.py`: `uv run --python 3.11` ile yalıtık çağrılan Python rakip sarmalayıcıları (`zeyrek`, `zemberek-python`, `stanza`, `spacy`, `snowball`, `vnlp`, `trankit`, `trnlp`, `lemmaturk`).
+- `python_arac.py`, `upos_arac.py`: `uv run --no-project --python 3.11` ile sabitlenmiş (`==`) paket sürümleriyle yalıtık çağrılan Python rakip sarmalayıcıları (`zemberek-python==0.2.3`, `zeyrek==0.1.3`, `stanza==1.15.0`, `spacy==3.8.18`, `snowballstemmer==3.1.1`, `vngrs-nlp==0.2.4`, `trankit==1.1.2`, `trnlp==0.2.3a0`, `lemmaturk==0.1.0`).

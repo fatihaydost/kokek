@@ -13,3 +13,4 @@ makale/*.log
 makale/*.blg
 makale/*.aux
 makale/*.out
+makale/*.bbl

@@ -92,7 +92,8 @@ kokek = { version = "0.1", default-features = false }
 ## Ölçüm
 
 ```bash
-tools/altin-veri.sh                                   # veri/isim.tsv, veri/kume.tsv (java, uv gerekir)
+./tools/veri-indir.sh                                 # veri/{trmor,ud} + ~/.cache/kokek-deney/{zemberek-0.18.0,ir,tc} (SHA-256)
+./tools/altin-veri.sh                                 # veri/isim.tsv, veri/kume.tsv (java, uv gerekir)
 cargo run --release --example olc -- veri/isim.tsv
 cargo run --release --example olc_kume -- veri/kume.tsv
 cargo run --release --example olc_kume -- veri/fiil_kume.tsv
@@ -100,13 +101,15 @@ cargo run --release --example olc_kume -- veri/isim_tur_kume.tsv
 cargo run --release --example olc_kume -- veri/fiil_tur_kume.tsv
 ```
 
+Tam akademik deney paketi (içsel/dışsal betikler, kilitli `requirements.txt` ve şekil üreteci) için bkz. [makale/deneyler/README.md](makale/deneyler/README.md) ve [kiyas/README.md](kiyas/README.md).
+
 ## Lisans
 
 - **Kod:** `MIT` veya `Apache-2.0`.
 - **Sözlük ve kısaltmalar (`data/zemberek/*`):** Zemberek-NLP'den, `Apache-2.0` (`NOTICE`).
 - **Derin kök ve kesin Viterbi seçim modeli (`data/secim.bin`, ~1,99 MB):** TrMor2018 belge bazlı eğitim kümesinden, `MIT` (`NOTICE`).
 - **UD modelleri (`data/lemma.bin` ~1,66 MB, `data/upos.bin` ~1,49 MB):** `UD_Turkish-BOUN`, `UD_Turkish-Kenet` ve `UD_Turkish-Penn` ağaç bankalarından eğitilmiştir; **CC BY-SA 4.0** koşullarıyla dağıtılır (`NOTICE`). `default-features = false` ile derlenen `kokek`, `kokek-tantivy` ve `kokek-wasm` ikilileri yalnız `secim.bin` modelini gömer; Python tekerleği UD modellerini de içerir.
-- Ölçüm verisi (TrMorphTester, CC BY-SA 4.0) depoya girmez, betikle indirilir.
+- Ölçüm ve kıyas verileri (`TrMorphTester`, `TrMor2018`, `UD 2.18`, IR/TC kümeleri) depoya girmez; `tools/veri-indir.sh` ve `tools/altin-veri.sh` ile sabit sürümlerden indirilip doğrulanır.
 
 ## Tantivy (`kokek-tantivy`)
 
@@ -124,10 +127,10 @@ let ayristirici = kokek_tantivy::sorgu_ayristirici_esnek(&index, vec![metin_alan
 
 Tantivy'nin hazır Türkçe Snowball kök kesicisiyle kıyas (`Intel Core i5-11400H`):
 
-- `cargo run --release -p kokek-tantivy --example kiyas`:
-  - **Standart Türkçe sorgular (`25` sorgu):** Snowball **17/25** (%68,0 duyarlılık, %94,4 kesinlik; `328.345` belge/sn, `1.174.467` kel/sn; fiil çekimleri `okumak` ↛ `okuyamadı` ve büyük `Irmak` → `irmak` kaçırılır, yanlış birleştirmeyi %0,7'de tutarken aynı kökteki çiftlerin ~%97'sini kaçırır) · `kokek (seçimli)` **24/25 (%96,0 duyarlılık, %100,0 kesinlik; `148.896` belge/sn, `532.591` kel/sn)** · `kokek (iki aşamalı)` **25/25 (%100,0 duyarlılık, %92,6 kesinlik; `447.894` belge/sn, `1.602.082` kel/sn)**.
+- **Sorgu duyarlılık/kesinlik doğrulaması** (`cargo run --release -p kokek-tantivy --example kiyas`):
+  - **Standart Türkçe sorgular (`25` sorgu):** Snowball **17/25** (%68,0 duyarlılık, %94,4 kesinlik; fiil çekimleri `okumak` ↛ `okuyamadı` ve büyük `Irmak` → `irmak` kaçırılır) · `kokek (seçimli)` **24/25 (%96,0 duyarlılık, %100,0 kesinlik)** · `kokek (iki aşamalı)` **25/25 (%100,0 duyarlılık, %92,6 kesinlik)**.
   - **Türkçe klavyesiz ASCII sorgular (`isiktan`, `gonlumuzden`, `ogrencilerin`, `sirketine`, `kitabini`, `okuyamadim`, `agactan`, `dogadan`, `bakanligin`):** Snowball **5/14 (%35,7)** · `kokek (seçimli + esnek)` **14/14 (%100,0 duyarlılık, %100,0 kesinlik)** · `kokek (iki aşamalı + esnek)` **14/14 (%100,0 duyarlılık, %100,0 kesinlik)**.
-- `cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`: TrMorphTester (`163.078` kelime; `136.531` tek köklü kelime). Aynı Zemberek kökündeki kelime çiftlerinin yalnız **%3,0**'ını Snowball aynı terime indirir; aynı terime indirdiği çiftlerin %0,7'si farklı kökten (%99,3 kesinlik, `523.005` kel/sn). Yani Snowball'ın Türkçe sorunu yanlış birleştirme değil, eşleşmelerin ~%97'sini kaçırmaktır. `kokek` tek köklü çiftlerde **%100,0 / %100,0**; tüm kümede altın kök kapsama `seçimli` **%85,4** (`47.629` kel/sn), `iki aşamalı` **%100,0** (`53.718` kel/sn).
+- **`163.078` kelimelik sözlük kıyası ve Tantivy indeksleme hızı** (`cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`; `TrMorphTester` `163.078` kelime, `136.531` tek köklü kelime, belge başına `16` kelime, tek yazıcı iş parçacığı, `taskset -c 5` üzerinde `5` bağımsız koşu medyanı `[min–maks]`): Aynı Zemberek kökündeki kelime çiftlerinin yalnız **%3,0**'ını Snowball aynı terime indirir; aynı terime indirdiği çiftlerin %0,7'si farklı kökten (%99,3 kesinlik, **`477.091`** `[469.005–492.776]` kel/sn). Yani Snowball'ın Türkçe sorunu yanlış birleştirme değil, eşleşmelerin ~%97'sini kaçırmaktır. `kokek` tek köklü çiftlerde **%100,0 / %100,0**; tüm kümede altın kök kapsama ve indeksleme akışı `seçimli` **%85,4** (**`43.249`** `[40.295–43.722]` kel/sn), `iki aşamalı` **%100,0** (**`48.947`** `[46.401–49.265]` kel/sn).
 
 ## Bağlamsal Seçim ve İçsel Rakip Kıyası
 
@@ -135,16 +138,16 @@ Tantivy'nin hazır Türkçe Snowball kök kesicisiyle kıyas (`Intel Core i5-114
 TrMor2018 (ai-ku, MIT; Oflazer çözümlemeleri): 34.673 cümle, 379.525 harf tokenı, 77.409 tekil kelime.
 
 - **Birincil belge bölmesi (`<DOC>` sırası `% 10 == 9`, `32.784` kelime, `2.905` cümle — belge içi bağlam sızıntısı yok):**
-  `kokek` kesin Viterbi seçilen kök doğruluğu **`%95,87`**, LCS uyumlu tam morfolojik okuma **`%93,63`** (birebir sıkı etiket zinciri **`%90,63`**; `cumle_acgozlu`: `%95,85` kök).
-- **Cümle bölmesi (`BOLME=cumle`, cümle sırası `% 10 == 9`, `37.720` kelime — belge içi bağlam sızıntısı nedeniyle `+1,01` puan iyimser):**
-  `kokek` kesin Viterbi seçilen kök doğruluğu **`%96,88`** (`cumle_acgozlu`: `%96,85`).
+  Gömülü `secim.bin` kesin Viterbi seçilen kök doğruluğu **`%95,87`**, LCS uyumlu tam morfolojik okuma **`%93,63`** (birebir sıkı etiket zinciri **`%90,63`**; `cumle_acgozlu`: `%95,85` kök).
+- **Cümle bölmesi ve yeniden eğitimli sızıntı denetimi (`sent mod 10 = 9`, `3.467` cümle, `37.720` kelime):**
+  Her bölmede model baştan eğitildiğinde deterministik cümle bölmesi **`%96,51`** kök (`%94,36` uyumlu tam / `%91,52` sıkı tam), deterministik `<DOC>` bölmesi ise **`%95,85`** kök (`%93,62` uyumlu / `%90,62` sıkı) verir (`+0,65` puan kök kayması; 5 tohumlu rastgele 80/10/10 cümle bölmesi `%96,59 ± %0,12` vs belge-gruplu `%96,32 ± %0,48`, fark `0,27` puan tohum yayılımı içinde). Alan-dışı kontroller aynı iki test kümesi arasında yalnız `-0,10` ile `+0,35` puan oynar; tüm içsel değerlendirmeler sıkı `<DOC>` ayrımında raporlanır.
 
 Tek çekirdek (`taskset -c 5`, `Intel Core i5-11400H`) üzerinde `TrMor2018` rakip karşılaştırması (`deney1_morfoloji` tam koşu):
 
 | Araç | Kapsam | Aday tavanı | Seçilen kök (`<DOC>` sızıntısız) | Seçilen kök (cümle bölmesi) | Kelime/sn (`<DOC>`) | Cümlede token/sn | Yükleme | Bellek (RSS) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **kokek (kesin Viterbi, alan-içi `secim.bin`)** | %98,88 | %97,09 | **%95,87** (%93,63 uyumlu tam / %90,63 sıkı) | **%96,88** | **101.988** *(ek kıyas: 107.304)* | **180.640** *(ek kıyas: 213.019)* | 88 ms | 66 MB *(79 MB)* |
-| **kokek (`cumle_acgozlu`)** | %98,88 | %97,09 | %95,85 | %96,85 | 100.141 | **188.167** | 110 ms | 66 MB |
+| **kokek (kesin Viterbi, alan-içi `secim.bin`)** | %98,88 | %97,09 | **%95,87** (%93,63 uyumlu tam / %90,63 sıkı) | **%96,51** *(yeniden eğitilmiş)* | **101.988** | **180.640** | 88 ms | 66 MB |
+| **kokek (`cumle_acgozlu`)** | %98,88 | %97,09 | %95,85 | — | 100.141 | **188.167** | 110 ms | 66 MB |
 | **kokek (`UD zero-shot`, alan-dışı ağırlık)** | %98,88 | %97,09 | **%93,01** | %92,91 | **104.325** | 170.773 | 88 ms | 66 MB |
 | Zemberek 0.17.1 (Java, önb.siz / önb.li) | %98,89 | %97,09 | %93,61 | %93,96 | 61.387 / 42.185 | 27.934 / 26.845 | 996 / 1.181 ms | 247 / 278 MB |
 | akana-core 0.11 (Rust) | %98,88 | %96,92 | %92,93 | %92,89 | 72.890 | 101.104 | 54 ms | 54 MB |
@@ -152,7 +155,7 @@ Tek çekirdek (`taskset -c 5`, `Intel Core i5-11400H`) üzerinde `TrMor2018` rak
 | Zemberek 0.18.0 `ignoreDiacritics` *(temiz / %100 ASCII)* | %98,73 / %98,66 | %96,68 / %95,85 | %90,95 / %89,53 | — | 50.298 / 31.908 *(önb.)* | 18.325 / 19.512 *(önb.)* | 1.269 / 1.237 ms | 323 / 355 MB |
 
 - **Seçim modeli (`data/secim.bin`, ~1,99 MB, MIT) ve alan-dışı `UD zero-shot` kontrolü:** `secim.bin` TrMor2018'in belge bazlı eğitim bölümünden (`<DOC>` `% 10 < 8`; `handtagged` derlemi kesin kilitle dışarıda) yapısal Viterbi ortalama algılayıcısıyla tam morfolojik okuma hedefiyle eğitilmiştir (`"Kitapları okuyamadım."` → `kitap+lar+ı` `A3pl+Acc`). `akana-core` ve Zemberek kendi modelleriyle geldiği için TrMor'da alan avantajı `kokek`'tedir (`%95,87`, $p < 10^{-37}$). Aynı çözümleyici ve sözlükle, ancak TrMor yerine yalnız UD ağaç bankalarından eğitilmiş ağırlıklarla çalıştırılan **`kokek (UD zero-shot)` `%93,01`** doğruluğa ulaşır — yani alan avantajı kaldırıldığında dahi `akana-core 0.11` (`%92,93`) ve `Zemberek 0.18.0` (`%92,65`, Holm $p < 10^{-4}$) ile aynı düzeyde ya da önündedir.
-- **Doğrudan JVM sıcak-önbellek (`warm-cache`) ve önbelleksiz bellek kıyası (`taskset -c 5`, `TrMor2018 <DOC>`):** `kokek` cümle içi akışta **`180.640–213.019` token/sn (`101.988–107.304` kel/sn, `88–106 ms`, `66–79 MB` RSS)** ile hem sıcak-önbellekli `Zemberek 0.18.0`'dan (**`25.562–26.273` token/sn, `336–338 MB` RSS**) hem önbelleksiz `Zemberek 0.18.0`'dan (**`25.773–26.341` token/sn, `259–313 MB` RSS**) **`6,8×–8,3×` daha hızlıdır** (`Zemberek 0.18.0 ignoreDiacritics`: sıcak-önbellekli `19.512` token/sn / `355 MB`, önbelleksiz `18.325` token/sn / `323 MB`).
+- **JVM sıcak-önbellek (`warm-cache`) ve önbelleksiz hız/bellek kıyası (`taskset -c 5`, `TrMor2018 <DOC>`):** `kokek` cümle içi akışta **`180.640` token/sn (`101.988` kel/sn, `88 ms` yükleme, `66 MB` doruk RSS)** ile önbelleksiz `Zemberek 0.18.0`'dan (**`26.341` token/sn, `259 MB` RSS**) **`6,86×`** ve sıcak-önbellekli `Zemberek 0.18.0`'dan (**`25.562` token/sn, `338 MB` RSS**) **`7,07×` daha hızlı** çalışır (`3,92×` daha düşük doruk RSS; `Zemberek 0.18.0 ignoreDiacritics`: sıcak-önbellekli `19.512` token/sn / `355 MB`, önbelleksiz `18.325` token/sn / `323 MB`).
 
 ### Esnek ASCII / Klavye Hoşgörüsü Kıyaslaması (`TrMor2018 <DOC>` ve `TrMorphTester k ≥ 7`)
 
@@ -201,50 +204,53 @@ UD 2.18 tam test bölümlerinde kelime sınırı ve cümle sonu F1.
 
 Kısaltma listesi Zemberek'in TDK kısaltmalarından alınmıştır; küçük harfle gerçek Türkçe kelime ya da emir fiiliyle çakışan kısaltmalar (`bul.`, `öl.`, `kim.`) cümle sonunda yanlış birleştirme yapmaz, noktalı kısaltma + kesme + ek biçimleri (`Co.'nun`, `Prof.'un`, `T.C.'nin`, `5.'si`) tek parça olarak korunur. Kurallar yazılırken UD test bölümlerindeki tireli ve kurumsal örneklere bakıldığı için `kokek` bu tabloda küçük bir kural avantajına sahiptir.
 
-## Dışsal Değerlendirme: BM25 Bilgi Erişimi, Hibrit RAG ve Metin Sınıflandırma
+## Dışsal Değerlendirme: BM25 Bilgi Erişimi, Hibrit Erişim (RAG) ve Metin Sınıflandırma
 
-### 1. BM25 Bilgi Erişimi (`TQuAD-1`, `TQuAD-2`, `SciFact-TR`, `NFCorpus-TR`)
+### 1. BM25 Bilgi Erişimi (3 Veri Seti / 3.132 Sorgu: `TQuAD-2`, `SciFact-TR`, `NFCorpus-TR`)
 
-Dört Türkçe veri setinde (`11.596` belge, toplam `4.024` sorgu: `TQuAD-1` `892` sorgu / `275` belge, `TQuAD-2` `2.509` sorgu / `2.505` belge, `SciFact-TR` `300` sorgu / `5.183` belge, `NFCorpus-TR` `323` sorgu / `3.633` tıbbi-bilimsel belge) `nDCG@10` sonuçları — hem temiz Türkçe sorgularda hem İngilizce klavyeyle (`%100 ASCII`) yazılmış sorgularda:
+Üç bağımsız Türkçe veri setinde (`11.321` belge, toplam `3.132` sorgu: `TQuAD-2` `2.509` sorgu / `2.505` belge, `SciFact-TR` `300` sorgu / `5.183` belge, `NFCorpus-TR` `323` sorgu / `3.633` tıbbi-bilimsel belge; küçük `trmteb/tquad` kümesi `888` tekil sorusunun tamamı `TQuAD-2`'de yer aldığından çift sayımı önlemek için çıkarılmıştır) `nDCG@10` sonuçları — hem temiz Türkçe sorgularda hem İngilizce klavyeyle (`%100 ASCII`) yazılmış sorgularda:
 
-| Yöntem | TQuAD-1 (temiz / ASCII) | TQuAD-2 (temiz / ASCII) | SciFact-TR (temiz / ASCII) | NFCorpus-TR (temiz / ASCII) | 4-Küme Makro (temiz / ASCII) | 4.024-Sorgu Mikro (temiz / ASCII) |
-|---|---:|---:|---:|---:|---:|---:|
-| `Prefix-5 + ASCII-Katlama` | 87,68 / 87,68 | 87,12 / 87,12 | **62,21** / **62,21** | 25,96 / 25,96 | **65,74** / **65,74** | 80,47 / **80,47** |
-| `Prefix-5 (F5)` | 87,75 / 80,36 | 87,28 / 75,21 | 62,04 / 55,45 | 25,81 / 21,91 | 65,72 / 58,23 | 80,57 / 70,60 |
-| **kokek İki Aşamalı Tüm Kökler** *(standart)* | 88,67 / 75,54 | 87,93 / 68,80 | 60,26 / 50,65 | 25,68 / 19,69 | 65,64 / 53,67 | **81,04** / 65,00 |
-| **kokek İki Aşamalı** *(`+esnek`)* | 88,16 / **86,95** | 87,47 / 85,92 | 60,42 / 59,17 | 25,21 / 24,84 | 65,31 / 64,22 | 80,61 / 79,25 |
-| **kokek Derin Kök** *(standart)* | 88,64 / 75,52 | 87,91 / 68,73 | 60,46 / 50,48 | 25,74 / 19,77 | 65,69 / 53,62 | 81,03 / 64,94 |
-| **kokek Derin Kök** *(`+esnek`)* | 88,03 / 86,57 | 87,47 / 85,82 | 60,58 / 59,33 | 25,26 / 24,89 | 65,33 / 64,15 | 80,60 / 79,12 |
-| **kokek Yapım-Koruyan Gövde** *(standart)* | 88,30 / 75,43 | **88,01** / 68,74 | 59,80 / 50,07 | 25,81 / 19,45 | 65,48 / 53,42 | 80,98 / 64,88 |
-| **kokek Yapım-Koruyan Gövde** *(`+esnek`)* | 87,71 / 86,50 | 87,59 / **86,00** | 60,09 / 58,44 | 25,34 / 24,98 | 65,18 / 63,98 | 80,57 / 79,16 |
-| **kokek UD Lemma** *(standart / `+esnek` ASCII)* | **88,81** / 86,61 | 87,76 / 85,63 | 59,99 / 58,09 | 25,31 / 24,53 | 65,47 / 63,72 | 80,91 / 78,89 |
-| `Zemberek 0.18.0` (Kök) | 88,40 / 75,04 | 87,66 / 68,52 | 60,05 / 49,48 | **26,27** / 19,89 | 65,59 / 53,23 | 80,84 / 64,64 |
-| `Zemberek 0.18.0` `ignoreDiac sym` | 87,68 / 86,06 | 87,17 / 85,80 | 60,55 / 59,87 | 26,21 / **26,13** | 65,40 / 64,47 | 80,40 / 79,14 |
-| `akana 0.11.0` *(standart / `+Deasciifier` ASCII)* | 88,51 / **87,33** | 87,43 / **86,06** | 60,44 / 59,26 | 25,23 / 24,32 | 65,40 / 64,24 | 80,66 / 79,39 |
-| `Snowball Stemmer 3.1` | 87,59 / 75,60 | 86,26 / 69,54 | 58,84 / 49,92 | 24,36 / 19,19 | 64,26 / 53,56 | 79,54 / 65,38 |
-| `TurkishStemmer 1.3` | 87,58 / 74,58 | 86,50 / 66,90 | 58,39 / 48,66 | 25,20 / 19,24 | 64,42 / 52,35 | 79,73 / 63,41 |
-| `BPE Alt-kelime (16k)` | 87,11 / 67,30 | 86,49 / 64,11 | 61,61 / 46,91 | 23,36 / 17,52 | 64,64 / 48,96 | 79,71 / 59,80 |
-| Ham Yüzey (`Surface`, ek kesmesiz) | 84,30 / 72,14 | 81,29 / 63,93 | 53,00 / 44,22 | 21,47 / 17,74 | 60,02 / 49,51 | 75,05 / 60,57 |
+| Yöntem | TQuAD-2 (temiz / ASCII) | SciFact-TR (temiz / ASCII) | NFCorpus-TR (temiz / ASCII) | 3-Küme Makro (temiz / ASCII) | 3.132-Sorgu Mikro (temiz / ASCII) |
+|---|---:|---:|---:|---:|---:|
+| `Prefix-5 + ASCII-Katlama` | 87,12 / **87,12** | **62,21** / **62,21** | 25,96 / 25,96 | **58,43** / **58,43** | 78,42 / **78,42** |
+| `Prefix-5 (F5)` | 87,28 / 75,21 | 62,04 / 55,45 | 25,81 / 21,91 | 58,38 / 50,86 | 78,52 / 67,82 |
+| **kokek Derin Kök + ASCII-Katlama** | 87,85 / 78,95 | 60,66 / 56,10 | 25,88 / 22,90 | 58,13 / 52,65 | 78,85 / 70,98 |
+| **kokek Derin Kök** *(standart)* | 87,91 / 68,73 | 60,46 / 50,48 | 25,74 / 19,77 | 58,04 / 46,33 | 78,87 / 61,93 |
+| **kokek Derin Kök** *(`+esnek`)* | 87,47 / 85,82 | 60,58 / 59,33 | 25,26 / 24,89 | 57,77 / 56,68 | 78,48 / 77,00 |
+| **kokek İki Aşamalı Tüm Kökler** *(standart)* | 87,93 / 68,80 | 60,26 / 50,65 | 25,68 / 19,69 | 57,96 / 46,38 | 78,86 / 62,00 |
+| **kokek İki Aşamalı** *(`+esnek`)* | 87,47 / 85,92 | 60,42 / 59,17 | 25,21 / 24,84 | 57,70 / 56,64 | 78,46 / 77,06 |
+| **kokek Yapım-Koruyan Gövde** *(standart)* | **88,01** / 68,74 | 59,80 / 50,07 | 25,81 / 19,45 | 57,87 / 46,09 | **78,89** / 61,87 |
+| **kokek Yapım-Koruyan Gövde** *(`+esnek`)* | 87,59 / 86,00 | 60,09 / 58,44 | 25,34 / 24,98 | 57,67 / 56,47 | 78,53 / 77,07 |
+| **kokek UD Lemma** *(std temiz / `+esnek` ASCII)* | 87,76 / 85,63 | 59,99 / 58,09 | 25,31 / 24,53 | 57,69 / 56,08 | 78,66 / 76,69 |
+| `Zemberek 0.18.0` (Kök) | 87,66 / 68,52 | 60,05 / 49,48 | **26,27** / 19,89 | 57,99 / 45,96 | 78,68 / 61,68 |
+| `Zemberek 0.18.0` `ignoreDiac sym` | 87,17 / 85,80 | 60,55 / 59,87 | 26,21 / **26,13** | 57,98 / 57,27 | 78,33 / 77,16 |
+| `akana 0.11.0` *(std temiz / `+Deasciifier` ASCII)* | 87,43 / 86,06 | 60,44 / 59,26 | 25,23 / 24,32 | 57,70 / 56,55 | 78,43 / 77,13 |
+| `BPE Alt-kelime (16k)` | 86,49 / 64,11 | 61,61 / 46,91 | 23,36 / 17,52 | 57,15 / 42,85 | 77,60 / 57,66 |
+| `TurkishStemmer 1.3` | 86,50 / 66,90 | 58,39 / 48,66 | 25,20 / 19,24 | 56,70 / 44,93 | 77,49 / 60,24 |
+| `Snowball Stemmer 3.1` | 86,26 / 69,54 | 58,84 / 49,92 | 24,36 / 19,19 | 56,49 / 46,22 | 77,25 / 62,47 |
+| Ham Yüzey + ASCII-Katlama (`Surface + Fold`) | 81,22 / 81,22 | 53,52 / 53,52 | 21,78 / 21,78 | 52,17 / 52,17 | 72,44 / 72,44 |
+| Ham Yüzey (`Surface`, ek kesmesiz) | 81,29 / 63,93 | 53,00 / 44,22 | 21,47 / 17,74 | 51,92 / 41,96 | 72,41 / 57,28 |
 
-- **Temiz ve `%100 ASCII` özeti (abartısız tablo):** Ağırıklı-olmayan 4 küme makro ortalamasında **`Prefix-5 + ASCII-Katlama`** (`65,74 / 65,74`) en yüksek skora ulaşır; çünkü sabit 5 harfli kesme `SciFact-TR` (`62,21`) ve tıbbi terim ağırlıklı `NFCorpus-TR`'de (`25,96`) yabancı/OOV terimleri sözlük sınırı olmadan eşleyebilir. Buna karşılık **4.024 sorguluk mikro ortalamada (temiz)** `kokek İki Aşamalı` (**`81,04`**), `kokek Derin Kök` (`81,03`) ve `kokek Gövde` (`80,98`) — ayrıca `TQuAD-1`'de (`88,81` / `88,67`) ve `TQuAD-2`'de (`88,01` gövde) — hem `Prefix-5`'i (`80,57` / `+Katlama` `80,47`) hem `Zemberek` / `akana` / `Snowball`'u geçer; öbek kesinliği için gerçek sözlük kökü/gövdesi üretir ve `%100 ASCII` altında `+esnek` ile `63,98–64,22` makro / `79,12–79,25` mikro `nDCG@10` (`%89,68–89,76` mikro Recall@100) korur.
+- **Temiz ve `%100 ASCII` özeti (abartısız tablo):** Temiz sorgularda (`3.132` sorgu) üst sıradaki sistemler istatistiksel olarak birbirinden ayrışmaz ($p_{\mathrm{Holm}} \ge 0,83$): ağırlıksız 3-küme makro ortalamada **`Prefix-5 + ASCII-Katlama`** (`58,43`) ve `Prefix-5` (`58,38`) yabancı/tıbbi ödünç terim ağırlıklı `SciFact-TR` (`62,21`) ve `NFCorpus-TR` (`25,96`) sayesinde önde yer alırken, **`3.132` sorguluk mikro ortalamada** `kokek Yapım-Koruyan Gövde` (**`78,89`**, `TQuAD-2`'de `88,01`), `kokek Derin Kök` (`78,87`) ve `kokek İki Aşamalı` (`78,86`) sayısal olarak ilk sıradadır ve `BPE 16k` (`77,60`), `TurkishStemmer` (`77,49`), `Snowball` (`77,25`) ve `Ham Yüzey`'i (`72,41`) anlamlı biçimde geçer. `%100 ASCII` bozulmada kelime-torbası BM25 yanlış kök birleştirmeyi cezalandırmadığı için `Prefix-5 + ASCII-Katlama` (`58,43` makro / `78,42` mikro; `%43,03` eş-kök kümeleme çöküşü pahasına) anlamlı biçimde öndedir (`+1,36` mikro, $p_{\mathrm{Holm}} = 0,0022$); `kokek (+esnek)` ise gerçek sözlük kökü/gövdesi koruyarak **`56,47–56,68` makro / `77,00–77,07` mikro `nDCG@10`** (`%89,68–89,76` mikro `Recall@100`) kurtarır ve `akana + Deasciifier` (`56,55 / 77,13`) ile simetrik `Zemberek 0.18 ignoreDiac` (`57,27 / 77,16`) ile başa baş performans verir.
 
-### 2. Hibrit RAG (`multilingual-e5-small` + BM25 RRF, $k = 60$, 4 Veri Seti / 4.024 Sorgu)
+### 2. Hibrit Erişim / RAG (`multilingual-e5-small` + BM25 RRF, $k = 60$, 3 Veri Seti / 3.132 Sorgu)
 
-Yoğun gömme (`multilingual-e5-small`) tek başına ya da standart kök kesicilerle eşleştirildiğinde Türkçe klavyesiz sorgularda ciddi düşüş yaşar; `RRF` ile BM25 birleştiğinde hem temiz hem `%100 ASCII` sorgularda kazanç belirginleşir (`nDCG@10`):
+Yoğun gömme (`intfloat/multilingual-e5-small`) ile seyrek BM25 hatlarının karşılıklı sıra birleştirme (`RRF`, $k = 60$) sonuçları (`3.132` sorgu):
 
-| Yöntem | 4-Küme Makro (temiz / %100 ASCII) | 4.024-Sorgu Mikro (temiz / %100 ASCII) |
-|---|---:|---:|
-| Yalnız Yoğun (`multilingual-e5-small`) | 64,07 / 56,67 | 76,94 / 68,75 |
-| RRF (`e5-small` + `Prefix-5 + ASCII-Katlama`) | **68,88** / **65,54** | **81,80** / **78,42** |
-| RRF (`e5-small` + `kokek Gövde +esnek`) | 68,02 / 64,69 | 81,42 / 77,81 *(R@100: 91,44 / 91,16)* |
-| RRF (`e5-small` + `kokek Kök +esnek`) | 67,92 / 64,62 | 81,37 / 77,68 |
-| RRF (`e5-small` + `akana + Deasciifier`) | 67,99 / 64,78 | 81,43 / 77,88 |
-| RRF (`e5-small` + `Zemberek 0.18 ignoreDiac sym`) | 67,91 / 64,74 | 81,32 / 77,77 |
-| RRF (`e5-small` + `Snowball 3.1`) | 68,23 / 60,24 | 81,56 / 72,65 |
-| RRF (`e5-small` + `Zemberek 0.18 Kök`) | 67,86 / 59,28 | 81,39 / 71,89 |
-| RRF (`e5-small` + `Ham Yüzey`) | 66,98 / 59,12 | 80,36 / 71,35 |
+| Hibrit Hat | 3-Küme Makro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro nDCG@10 (temiz / %100 ASCII) | 3.132-Sorgu Mikro Recall@100 (temiz / %100 ASCII) |
+|---|---:|---:|---:|
+| Yalnız Yoğun (`multilingual-e5-small`) | 55,74 / 47,19 | 73,48 / 64,10 | 88,93 / 85,66 |
+| RRF (`e5-small` + `Prefix-5 + ASCII-Katlama`) | **61,63** / **57,64** | **79,29** / **75,35** | **91,57** / **91,24** |
+| RRF (`e5-small` + `kokek Gövde +esnek`) | 60,68 / 56,90 | 78,98 / 74,89 | 91,44 / 91,16 |
+| RRF (`e5-small` + `akana + Deasciifier`) | 60,61 / 56,90 | 78,96 / 74,87 | 91,49 / 91,15 |
+| RRF (`e5-small` + `Zemberek 0.18 ignoreDiac sym`) | 60,52 / 56,86 | 78,83 / 74,74 | 91,43 / 91,12 |
+| RRF (`e5-small` + `kokek Kök +esnek`) | 60,43 / 56,75 | 78,80 / 74,66 | 91,45 / 91,16 |
+| RRF (`e5-small` + `Ham Yüzey + ASCII-Katlama`) | 59,51 / 55,95 | 77,69 / 74,42 | 91,08 / 90,57 |
+| RRF (`e5-small` + `Snowball 3.1`) | 60,81 / 52,54 | 79,01 / 69,60 | 91,31 / 89,65 |
+| RRF (`e5-small` + `Zemberek 0.18 Kök`) | 60,44 / 51,23 | 78,91 / 68,61 | 91,43 / 89,54 |
+| RRF (`e5-small` + `Ham Yüzey`) | 59,36 / 51,05 | 77,65 / 67,95 | 91,05 / 89,28 |
 
-RRF füzyonu tek başına yoğun aramayı (`multilingual-e5-small`) temizde `+4,0–4,9`, `%100 ASCII` sorgularda ise `kokek Gövde +esnek` ile **`+8,0` makro (`64,69` vs `56,67`) / `+9,1` mikro (`77,81` vs `68,75`) nDCG@10** yükseltir (`Prefix-5 + ASCII-Katlama` ile `+8,9` makro / `+9,7` mikro); saf `RRF nDCG@10`'da `Prefix-5 + Katlama` önde yer alırken `kokek (+esnek)` sözlüksel kök/gövde kalitesiyle morfolojik rakipleriyle başa baş performans verir.
+`%100 ASCII` sorgularda tek başına `multilingual-e5-small` `55,74 / 73,48`'den `47,19` makro / `64,10` mikro `nDCG@10`'a (`%85,66` `Recall@100`) düşer; standart `Ham Yüzey`, `Zemberek 0.18 Kök` veya `Snowball` ile RRF birleşimi mikro `nDCG@10`'u `67,95–69,60` bandında bırakır. Diyakritik katlayan herhangi bir seyrek BM25 bileşeni bu kaybın büyük bölümünü geri kazanır: `RRF + kokek Gövde +esnek` **`56,90` makro / `74,89` mikro `nDCG@10`** (`+9,71` makro / `+10,79` mikro, $p_{\mathrm{Holm}} = 8{,}0 \times 10^{-4}$; `%91,16` `Recall@100`) üretirken yalın `RRF + Ham Yüzey + ASCII-Katlama` da `55,95 / 74,42` (`%90,57` `Recall@100`) düzeyine ulaşır ve `nDCG@10`'da `kokek (+esnek)` ile aralarındaki fark istatistiksel olarak anlamlı değildir (`+0,47` mikro, $p_{\mathrm{Holm}} = 0,44$). Sayısal olarak en yüksek skor `RRF + Prefix-5 + ASCII-Katlama` hattındadır (`57,64 / 75,35`; `Gövde +esnek`'e karşı `+0,46` mikro fark anlamsızdır, $p_{\mathrm{Holm}} = 0,23$). Dolayısıyla hibrit erişimde `kokek`'in katkısı tek başına `nDCG@10` üstünlüğü değil, dış deasciifier gerektirmeden katlama/deasciifier hatlarıyla eşdeğer erişim kalitesi ve okunabilir, eş-kök tutarlı indeks terimleridir.
 
 ### 3. Metin Sınıflandırma ve Heaps Yasası (`TTC-4900` 5-Tohum × 5-Katlı CV ve `TR-NewsCat`)
 

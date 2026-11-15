@@ -1,6 +1,6 @@
 # kokek-wasm
 
-Türkçe morfolojik çözümleyici, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`: **3.646.022 bayt / ~3,48 MB ham**, **`gzip -9`: 2.488.151 bayt / ~2,37 MB**) paket içindedir.
+Türkçe morfolojik çözümleyici, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`: **3.659.177 bayt / ~3,49 MB ham**, **`gzip -9`: 2.492.186 bayt / ~2,38 MB**) paket içindedir.
 
 > **API İsimlendirme:** Birincil JS/TS arayüzü İngilizce isimler (`Analyzer`, `load`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems`, `roots`, `stems`) kullanır; tüm Türkçe metot, seçenek ve alan adları (`Cozumleyici`, `yukle`, `metin`, `kok`, `govde`, `aramaTerimleri`, `aramaGovdeleri`, `kokler`, `govdeler`, `{ esnek: true }`) **%100 geriye dönük uyumlu takma ad** olarak korunur.
 
