@@ -914,6 +914,75 @@ struct EgitimSonucu {
     test: Olcum,
 }
 
+/// `olc_ile` ile aynı ölçüt, token düzeyinde: (kök, uyumlu tam, sıkı tam) doğru/yanlış.
+fn olc_vektor(m: &Model, ornekler: &[&Ornek], oz: OzellikFn, viterbi: bool) -> [Vec<u8>; 3] {
+    let mut v: [Vec<u8>; 3] = Default::default();
+    for o in ornekler {
+        let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
+        let c = Cumle::new(&ham);
+        c.baglam_kur(&o.adaylar);
+        let secim = if viterbi {
+            m.sec_viterbi_ile(&c, &o.adaylar, oz)
+        } else {
+            m.sec_acgozlu_ile(&c, &o.adaylar, oz)
+        };
+        for (i, g) in o.altin.iter().enumerate() {
+            let Some(g) = g else { continue };
+            let (k, t, s) = secim[i].map_or((false, false, false), |s| {
+                (o.kok_uyum[i][s], o.tam_uyum[i][s], siki_tam_uyum(&o.adaylar[i][s], g))
+            });
+            v[0].push(u8::from(k));
+            v[1].push(u8::from(t));
+            v[2].push(u8::from(s));
+        }
+    }
+    v
+}
+
+fn ablasyon_vektor_kaydet(yol: &str, tum: &[Ornek], e: &[usize], g: &[usize], t: &[usize], gomulu: &Model) {
+    let tanim: [(&str, OzellikFn, bool); 5] = [
+        ("a_unigram_acgozlu", oz_lvl1, false),
+        ("b_komsu_ikili_acgozlu", oz_lvl2, false),
+        ("c_viterbi_gecis", oz_lvl3, true),
+        ("d_yuklem_sag_ipucu", oz_lvl4, true),
+        ("e_zamir_iyelik_tam", oz_lvl5, true),
+    ];
+    let test_ref: Vec<&Ornek> = t.iter().map(|&i| &tum[i]).collect();
+    let mut sonuclar: Vec<(String, usize, [Vec<u8>; 3])> = std::thread::scope(|s| {
+        let h: Vec<_> = tanim
+            .iter()
+            .map(|&(k, oz, vit)| {
+                let test_ref = &test_ref;
+                s.spawn(move || {
+                    let r = egit_ve_olc(tum, e, g, t, oz, vit);
+                    eprintln!("  [ablasyon vektör] {k}: {} özellik, test kök %{:.4}", r.budanmis_ozellik, r.test.kok);
+                    (k.to_string(), r.budanmis_ozellik, olc_vektor(&r.model, test_ref, oz, vit))
+                })
+            })
+            .collect();
+        h.into_iter().map(|x| x.join().unwrap()).collect()
+    });
+    sonuclar.push(("gomulu_secim_bin".into(), gomulu.agirlik.len(), olc_vektor(gomulu, &test_ref, oz_lvl5, true)));
+    let dizi = |v: &[u8]| v.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+    let belge: Vec<String> = test_ref
+        .iter()
+        .flat_map(|o| o.altin.iter().filter(|a| a.is_some()).map(|_| o.belge.to_string()))
+        .collect();
+    let mut j = format!("{{\n  \"belge_id\": [{}],\n  \"modeller\": {{\n", belge.join(","));
+    for (n, (k, oz, v)) in sonuclar.iter().enumerate() {
+        let virgul = if n + 1 < sonuclar.len() { "," } else { "" };
+        let _ = writeln!(
+            j,
+            "    \"{k}\": {{\"ozellik\": {oz}, \"kok\": [{}], \"tam_uyumlu\": [{}], \"tam_siki\": [{}]}}{virgul}",
+            dizi(&v[0]),
+            dizi(&v[1]),
+            dizi(&v[2])
+        );
+    }
+    j.push_str("  }\n}\n");
+    std::fs::write(yol, j).expect("ablasyon vektör yaz");
+}
+
 fn egit_ve_olc(
     tum: &[Ornek],
     egitim_idx: &[usize],
@@ -1443,6 +1512,13 @@ fn main() {
             8 => sent_gel.push(i),
             _ => sent_test.push(i),
         }
+    }
+
+    // İsteğe bağlı: yalnız ablasyon (a)-(e) + gömülü model için `<DOC>` test token vektörlerini yaz ve çık
+    // (`ABLASYON_VEKTOR=yol.json`); ana JSON çıktısına dokunulmaz.
+    if let Ok(yol) = std::env::var("ABLASYON_VEKTOR") {
+        ablasyon_vektor_kaydet(&yol, &ornekler, &doc_egitim, &doc_gel, &doc_test, &secim_model);
+        return;
     }
 
     // 4. Hata taksonomisi (yerleşik Cozumleyici üzerinde salt-okuma)
