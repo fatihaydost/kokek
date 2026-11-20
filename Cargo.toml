@@ -14,8 +14,9 @@ keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]
 categories = ["text-processing", "algorithms"]
 include = [
     "src/**",
-    "data/**",
     "examples/hiz.rs",
+    "examples/bolut.rs",
+    "examples/cumle.rs",
     "examples/upos_cikti.rs",
     "tests/**",
     "README.md",
@@ -27,9 +28,10 @@ include = [
 
 [features]
 default = ["ud"]
-ud = []
+ud = ["kokek-core/ud"]
 
 [dependencies]
+kokek-core = { version = "0.1.0", path = "crates/kokek-core", default-features = false }
 
 [[example]]
 name = "hiz"
@@ -40,7 +42,13 @@ name = "upos_cikti"
 required-features = ["ud"]
 
 [workspace]
-members = ["tantivy","wasm"]
+members = [
+    "crates/kokek-core",
+    "crates/kokek-compiler",
+    "crates/kokek-train",
+    "tantivy",
+    "wasm",
+]
 
 [profile.release.package.kokek-wasm]
 opt-level = "s"

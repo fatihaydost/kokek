@@ -1,0 +1,39 @@
+[package]
+name = "kokek-train"
+version = "0.1.0"
+edition = "2024"
+description = "Offline model training, feature ablation, and golden corpus evaluation tools for kokek"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["train"]
+ud = ["kokek-core/ud"]
+train = ["ud", "kokek-core/train-hooks"]
+
+[dependencies]
+kokek-core = { path = "../kokek-core", default-features = false }
+
+[[bin]]
+name = "egit"
+required-features = ["train"]
+
+[[bin]]
+name = "egit_upos"
+required-features = ["train"]
+
+[[bin]]
+name = "olc"
+required-features = ["train"]
+
+[[bin]]
+name = "olc_kume"
+required-features = ["train"]
+
+[[bin]]
+name = "makale_analiz"
+required-features = ["train"]
+
+[[bin]]
+name = "prob"
+required-features = ["train"]

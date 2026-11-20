@@ -42,12 +42,12 @@ pub type HizliMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 // Zemberek `TurkishDictionaryLoader.DEFAULT_DICTIONARY_RESOURCES` ile aynı liste.
 const DOSYALAR: [&str; 6] = [
-    include_str!("../data/zemberek/master-dictionary.dict"),
-    include_str!("../data/zemberek/non-tdk.dict"),
-    include_str!("../data/zemberek/proper.dict"),
-    include_str!("../data/zemberek/person-names.dict"),
-    include_str!("../data/zemberek/proper-from-corpus.dict"),
-    include_str!("../data/zemberek/abbreviations.dict"),
+    include_str!("../../../data/zemberek/master-dictionary.dict"),
+    include_str!("../../../data/zemberek/non-tdk.dict"),
+    include_str!("../../../data/zemberek/proper.dict"),
+    include_str!("../../../data/zemberek/person-names.dict"),
+    include_str!("../../../data/zemberek/proper-from-corpus.dict"),
+    include_str!("../../../data/zemberek/abbreviations.dict"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

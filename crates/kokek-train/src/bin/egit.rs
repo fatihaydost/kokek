@@ -9,9 +9,9 @@
 //! UD lemma modeli: `ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release --example egit -- ud
 //! <train,dev dosyaları> <dev dosyaları> 10` (altın UD LEMMA sütunu; IMST eğitime giremez).
 
-use kokek::Analiz;
-use kokek::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler, ozellikler_lemma};
-use kokek::sozluk::{Tur, ZamirTur};
+use kokek_core::Analiz;
+use kokek_core::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler, ozellikler_lemma};
+use kokek_core::sozluk::{Tur, ZamirTur};
 use std::collections::HashMap;
 
 thread_local! {
@@ -53,7 +53,7 @@ fn yasak_denetle(yol: &str) {
 }
 
 fn norm(k: &str) -> String {
-    kokek::ses::sapkasiz(&kokek::ses::kucult(k))
+    kokek_core::ses::sapkasiz(&kokek_core::ses::kucult(k))
         .chars()
         .filter(|c| !matches!(c, '\'' | '’' | '-'))
         .collect()
@@ -300,7 +300,11 @@ fn altin_coz(tam: &str) -> Altin {
 /// Geliştirme ve test kümelerine dokunulmaz.
 fn gumus_onar(o: &mut Ornek) -> usize {
     let n = o.kelimeler.len();
-    let kucuk: Vec<String> = o.kelimeler.iter().map(|w| kokek::ses::kucult(w)).collect();
+    let kucuk: Vec<String> = o
+        .kelimeler
+        .iter()
+        .map(|w| kokek_core::ses::kucult(w))
+        .collect();
     let buyuk: Vec<bool> = o
         .kelimeler
         .iter()
@@ -655,7 +659,7 @@ fn ornek_kur(
     kelimeler: Vec<String>,
     altin: Vec<Option<Altin>>,
     alan: usize,
-    c: &kokek::Cozumleyici,
+    c: &kokek_core::Cozumleyici,
 ) -> Ornek {
     let lemma_kip = LEMMA.with(|l| l.get());
     let adaylar: Vec<Vec<Analiz>> = kelimeler
@@ -704,7 +708,7 @@ fn ornek_kur(
     }
 }
 
-fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
+fn oku(yol: &str, c: &kokek_core::Cozumleyici) -> Vec<Ornek> {
     yasak_denetle(yol);
     let metin = std::fs::read_to_string(yol).expect("trmor");
     let mut v = Vec::new();
@@ -744,7 +748,7 @@ fn oku(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
 }
 
 /// UD CoNLL-U: çok sözcüklü token yüzeyiyle, ilk alt sözcüğün lemmasıyla (kiyas/olc.py gibi).
-fn oku_ud(yol: &str, c: &kokek::Cozumleyici) -> Vec<Ornek> {
+fn oku_ud(yol: &str, c: &kokek_core::Cozumleyici) -> Vec<Ornek> {
     let metin = std::fs::read_to_string(yol).expect("ud");
     let mut v = Vec::new();
     for (sira, blok) in metin.split("\n\n").enumerate() {
@@ -803,13 +807,17 @@ struct Olcum {
     tavan: f64,
 }
 
+struct ViterbiAgirlik<'a> {
+    w: &'a kokek_core::sozluk::HizliMap<u64, f32>,
+    alan_w: &'a HashMap<u64, f32>,
+    alan_ac: bool,
+}
+
 fn viterbi_agirlikla(
     cu: &Cumle,
     adaylar: &[Vec<Analiz>],
     oz: OzellikFn,
-    w: &kokek::sozluk::HizliMap<u64, f32>,
-    alan_w: &HashMap<u64, f32>,
-    alan_ac: bool,
+    ag: &ViterbiAgirlik<'_>,
     maske: Option<&[Vec<bool>]>,
     f: &mut Vec<u64>,
 ) -> Vec<Option<usize>> {
@@ -821,12 +829,14 @@ fn viterbi_agirlikla(
     let mut simdi_skorlar: Vec<f32> = Vec::new();
 
     let anlik_skor = |f: &[u64]| -> f32 {
-        if alan_ac {
+        if ag.alan_ac {
             f.iter()
-                .map(|k| w.get(k).copied().unwrap_or(0.0) + alan_w.get(k).copied().unwrap_or(0.0))
+                .map(|k| {
+                    ag.w.get(k).copied().unwrap_or(0.0) + ag.alan_w.get(k).copied().unwrap_or(0.0)
+                })
                 .sum()
         } else {
-            f.iter().map(|k| w.get(k).copied().unwrap_or(0.0)).sum()
+            f.iter().map(|k| ag.w.get(k).copied().unwrap_or(0.0)).sum()
         }
     };
 
@@ -930,7 +940,9 @@ fn olc(m: &Model, ornekler: &[&Ornek]) -> Olcum {
         mut acg_tam,
         mut vit_tam,
         mut tavan,
-    ) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    ) = (
+        0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize,
+    );
     for o in ornekler {
         let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
         let mut c = Cumle::new(&ham);
@@ -980,7 +992,7 @@ fn olc(m: &Model, ornekler: &[&Ornek]) -> Olcum {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let turlar = 8;
-    let c = kokek::Cozumleyici::new();
+    let c = kokek_core::Cozumleyici::new();
     // UD lemma modeli: `egit ud egitim1,egitim2 gelistirme1,gelistirme2 [tur]` (test yok, UD ile ölç).
     let ud_mod = a[1] == "ud";
     LEMMA.with(|l| l.set(ud_mod));
@@ -1095,16 +1107,12 @@ fn main() {
             let oz = ozellik_fn();
             if viterbi_kip {
                 e.c += 1.0;
-                let tahmin = viterbi_agirlikla(
-                    &cu,
-                    &o.adaylar,
-                    oz,
-                    &e.w,
-                    &alanlar[o.alan],
+                let ag = ViterbiAgirlik {
+                    w: &e.w,
+                    alan_w: &alanlar[o.alan],
                     alan_ac,
-                    None,
-                    &mut f,
-                );
+                };
+                let tahmin = viterbi_agirlikla(&cu, &o.adaylar, oz, &ag, None, &mut f);
                 let hata_var = o.adaylar.iter().enumerate().any(|(i, ad)| {
                     if ad.is_empty() || o.altin[i].is_none() {
                         return false;
@@ -1113,16 +1121,8 @@ fn main() {
                     tm.iter().any(|&x| x) && tahmin[i].is_none_or(|t| !tm[t])
                 });
                 if hata_var {
-                    let altin_yol = viterbi_agirlikla(
-                        &cu,
-                        &o.adaylar,
-                        oz,
-                        &e.w,
-                        &alanlar[o.alan],
-                        alan_ac,
-                        Some(&o.tam_uyum),
-                        &mut f,
-                    );
+                    let altin_yol =
+                        viterbi_agirlikla(&cu, &o.adaylar, oz, &ag, Some(&o.tam_uyum), &mut f);
                     let mut onceki_d: Option<&Analiz> = None;
                     let mut onceki_t: Option<&Analiz> = None;
                     for (i, ad) in o.adaylar.iter().enumerate() {
@@ -1331,7 +1331,11 @@ fn main() {
                             let ad: Vec<String> = x.adaylar[i]
                                 .iter()
                                 .map(|a| {
-                                    format!("{}:{}", a.bolutleme(), kokek::secim::tur_adi(a.tur))
+                                    format!(
+                                        "{}:{}",
+                                        a.bolutleme(),
+                                        kokek_core::secim::tur_adi(a.tur)
+                                    )
                                 })
                                 .collect();
                             h.push_str(&format!(

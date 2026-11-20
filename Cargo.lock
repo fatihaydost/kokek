@@ -422,6 +422,20 @@ dependencies = [
 [[package]]
 name = "kokek"
 version = "0.1.0"
+dependencies = [
+ "kokek-core",
+]
+
+[[package]]
+name = "kokek-compiler"
+version = "0.1.0"
+dependencies = [
+ "kokek-core",
+]
+
+[[package]]
+name = "kokek-core"
+version = "0.1.0"
 
 [[package]]
 name = "kokek-tantivy"
@@ -429,6 +443,13 @@ version = "0.1.0"
 dependencies = [
  "kokek",
  "tantivy",
+]
+
+[[package]]
+name = "kokek-train"
+version = "0.1.0"
+dependencies = [
+ "kokek-core",
 ]
 
 [[package]]

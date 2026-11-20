@@ -12,11 +12,11 @@ use crate::Analiz;
 use crate::sozluk::{FxHasher, HizliMap, Tur, ZamirTur};
 
 const SOZLUK_DOSYALARI: [&str; 5] = [
-    include_str!("../data/zemberek/master-dictionary.dict"),
-    include_str!("../data/zemberek/non-tdk.dict"),
-    include_str!("../data/zemberek/proper.dict"),
-    include_str!("../data/zemberek/person-names.dict"),
-    include_str!("../data/zemberek/abbreviations.dict"),
+    include_str!("../../../data/zemberek/master-dictionary.dict"),
+    include_str!("../../../data/zemberek/non-tdk.dict"),
+    include_str!("../../../data/zemberek/proper.dict"),
+    include_str!("../../../data/zemberek/person-names.dict"),
+    include_str!("../../../data/zemberek/abbreviations.dict"),
 ];
 
 /// Kelimenin yalnızca küçük ASCII harf/rakam ve şapkasız küçük Türkçe harflerden (`çğışöü`)
@@ -859,23 +859,32 @@ fn ozellikler_temel_seviye(
     if seviye >= 3 {
         let (pt, pson, pr) =
             onceki.map_or((BAS, BAS, BAS), |o| (tur_no(o.tur), son_ek(o), fx(&o.kok)));
-        f.extend([
-            h(19, &[pt, t]),
-            h(20, &[pt, pson, t, son]),
-            h(21, &[pr, r]),
-        ]);
+        f.extend([h(19, &[pt, t]), h(20, &[pt, pson, t, son]), h(21, &[pr, r])]);
     }
     (son, dizi, st, cek)
 }
 
 /// `i`. kelimenin `a` adayının özellikleri; `onceki` soldaki seçilmiş çözümleme.
 pub fn ozellikler(c: &Cumle, i: usize, a: &Analiz, onceki: Option<&Analiz>, f: &mut Vec<u64>) {
-    ozellikler_ablasyon(5, c, i, a, onceki, f);
+    ozellikler_seviye(5, c, i, a, onceki, f);
 }
 
 /// Özellik grubu ablasyonu için kademeli özellik çıkarımı (`seviye` 1..=5).
+#[cfg(feature = "train-hooks")]
 #[doc(hidden)]
 pub fn ozellikler_ablasyon(
+    seviye: u8,
+    c: &Cumle,
+    i: usize,
+    a: &Analiz,
+    onceki: Option<&Analiz>,
+    f: &mut Vec<u64>,
+) {
+    ozellikler_seviye(seviye, c, i, a, onceki, f);
+}
+
+#[inline(always)]
+fn ozellikler_seviye(
     seviye: u8,
     c: &Cumle,
     i: usize,
@@ -1437,6 +1446,7 @@ impl UposModel {
 }
 
 /// Ortalamalı perceptron eğiticisi: w ağırlık, u adım ağırlıklı toplam; ortalama = w - u / c.
+#[cfg(feature = "train-hooks")]
 #[derive(Default)]
 pub struct Egitici {
     pub w: HizliMap<u64, f32>,
@@ -1444,6 +1454,7 @@ pub struct Egitici {
     pub c: f32,
 }
 
+#[cfg(feature = "train-hooks")]
 impl Egitici {
     pub fn guncelle(&mut self, f: impl IntoIterator<Item = u64>, d: f32) {
         for k in f {
@@ -1660,10 +1671,9 @@ impl Model {
         a: &SecimAdayOzeti,
         onceki: Option<&SecimAdayOzeti>,
     ) -> f32 {
-        let (pt, pson, pr, pst, pcek, ptam) = onceki.map_or(
-            (BAS, BAS, BAS, BAS, BAS, 0),
-            |o| (o.t, o.son, o.r, o.st, o.cek, o.tamlayan),
-        );
+        let (pt, pson, pr, pst, pcek, ptam) = onceki.map_or((BAS, BAS, BAS, BAS, BAS, 0), |o| {
+            (o.t, o.son, o.r, o.st, o.cek, o.tamlayan)
+        });
         let (t, r, son, st, cek) = (a.t, a.r, a.son, a.st, a.cek);
         let mut s = self.agirlik_oku(h(19, &[pt, t]))
             + self.agirlik_oku(h(20, &[pt, pson, t, son]))
@@ -1800,7 +1810,8 @@ impl Model {
                     .copied()
                     .unwrap_or((kb.w, kb.w3))
             };
-            let aday_ek = |j: usize| -> f32 { ek_satir.and_then(|v| v.get(j)).copied().unwrap_or(0.0) };
+            let aday_ek =
+                |j: usize| -> f32 { ek_satir.and_then(|v| v.get(j)).copied().unwrap_or(0.0) };
 
             oz_simdi.clear();
             oz_simdi.extend(aday.iter().map(SecimAdayOzeti::cikar));
@@ -2035,6 +2046,7 @@ impl Model {
     }
 
     /// İkili biçim: (u64 özellik, f32 ağırlık) çiftleri, küçük uçlu.
+    #[cfg(feature = "train-hooks")]
     pub fn bayt(&self) -> Vec<u8> {
         let mut v: Vec<(u64, f32)> = self.agirlik.iter().map(|(k, w)| (*k, *w)).collect();
         v.sort_by_key(|x| x.0);
@@ -2198,12 +2210,26 @@ mod testler {
             &["Gelen", "adam", "gelecek", "hafta", "gidecek", "."],
             &["Yüzü", "güldü", ",", "kazı", "başladı", "."],
             &["Ders", "kitapları", "masada", "kaldı", "."],
-            &["Bakanlığın", "aldığı", "kararlar", "yarın", "yürürlüğe", "girecek", "."],
-            &["Bilinmeyenxyz", "kelimesinden", "sonra", "evine", "gittin", "."],
+            &[
+                "Bakanlığın",
+                "aldığı",
+                "kararlar",
+                "yarın",
+                "yürürlüğe",
+                "girecek",
+                ".",
+            ],
+            &[
+                "Bilinmeyenxyz",
+                "kelimesinden",
+                "sonra",
+                "evine",
+                "gittin",
+                ".",
+            ],
         ];
         for kelimeler in cumleler {
-            let adaylar: Vec<Vec<crate::Analiz>> =
-                kelimeler.iter().map(|w| c.cozumle(w)).collect();
+            let adaylar: Vec<Vec<crate::Analiz>> = kelimeler.iter().map(|w| c.cozumle(w)).collect();
             let cu = super::Cumle::new(kelimeler);
             cu.baglam_kur(&adaylar);
             let hizli = m.sec_viterbi(&cu, &adaylar);

@@ -314,10 +314,7 @@ pub fn sorgu_ayristirici_govde(index: &Index, varsayilan_alanlar: Vec<Field>) ->
 
 /// Yapım-koruyan gövde indeksleri üzerinde ASCII hoşgörülü (`"gozlugum"`, `"bakanligin"`)
 /// sorguları eşleştiren [`QueryParser`] kurar.
-pub fn sorgu_ayristirici_govde_esnek(
-    index: &Index,
-    varsayilan_alanlar: Vec<Field>,
-) -> QueryParser {
+pub fn sorgu_ayristirici_govde_esnek(index: &Index, varsayilan_alanlar: Vec<Field>) -> QueryParser {
     QueryParser::new(
         index.schema(),
         varsayilan_alanlar,
@@ -868,7 +865,10 @@ mod testler {
             if matches!(kip, Kip::Secimli | Kip::Esnek | Kip::TumKokler) {
                 assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, vec![1]);
             } else {
-                assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, Vec::<u64>::new());
+                assert_eq!(
+                    belge_nolari(&index, &ayristirici, "başkanlık")?,
+                    Vec::<u64>::new()
+                );
                 assert_eq!(belge_nolari(&index, &ayristirici, "başkanlarda")?, vec![1]);
             }
             assert_eq!(belge_nolari(&index, &ayristirici, "bakanlık")?, vec![2]);
@@ -944,18 +944,42 @@ mod testler {
 
         // İki aşamalı kipte kısa ekli OOV kelimeler aynı pozisyonda birden çok aday üretir:
         let togg_terimler = tum.terimler("Toggun");
-        assert!(togg_terimler.contains(&"toggun".to_string()), "{togg_terimler:?}");
-        assert!(togg_terimler.contains(&"togg".to_string()), "{togg_terimler:?}");
+        assert!(
+            togg_terimler.contains(&"toggun".to_string()),
+            "{togg_terimler:?}"
+        );
+        assert!(
+            togg_terimler.contains(&"togg".to_string()),
+            "{togg_terimler:?}"
+        );
 
         let kotlin_terimler = tum.terimler("Kotlinde");
-        assert!(kotlin_terimler.contains(&"kotlinde".to_string()), "{kotlin_terimler:?}");
-        assert!(kotlin_terimler.contains(&"kotlin".to_string()), "{kotlin_terimler:?}");
+        assert!(
+            kotlin_terimler.contains(&"kotlinde".to_string()),
+            "{kotlin_terimler:?}"
+        );
+        assert!(
+            kotlin_terimler.contains(&"kotlin".to_string()),
+            "{kotlin_terimler:?}"
+        );
 
         let akis = akis_detay(KokekTokenizer::tum_kokler(), "Toggun Kotlinde");
-        assert!(akis.iter().any(|t| t.text == "togg" && t.position == 0), "{akis:?}");
-        assert!(akis.iter().any(|t| t.text == "toggun" && t.position == 0), "{akis:?}");
-        assert!(akis.iter().any(|t| t.text == "kotlin" && t.position == 1), "{akis:?}");
-        assert!(akis.iter().any(|t| t.text == "kotlinde" && t.position == 1), "{akis:?}");
+        assert!(
+            akis.iter().any(|t| t.text == "togg" && t.position == 0),
+            "{akis:?}"
+        );
+        assert!(
+            akis.iter().any(|t| t.text == "toggun" && t.position == 0),
+            "{akis:?}"
+        );
+        assert!(
+            akis.iter().any(|t| t.text == "kotlin" && t.position == 1),
+            "{akis:?}"
+        );
+        assert!(
+            akis.iter().any(|t| t.text == "kotlinde" && t.position == 1),
+            "{akis:?}"
+        );
 
         // Özel sözlük eklemeden gerçek Tantivy araması:
         let belgeler = [
@@ -973,12 +997,30 @@ mod testler {
             IndexRecordOption::WithFreqsAndPositions,
         )?;
         let secimli_esnek = sorgu_ayristirici_esnek(&secimli_index, vec![secimli_alan]);
-        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "docker")?, vec![0]);
-        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "podcast")?, vec![1]);
-        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "fintek")?, vec![2]);
-        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "claude")?, vec![5]);
-        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "vscode")?, vec![5]);
-        assert_eq!(belge_nolari(&secimli_index, &secimli_esnek, "sqlite")?, vec![5]);
+        assert_eq!(
+            belge_nolari(&secimli_index, &secimli_esnek, "docker")?,
+            vec![0]
+        );
+        assert_eq!(
+            belge_nolari(&secimli_index, &secimli_esnek, "podcast")?,
+            vec![1]
+        );
+        assert_eq!(
+            belge_nolari(&secimli_index, &secimli_esnek, "fintek")?,
+            vec![2]
+        );
+        assert_eq!(
+            belge_nolari(&secimli_index, &secimli_esnek, "claude")?,
+            vec![5]
+        );
+        assert_eq!(
+            belge_nolari(&secimli_index, &secimli_esnek, "vscode")?,
+            vec![5]
+        );
+        assert_eq!(
+            belge_nolari(&secimli_index, &secimli_esnek, "sqlite")?,
+            vec![5]
+        );
 
         let (tum_index, tum_alan) = ornek_indeks(
             &belgeler,
@@ -1013,7 +1055,10 @@ mod testler {
             )?;
             let mut ayristirici = sorgu_ayristirici_esnek(&index, vec![metin]);
             assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "\"yeni gozluk\"")?, vec![0]);
+            assert_eq!(
+                belge_nolari(&index, &ayristirici, "\"yeni gozluk\"")?,
+                vec![0]
+            );
 
             ayristirici.set_conjunction_by_default();
             assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);

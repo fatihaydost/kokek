@@ -1,6 +1,6 @@
 //! Kelimeleri çözümleyip yazdırır: `cargo run --example prob -- kelime...`
 fn main() {
-    let c = kokek::Cozumleyici::new();
+    let c = kokek_core::Cozumleyici::new();
     for k in std::env::args().skip(1) {
         let t = std::time::Instant::now();
         let a: Vec<String> = c

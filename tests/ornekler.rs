@@ -924,24 +924,14 @@ fn yedek_arama_koku_ve_kokleri_garantileri() {
 
     // Negatif kural: yalın teknik/yabancı kelimeler tek köklü yedekte asla bozulmaz.
     for yalin in [
-        "claude",
-        "vscode",
-        "sqlite",
-        "kotlin",
-        "linkedin",
-        "grafana",
-        "tesla",
-        "ubuntu",
-        "apache",
+        "claude", "vscode", "sqlite", "kotlin", "linkedin", "grafana", "tesla", "ubuntu", "apache",
         "supabase",
     ] {
+        assert_eq!(kokek::yedek_arama_koku(yalin), yalin, "{yalin} bozulmamalı");
         assert_eq!(
-            kokek::yedek_arama_koku(yalin),
-            yalin,
-            "{yalin} bozulmamalı"
-        );
-        assert_eq!(
-            kokek::yedek_arama_kokleri(yalin).first().map(String::as_str),
+            kokek::yedek_arama_kokleri(yalin)
+                .first()
+                .map(String::as_str),
             Some(yalin),
             "{yalin} çoklu yedekte ilk eleman olarak korunmalı"
         );
@@ -953,10 +943,7 @@ fn yedek_arama_koku_ve_kokleri_garantileri() {
         kokek::yedek_arama_kokleri("Dockerdan"),
         vec!["dockerdan", "docker"]
     );
-    assert_eq!(
-        kokek::yedek_arama_kokleri("Toggun"),
-        vec!["toggun", "togg"]
-    );
+    assert_eq!(kokek::yedek_arama_kokleri("Toggun"), vec!["toggun", "togg"]);
     assert_eq!(
         kokek::yedek_arama_kokleri("Claudeda"),
         vec!["claudeda", "claude"]

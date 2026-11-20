@@ -5,8 +5,8 @@
 //! - UD CoNLL-U (`cumle_lemma` ve `cumle` kök doğruluğu):
 //!   `cargo run --release --example olc -- veri/ud/BOUN-test.conllu`
 
-use kokek::sozluk::{Tur, ZamirTur};
-use kokek::{Analiz, Cozumleyici};
+use kokek_core::sozluk::{Tur, ZamirTur};
+use kokek_core::{Analiz, Cozumleyici};
 use std::time::Instant;
 
 struct Altin {
@@ -16,7 +16,7 @@ struct Altin {
 }
 
 fn norm(k: &str) -> String {
-    kokek::ses::sapkasiz(&kokek::ses::kucult(k))
+    kokek_core::ses::sapkasiz(&kokek_core::ses::kucult(k))
         .chars()
         .filter(|c| !matches!(c, '\'' | '’' | '-'))
         .collect()
@@ -314,8 +314,8 @@ fn siki_tam_uyum(a: &Analiz, g: &Altin) -> bool {
         return false;
     }
     let ae: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
-    let ek_tam = ae == g.ekler
-        || (g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..]);
+    let ek_tam =
+        ae == g.ekler || (g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..]);
     if !ek_tam {
         return false;
     }
@@ -385,7 +385,8 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
     let sure_vit = t_vit.elapsed();
 
     #[cfg(feature = "ud")]
-    let lemma_model = kokek::secim::Model::baytlardan(include_bytes!("../data/lemma.bin"));
+    let lemma_model =
+        kokek_core::secim::Model::baytlardan(include_bytes!("../../../../data/lemma.bin"));
 
     let (mut n, mut ilk_kok, mut acg_kok, mut vit_kok, mut tavan_kok) = (0usize, 0, 0, 0, 0);
     let (mut ilk_tam, mut acg_tam, mut vit_tam, mut tavan_tam) = (0usize, 0, 0, 0);
@@ -414,9 +415,9 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
         #[cfg(feature = "ud")]
         let sec_ud_coz = {
             let ad_c: Vec<Vec<Analiz>> = ham.iter().map(|w| c.cozumle(w)).collect();
-            let mut cu = kokek::secim::Cumle::new(&ham);
+            let mut cu = kokek_core::secim::Cumle::new(&ham);
             cu.turleri_kur(&ad_c);
-            let idx = lemma_model.sec_ile(&cu, &ad_c, kokek::secim::ozellikler_lemma);
+            let idx = lemma_model.sec_ile(&cu, &ad_c, kokek_core::secim::ozellikler_lemma);
             ad_c.into_iter()
                 .zip(idx)
                 .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
@@ -512,25 +513,36 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
 
     let y = |x: usize| 100.0 * x as f64 / n.max(1) as f64;
     if let Some(cikti_yol) = json_vektor_dosya.take() {
-        let dizi = |v: &[u8]| {
-            v.iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        };
-        let dizi_i = |v: &[i32]| {
-            v.iter()
-                .map(i32::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        };
+        let dizi = |v: &[u8]| v.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+        let dizi_i = |v: &[i32]| v.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
         let ozet = format!(
             "{{\"cumle_sayisi\":{},\"token_sayisi\":{},\"kok\":{{\"ilk_dogru\":{},\"ilk_yuzde\":{:.2},\"acgozlu_dogru\":{},\"acgozlu_yuzde\":{:.2},\"viterbi_dogru\":{},\"viterbi_yuzde\":{:.2},\"tavan_dogru\":{},\"tavan_yuzde\":{:.2}}},\"tam_uyum\":{{\"ilk_dogru\":{},\"ilk_yuzde\":{:.2},\"acgozlu_dogru\":{},\"acgozlu_yuzde\":{:.2},\"viterbi_dogru\":{},\"viterbi_yuzde\":{:.2},\"tavan_dogru\":{},\"tavan_yuzde\":{:.2}}},\"tam_siki\":{{\"ilk_dogru\":{},\"ilk_yuzde\":{:.2},\"acgozlu_dogru\":{},\"acgozlu_yuzde\":{:.2},\"viterbi_dogru\":{},\"viterbi_yuzde\":{:.2},\"tavan_dogru\":{},\"tavan_yuzde\":{:.2}}}}}",
             test_cumleleri.len(),
             n,
-            ilk_kok, y(ilk_kok), acg_kok, y(acg_kok), vit_kok, y(vit_kok), tavan_kok, y(tavan_kok),
-            ilk_tam, y(ilk_tam), acg_tam, y(acg_tam), vit_tam, y(vit_tam), tavan_tam, y(tavan_tam),
-            ilk_siki, y(ilk_siki), acg_siki, y(acg_siki), vit_siki, y(vit_siki), tavan_siki, y(tavan_siki),
+            ilk_kok,
+            y(ilk_kok),
+            acg_kok,
+            y(acg_kok),
+            vit_kok,
+            y(vit_kok),
+            tavan_kok,
+            y(tavan_kok),
+            ilk_tam,
+            y(ilk_tam),
+            acg_tam,
+            y(acg_tam),
+            vit_tam,
+            y(vit_tam),
+            tavan_tam,
+            y(tavan_tam),
+            ilk_siki,
+            y(ilk_siki),
+            acg_siki,
+            y(acg_siki),
+            vit_siki,
+            y(vit_siki),
+            tavan_siki,
+            y(tavan_siki),
         );
         let icerik = format!(
             "{{\"ozet\":{},\"belge_id\":[{}],\"cumle_id\":[{}],\"ilk_kok\":[{}],\"acgozlu_kok\":[{}],\"viterbi_kok\":[{}],\"ilk_tam\":[{}],\"acgozlu_tam\":[{}],\"viterbi_tam\":[{}],\"ilk_siki\":[{}],\"acgozlu_siki\":[{}],\"viterbi_siki\":[{}]}}\n",

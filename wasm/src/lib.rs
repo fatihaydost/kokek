@@ -403,6 +403,14 @@ fn kelime_json(analizler: &[Analiz]) -> String {
     s
 }
 
+type KonumluParca<'a> = (
+    bolutleme::Parca<'a>,
+    usize,
+    usize,
+    Option<usize>,
+    Vec<Analiz>,
+);
+
 fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
     let c = cozumleyici().lock().unwrap();
     let cumle_listesi = bolutleme::cumle_parcalari(metin);
@@ -417,16 +425,15 @@ fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
         let yuzeyler: Vec<&str> = parcalar.iter().map(|p| p.metin).collect();
         let detaylar = c.cumle_detay(&yuzeyler, esnek);
 
-        let konumlu: Vec<(bolutleme::Parca<'_>, usize, usize, Option<usize>, Vec<Analiz>)> =
-            parcalar
-                .into_iter()
-                .zip(detaylar)
-                .map(|(p, (secilen, adaylar))| {
-                    let p_bas = imlec.cevir(p.bas);
-                    let p_son = imlec.cevir(p.son);
-                    (p, p_bas, p_son, secilen, adaylar)
-                })
-                .collect();
+        let konumlu: Vec<KonumluParca<'_>> = parcalar
+            .into_iter()
+            .zip(detaylar)
+            .map(|(p, (secilen, adaylar))| {
+                let p_bas = imlec.cevir(p.bas);
+                let p_son = imlec.cevir(p.son);
+                (p, p_bas, p_son, secilen, adaylar)
+            })
+            .collect();
         let c_bas = konumlu.first().map_or(0, |x| x.1);
         let c_son = konumlu.last().map_or(0, |x| x.2);
 
@@ -677,7 +684,8 @@ mod testler {
                 "{j}"
             );
             assert!(
-                j.contains("\"metin\":\"okudu\"") && j.contains("\"yedek_kok\":null,\"yedek_kokler\":[]"),
+                j.contains("\"metin\":\"okudu\"")
+                    && j.contains("\"yedek_kok\":null,\"yedek_kokler\":[]"),
                 "{j}"
             );
             birak(gp, gb.len());
@@ -691,7 +699,8 @@ mod testler {
             let ptr = kokek_metin_esnek(ep as usize, eb.len()) as *const u8;
             let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
             assert!(
-                j.contains("\"metin\":\"gozluk\"") && j.contains("\"secim\":{\"bolutleme\":\"gözlük\""),
+                j.contains("\"metin\":\"gozluk\"")
+                    && j.contains("\"secim\":{\"bolutleme\":\"gözlük\""),
                 "{j}"
             );
             birak(ep, eb.len());

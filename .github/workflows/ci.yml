@@ -1,5 +1,6 @@
 # kokek sürekli entegrasyon iş akışı:
-# Rust çekirdek + Tantivy, WebAssembly (WASM/Node) ve Python (PyO3) kanallarını paralel doğrular.
+# Rust çalışma alanı (biçim, clippy, sıfır bağımlılık, testler, Tantivy),
+# WebAssembly (WASM/Node) ve Python (PyO3) kanallarını paralel doğrular.
 name: Sürekli Entegrasyon (CI)
 
 "on":
@@ -20,7 +21,7 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust Çekirdek ve Tantivy
+    name: Rust Çekirdek ve Çalışma Alanı
     runs-on: ubuntu-latest
     steps:
       - name: Kaynak kodunu indir
@@ -28,21 +29,42 @@ jobs:
 
       - name: Kararlı Rust araç zincirini kur
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cargo bağımlılıklarını önbellekle
         uses: Swatinem/rust-cache@v2
 
+      - name: Kod biçimini denetle (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Statik denetimleri çalıştır (clippy)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+
+      - name: kokek-core sıfır çalışma zamanı bağımlılığını doğrula
+        run: |
+          set -euo pipefail
+          deps="$(cargo tree -p kokek-core --no-default-features --edges normal --depth 1)"
+          printf '%s\n' "$deps"
+          test "$(printf '%s\n' "$deps" | wc -l)" -eq 1
+
       - name: Çalışma alanı testlerini çalıştır
         run: cargo test --workspace
 
-      - name: Varsayılan özellikler kapalıyken testleri çalıştır
-        run: cargo test --no-default-features --lib --tests
+      - name: kokek-core ve çalışma alanı testlerini varsayılan özellikler kapalıyken çalıştır
+        run: |
+          cargo test -p kokek-core --no-default-features
+          cargo test --workspace --no-default-features
 
       - name: Tantivy kıyas örneğini çalıştır
         run: cargo run --release -p kokek-tantivy --example kiyas
 
       - name: Crate paketleme içeriğini doğrula
-        run: cargo package --no-verify --allow-dirty -p kokek
+        run: |
+          cargo package --no-verify --allow-dirty -p kokek-core
+          cargo package --list --allow-dirty -p kokek
 
   wasm:
     name: WebAssembly (WASM ve Node)
@@ -65,6 +87,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "."
+
+      - name: kokek-core WASM hedef derlemesini doğrula
+        run: cargo check -p kokek-core --no-default-features --target wasm32-unknown-unknown
 
       - name: WASM ikilisini ve paket dosyalarını derle
         run: ./tools/wasm.sh

@@ -4,7 +4,7 @@
 //! Kelime başına kokek'in bölütleme kümesi altınla karşılaştırılır: kesinlik, duyarlılık ve
 //! kümesi birebir aynı olan kelime oranı. Altını boş kelimeler olumsuz örnektir.
 
-use kokek::Cozumleyici;
+use kokek_core::Cozumleyici;
 use std::collections::BTreeSet;
 
 fn main() {

@@ -33,13 +33,13 @@ struct KisaltmaTablosu {
 fn kisaltma_tablosu() -> &'static KisaltmaTablosu {
     static TABLO: OnceLock<KisaltmaTablosu> = OnceLock::new();
     TABLO.get_or_init(|| {
-        let hepsi: HashSet<String> = include_str!("../data/zemberek/noktali-kisaltmalar.txt")
+        let hepsi: HashSet<String> = include_str!("../../../data/zemberek/noktali-kisaltmalar.txt")
             .lines()
             .filter(|s| !s.is_empty())
             .map(kucult)
             .collect();
         let mut cakisan = HashSet::new();
-        for satir in include_str!("../data/zemberek/master-dictionary.dict").lines() {
+        for satir in include_str!("../../../data/zemberek/master-dictionary.dict").lines() {
             let s = satir.trim();
             if s.is_empty() || s.starts_with('#') {
                 continue;
@@ -204,9 +204,7 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                 let sira = sayi
                     && govde.chars().all(|c| c.is_ascii_digit())
                     && (sonraki.is_some_and(char::is_lowercase)
-                        || (hane <= 3
-                            && s > k + 1
-                            && sonraki.is_some_and(char::is_uppercase)));
+                        || (hane <= 3 && s > k + 1 && sonraki.is_some_and(char::is_uppercase)));
                 // Küçük harfli kelime/emir fiili cümle sonunda kısaltma sanılmasın ("Onu bul. Sonra ara.").
                 let cumle_sonu_cakisma = c.is_lowercase()
                     && cakisan_kisaltma_mi(govde)

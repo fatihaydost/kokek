@@ -7,10 +7,10 @@
 //!
 //! Çalıştırma: `cargo run --release --example makale_analiz`
 
-use kokek::morfotaktik::turetme_eki;
-use kokek::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler_ablasyon};
-use kokek::sozluk::{HizliMap, Tur, ZamirTur};
-use kokek::{Analiz, Cozumleyici};
+use kokek_core::morfotaktik::turetme_eki;
+use kokek_core::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler_ablasyon};
+use kokek_core::sozluk::{HizliMap, Tur, ZamirTur};
+use kokek_core::{Analiz, Cozumleyici};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -64,7 +64,7 @@ fn oz_lvl5(c: &Cumle, i: usize, a: &Analiz, p: Option<&Analiz>, f: &mut Vec<u64>
 }
 
 fn norm(k: &str) -> String {
-    kokek::ses::sapkasiz(&kokek::ses::kucult(k))
+    kokek_core::ses::sapkasiz(&kokek_core::ses::kucult(k))
         .chars()
         .filter(|c| !matches!(c, '\'' | '’' | '-'))
         .collect()
@@ -377,7 +377,11 @@ fn siki_tam_uyum(a: &Analiz, g: &Altin) -> bool {
 
 fn gumus_onar(o: &mut Ornek) -> usize {
     let n = o.kelimeler.len();
-    let kucuk: Vec<String> = o.kelimeler.iter().map(|w| kokek::ses::kucult(w)).collect();
+    let kucuk: Vec<String> = o
+        .kelimeler
+        .iter()
+        .map(|w| kokek_core::ses::kucult(w))
+        .collect();
     let buyuk: Vec<bool> = o
         .kelimeler
         .iter()
@@ -677,7 +681,12 @@ fn gumus_onar(o: &mut Ornek) -> usize {
     duzeltilen
 }
 
-fn ornek_kur(belge: usize, kelimeler: Vec<String>, altin: Vec<Option<Altin>>, c: &Cozumleyici) -> Ornek {
+fn ornek_kur(
+    belge: usize,
+    kelimeler: Vec<String>,
+    altin: Vec<Option<Altin>>,
+    c: &Cozumleyici,
+) -> Ornek {
     let adaylar: Vec<Vec<Analiz>> = kelimeler
         .iter()
         .zip(&altin)
@@ -774,9 +783,8 @@ fn viterbi_agirlikla(
     let mut onceki_skorlar: Vec<f32> = Vec::new();
     let mut simdi_skorlar: Vec<f32> = Vec::new();
 
-    let anlik_skor = |f: &[u64]| -> f32 {
-        f.iter().map(|k| w.get(k).copied().unwrap_or(0.0)).sum()
-    };
+    let anlik_skor =
+        |f: &[u64]| -> f32 { f.iter().map(|k| w.get(k).copied().unwrap_or(0.0)).sum() };
 
     let iz_coz = |bitis: usize,
                   bas: usize,
@@ -929,7 +937,11 @@ fn olc_vektor(m: &Model, ornekler: &[&Ornek], oz: OzellikFn, viterbi: bool) -> [
         for (i, g) in o.altin.iter().enumerate() {
             let Some(g) = g else { continue };
             let (k, t, s) = secim[i].map_or((false, false, false), |s| {
-                (o.kok_uyum[i][s], o.tam_uyum[i][s], siki_tam_uyum(&o.adaylar[i][s], g))
+                (
+                    o.kok_uyum[i][s],
+                    o.tam_uyum[i][s],
+                    siki_tam_uyum(&o.adaylar[i][s], g),
+                )
             });
             v[0].push(u8::from(k));
             v[1].push(u8::from(t));
@@ -939,7 +951,14 @@ fn olc_vektor(m: &Model, ornekler: &[&Ornek], oz: OzellikFn, viterbi: bool) -> [
     v
 }
 
-fn ablasyon_vektor_kaydet(yol: &str, tum: &[Ornek], e: &[usize], g: &[usize], t: &[usize], gomulu: &Model) {
+fn ablasyon_vektor_kaydet(
+    yol: &str,
+    tum: &[Ornek],
+    e: &[usize],
+    g: &[usize],
+    t: &[usize],
+    gomulu: &Model,
+) {
     let tanim: [(&str, OzellikFn, bool); 5] = [
         ("a_unigram_acgozlu", oz_lvl1, false),
         ("b_komsu_ikili_acgozlu", oz_lvl2, false),
@@ -955,20 +974,39 @@ fn ablasyon_vektor_kaydet(yol: &str, tum: &[Ornek], e: &[usize], g: &[usize], t:
                 let test_ref = &test_ref;
                 s.spawn(move || {
                     let r = egit_ve_olc(tum, e, g, t, oz, vit);
-                    eprintln!("  [ablasyon vektör] {k}: {} özellik, test kök %{:.4}", r.budanmis_ozellik, r.test.kok);
-                    (k.to_string(), r.budanmis_ozellik, olc_vektor(&r.model, test_ref, oz, vit))
+                    eprintln!(
+                        "  [ablasyon vektör] {k}: {} özellik, test kök %{:.4}",
+                        r.budanmis_ozellik, r.test.kok
+                    );
+                    (
+                        k.to_string(),
+                        r.budanmis_ozellik,
+                        olc_vektor(&r.model, test_ref, oz, vit),
+                    )
                 })
             })
             .collect();
         h.into_iter().map(|x| x.join().unwrap()).collect()
     });
-    sonuclar.push(("gomulu_secim_bin".into(), gomulu.agirlik.len(), olc_vektor(gomulu, &test_ref, oz_lvl5, true)));
+    sonuclar.push((
+        "gomulu_secim_bin".into(),
+        gomulu.agirlik.len(),
+        olc_vektor(gomulu, &test_ref, oz_lvl5, true),
+    ));
     let dizi = |v: &[u8]| v.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
     let belge: Vec<String> = test_ref
         .iter()
-        .flat_map(|o| o.altin.iter().filter(|a| a.is_some()).map(|_| o.belge.to_string()))
+        .flat_map(|o| {
+            o.altin
+                .iter()
+                .filter(|a| a.is_some())
+                .map(|_| o.belge.to_string())
+        })
         .collect();
-    let mut j = format!("{{\n  \"belge_id\": [{}],\n  \"modeller\": {{\n", belge.join(","));
+    let mut j = format!(
+        "{{\n  \"belge_id\": [{}],\n  \"modeller\": {{\n",
+        belge.join(",")
+    );
     for (n, (k, oz, v)) in sonuclar.iter().enumerate() {
         let virgul = if n + 1 < sonuclar.len() { "," } else { "" };
         let _ = writeln!(
@@ -1027,14 +1065,8 @@ fn egit_ve_olc(
                     tm.iter().any(|&x| x) && tahmin[i].is_none_or(|t| !tm[t])
                 });
                 if hata_var {
-                    let altin_yol = viterbi_agirlikla(
-                        &cu,
-                        &o.adaylar,
-                        oz,
-                        &e.w,
-                        Some(&o.tam_uyum),
-                        &mut f,
-                    );
+                    let altin_yol =
+                        viterbi_agirlikla(&cu, &o.adaylar, oz, &e.w, Some(&o.tam_uyum), &mut f);
                     let mut onceki_d: Option<&Analiz> = None;
                     let mut onceki_t: Option<&Analiz> = None;
                     for (i, ad) in o.adaylar.iter().enumerate() {
@@ -1186,7 +1218,7 @@ fn sizinti_metrikleri(
         for (w, g) in o.kelimeler.iter().zip(&o.altin) {
             if let Some(g) = g {
                 egitim_kok.insert(g.kok.as_str());
-                egitim_yuzey.insert(kokek::ses::kucult(w));
+                egitim_yuzey.insert(kokek_core::ses::kucult(w));
             }
         }
     }
@@ -1212,7 +1244,7 @@ fn sizinti_metrikleri(
             if !egitim_kok.contains(g.kok.as_str()) {
                 oov_kok_token += 1;
             }
-            if !egitim_yuzey.contains(&kokek::ses::kucult(w)) {
+            if !egitim_yuzey.contains(&kokek_core::ses::kucult(w)) {
                 oov_yuzey_token += 1;
             }
         }
@@ -1316,12 +1348,12 @@ fn hata_taksonomisi(tum: &[Ornek], test_idx: &[usize], c: &Cozumleyici) -> Takso
         r.toplam_token += o.kelimeler.len();
         let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
         let secimler = c.cumle(&ham);
-        for i in 0..o.kelimeler.len() {
+        for (i, pred_slot) in secimler.iter().enumerate().take(o.kelimeler.len()) {
             let Some(g) = &o.altin[i] else {
                 continue;
             };
             r.degerlendirilen_token += 1;
-            let pred_opt = secimler[i].as_ref();
+            let pred_opt = pred_slot.as_ref();
             if pred_opt.is_some_and(|p| dogru_kok(p, &g.kok)) {
                 r.dogru_kok_sayisi += 1;
                 continue;
@@ -1376,7 +1408,7 @@ fn hata_taksonomisi(tum: &[Ornek], test_idx: &[usize], c: &Cozumleyici) -> Takso
                 altin: g.ham.clone(),
                 cumle_baglami: cumle_kesit(&o.kelimeler, i),
             };
-            let anahtar = format!("{}=>{}", kokek::ses::kucult(&o.kelimeler[i]), g.kok);
+            let anahtar = format!("{}=>{}", kokek_core::ses::kucult(&o.kelimeler[i]), g.kok);
             match tur {
                 HataTuru::OovVeyaAdayYok => {
                     r.oov_sayisi += 1;
@@ -1490,9 +1522,9 @@ fn main() {
     let secim_bayt = std::fs::metadata("data/secim.bin").unwrap().len();
     let lemma_bayt = std::fs::metadata("data/lemma.bin").unwrap().len();
     let upos_bayt = std::fs::metadata("data/upos.bin").unwrap().len();
-    let secim_model = Model::baytlardan(include_bytes!("../data/secim.bin"));
-    let lemma_model = Model::baytlardan(include_bytes!("../data/lemma.bin"));
-    let upos_model = Model::baytlardan(include_bytes!("../data/upos.bin"));
+    let secim_model = Model::baytlardan(include_bytes!("../../../../data/secim.bin"));
+    let lemma_model = Model::baytlardan(include_bytes!("../../../../data/lemma.bin"));
+    let upos_model = Model::baytlardan(include_bytes!("../../../../data/upos.bin"));
 
     // Deterministik <DOC> bölmesi (belge % 10 < 8 / == 8 / == 9)
     let mut doc_egitim = Vec::new();
@@ -1517,13 +1549,21 @@ fn main() {
     // İsteğe bağlı: yalnız ablasyon (a)-(e) + gömülü model için `<DOC>` test token vektörlerini yaz ve çık
     // (`ABLASYON_VEKTOR=yol.json`); ana JSON çıktısına dokunulmaz.
     if let Ok(yol) = std::env::var("ABLASYON_VEKTOR") {
-        ablasyon_vektor_kaydet(&yol, &ornekler, &doc_egitim, &doc_gel, &doc_test, &secim_model);
+        ablasyon_vektor_kaydet(
+            &yol,
+            &ornekler,
+            &doc_egitim,
+            &doc_gel,
+            &doc_test,
+            &secim_model,
+        );
         return;
     }
 
     // 4. Hata taksonomisi (yerleşik Cozumleyici üzerinde salt-okuma)
     let taksonomi = hata_taksonomisi(&ornekler, &doc_test, &c);
-    let doc_kok_dogruluk = 100.0 * taksonomi.dogru_kok_sayisi as f64 / taksonomi.degerlendirilen_token as f64;
+    let doc_kok_dogruluk =
+        100.0 * taksonomi.dogru_kok_sayisi as f64 / taksonomi.degerlendirilen_token as f64;
     eprintln!(
         "Gömülü Cozumleyici <DOC> test: {} cümle, {} harf tokeni (toplam {} token), kök %{:.2}, {} kök hatası",
         taksonomi.toplam_cumle,
@@ -1535,17 +1575,52 @@ fn main() {
 
     // 2 + 3. Ablasyon (5 çalıştırma) + Sızıntı (5+5+2 çalıştırma) paralel yürütülür.
     let ablasyon_tanim: &[(&str, &str, OzellikFn, bool)] = &[
-        ("a_unigram_acgozlu", "(a) Unigram morph+lexical (greedy)", oz_lvl1, false),
-        ("b_komsu_ikili_acgozlu", "(b) +Neighbor surface bigrams (greedy)", oz_lvl2, false),
-        ("c_viterbi_gecis", "(c) +First-order Viterbi transitions", oz_lvl3, true),
-        ("d_yuklem_sag_ipucu", "(d) +Clause-final predicate & lookahead cues", oz_lvl4, true),
-        ("e_zamir_iyelik_tam", "(e) +Pronoun & possessive agreement (Full)", oz_lvl5, true),
+        (
+            "a_unigram_acgozlu",
+            "(a) Unigram morph+lexical (greedy)",
+            oz_lvl1,
+            false,
+        ),
+        (
+            "b_komsu_ikili_acgozlu",
+            "(b) +Neighbor surface bigrams (greedy)",
+            oz_lvl2,
+            false,
+        ),
+        (
+            "c_viterbi_gecis",
+            "(c) +First-order Viterbi transitions",
+            oz_lvl3,
+            true,
+        ),
+        (
+            "d_yuklem_sag_ipucu",
+            "(d) +Clause-final predicate & lookahead cues",
+            oz_lvl4,
+            true,
+        ),
+        (
+            "e_zamir_iyelik_tam",
+            "(e) +Pronoun & possessive agreement (Full)",
+            oz_lvl5,
+            true,
+        ),
     ];
+
+    type DeneyIsi = (
+        usize,
+        String,
+        Option<u64>,
+        Vec<usize>,
+        Vec<usize>,
+        Vec<usize>,
+        OzellikFn,
+        bool,
+    );
 
     let tohumlar: [u64; 5] = [42, 43, 44, 45, 46];
     let is_parcalari = {
-        let mut jobs: Vec<(usize, String, Option<u64>, Vec<usize>, Vec<usize>, Vec<usize>, OzellikFn, bool)> =
-            Vec::new();
+        let mut jobs: Vec<DeneyIsi> = Vec::new();
         for (idx, (kod, _, oz, vit)) in ablasyon_tanim.iter().enumerate() {
             jobs.push((
                 idx,
@@ -1605,9 +1680,11 @@ fn main() {
         jobs
     };
 
-    let eszamanli = std::thread::available_parallelism()
-        .map_or(4, |n| n.get().clamp(2, 6));
-    eprintln!("Toplam {} eğitim/değerlendirme işi {eszamanli} iş parçacığında koşuluyor...", is_parcalari.len());
+    let eszamanli = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 6));
+    eprintln!(
+        "Toplam {} eğitim/değerlendirme işi {eszamanli} iş parçacığında koşuluyor...",
+        is_parcalari.len()
+    );
 
     let mut ablasyon_sonuclari: Vec<(usize, EgitimSonucu)> = Vec::new();
     let mut sizinti_sonuclari: Vec<(usize, SizintiCalisma)> = Vec::new();
@@ -1639,7 +1716,10 @@ fn main() {
                     })
                 })
                 .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
         });
         for (tag, ad, tohum, ec, gc, res, ab_c, ab_t, oov_k, oov_y) in sonuclar {
             if tag < 100 {
@@ -1706,7 +1786,11 @@ fn main() {
     json.push_str("  \"ozellik_grubu_ablasyonu_trmor_doc\": [\n");
     for (idx, (_, res)) in ablasyon_sonuclari.iter().enumerate() {
         let (kod, aciklama, _, vit) = ablasyon_tanim[idx];
-        let virgul = if idx + 1 < ablasyon_sonuclari.len() { "," } else { "" };
+        let virgul = if idx + 1 < ablasyon_sonuclari.len() {
+            ","
+        } else {
+            ""
+        };
         let _ = writeln!(
             json,
             "    {{\n      \"id\": {},\n      \"aciklama\": {},\n      \"cozucu\": {},\n      \"ham_ozellik\": {},\n      \"budanmis_ozellik\": {},\n      \"gelistirme\": {{\n        \"cumle\": {},\n        \"harf_tokeni\": {},\n        \"kok_yuzde\": {:.4},\n        \"uyumlu_tam_yuzde\": {:.4},\n        \"siki_tam_yuzde\": {:.4},\n        \"tavan_kok_yuzde\": {:.4}\n      }},\n      \"test\": {{\n        \"cumle\": {},\n        \"harf_tokeni\": {},\n        \"kok_yuzde\": {:.4},\n        \"uyumlu_tam_yuzde\": {:.4},\n        \"siki_tam_yuzde\": {:.4},\n        \"tavan_kok_yuzde\": {:.4}\n      }}\n    }}{virgul}",
@@ -1749,7 +1833,22 @@ fn main() {
         let (my, sy) = ort_sd(&oov_y_v);
         format!(
             "      \"{}\": {{\n        \"n_seeds\": {},\n        \"kok_ort\": {:.4}, \"kok_sd\": {:.4},\n        \"uyumlu_tam_ort\": {:.4}, \"uyumlu_tam_sd\": {:.4},\n        \"siki_tam_ort\": {:.4}, \"siki_tam_sd\": {:.4},\n        \"ayni_doc_cumle_ort_yuzde\": {:.4}, \"ayni_doc_cumle_sd_yuzde\": {:.4},\n        \"ayni_doc_token_ort_yuzde\": {:.4}, \"ayni_doc_token_sd_yuzde\": {:.4},\n        \"oov_kok_ort_yuzde\": {:.4}, \"oov_kok_sd_yuzde\": {:.4},\n        \"oov_yuzey_ort_yuzde\": {:.4}, \"oov_yuzey_sd_yuzde\": {:.4}\n      }}",
-            isim, liste.len(), mk, sk, mu, su, ms, ss, mc, sc, mt, st, mo, so, my, sy
+            isim,
+            liste.len(),
+            mk,
+            sk,
+            mu,
+            su,
+            ms,
+            ss,
+            mc,
+            sc,
+            mt,
+            st,
+            mo,
+            so,
+            my,
+            sy
         )
     };
     let rand_cumle: Vec<&SizintiCalisma> = sizinti_sonuclari
@@ -1769,8 +1868,14 @@ fn main() {
     json.push_str(&yaz_ozet("doc_grouped_80_10_10", &rand_belge));
     json.push_str("\n    },\n    \"kosumlar\": [\n");
     for (idx, (_, s)) in sizinti_sonuclari.iter().enumerate() {
-        let virgul = if idx + 1 < sizinti_sonuclari.len() { "," } else { "" };
-        let seed_str = s.tohum.map_or_else(|| "null".to_string(), |x| x.to_string());
+        let virgul = if idx + 1 < sizinti_sonuclari.len() {
+            ","
+        } else {
+            ""
+        };
+        let seed_str = s
+            .tohum
+            .map_or_else(|| "null".to_string(), |x| x.to_string());
         let _ = writeln!(
             json,
             "      {{\n        \"bolme_tipi\": {},\n        \"tohum\": {seed_str},\n        \"egitim_cumle\": {},\n        \"gelistirme_cumle\": {},\n        \"test_cumle\": {},\n        \"test_harf_tokeni\": {},\n        \"test_kok_yuzde\": {:.4},\n        \"test_uyumlu_tam_yuzde\": {:.4},\n        \"test_siki_tam_yuzde\": {:.4},\n        \"ayni_doc_cumle_yuzde\": {:.4},\n        \"ayni_doc_token_yuzde\": {:.4},\n        \"oov_kok_yuzde\": {:.4},\n        \"oov_yuzey_yuzde\": {:.4},\n        \"budanmis_ozellik\": {}\n      }}{virgul}",
