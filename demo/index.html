@@ -19,6 +19,7 @@
       <nav class="ust-gezinme" aria-label="Bölüm bağlantıları">
         <a href="#arama">Arama</a>
         <a href="#tezgah">Tezgâh</a>
+        <a href="#v03-araclar">Üret &amp; Onar</a>
         <a href="#olcumler">Ölçümler</a>
         <a href="#kurulum">Kurulum</a>
         <a href="https://github.com/fatihaydost/kokek">GitHub ↗</a>
@@ -41,7 +42,7 @@
           </p>
 
           <p class="hero-kanit hero-giris-adim">
-            66.770 sözlük kökü · Zemberek 0.17.1 ile 1,29M+ kelimede %100 aday uyumu · 2,38 MB sıkıştırılmış WASM ile sunucusuz çalışır
+            66.770 sözlük kökü · Zemberek 0.17.1 ile 1,29M+ kelimede %100 aday uyumu · 2,13 MB sıkıştırılmış WASM · 0,6 ms soğuk çekirdek açılışı
           </p>
 
           <div class="hero-eylemler hero-giris-adim-2">
@@ -54,7 +55,7 @@
           <div id="hero-ayirici" data-ui>
             <div class="parca-ust">
               <strong class="parca-baslik">Canlı Kök ve Ek Ayırıcı</strong>
-              <span id="wasm-durum" class="telemetri-etiket">WASM 2,38 MB gzip</span>
+              <span id="wasm-durum" class="telemetri-etiket">WASM 2,13 MB gzip</span>
             </div>
 
             <div class="hero-girdi-satir">
@@ -106,6 +107,7 @@
               <span id="hero-tur">İsim</span>
               <code id="hero-bolutleme">kitap+lar+ımız+dan</code>
               <code id="hero-govde" hidden></code>
+              <code id="hero-ud-feats" class="ud-feats-etiket" title="Universal Dependencies v2 morfolojik özellikler">Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1</code>
               <span id="hero-not">2 olası okumadan kesin Viterbi seçimi</span>
               <button type="button" id="hero-tezgaha-aktar">Cümle tezgâhında aç →</button>
             </div>
@@ -291,9 +293,9 @@
           </div>
 
           <div class="yetenek-oge gecikme-2" data-reveal>
-            <p class="yetenek-baslik">Çalışma zamanında özel .dict sözlüğü.</p>
+            <p class="yetenek-baslik">O(1) özel .dict katmanı ve UD v2 özellikleri.</p>
             <p class="yetenek-aciklama">
-              Yeniden derleme gerektirmeden <code>Docker [P:Prop]</code>, <code>Togg [P:Prop]</code> gibi kurum, ürün ve alan terimlerini bellekteki sözlüğe ekler; kesmesiz ek almış özel adları (<code>Dockerdan → docker</code>) hatasız çözümler.
+              Yeniden derleme gerektirmeden <code>Docker [P:Prop]</code>, <code>Togg [P:Prop]</code> gibi terimleri kopyasız <code>OverlayLexicon</code> katmanına ekler, <code>0,032 ms</code> içinde sıfırlar ve her çözümleme için deterministik <code>UD v2 FEATS</code> üretir.
             </p>
           </div>
         </div>
@@ -381,6 +383,180 @@ Labra [P:Prop]</textarea>
       </div>
     </section>
 
+    <!-- Bölüm 3.5: v0.3 Dil Araçları — Üretme, Akıllı Ekleme, Diyakritik Onarımı, Heceleme ve Bileşik Ayrıştırma -->
+    <section id="v03-araclar" class="bolum ton-derin" aria-labelledby="v03-araclar-baslik">
+      <div class="kapsayici">
+        <div class="v03-ust-satir" data-reveal>
+          <div class="bolum-metin-yigin">
+            <h2 id="v03-araclar-baslik" class="bolum-baslik">
+              <span class="baslik-yumusak">Yalnız çözmez,</span>
+              <span>üretir ve onarır.</span>
+            </h2>
+            <p class="govde-metin">
+              v0.3 çekirdeği aynı statik CSR sonlu durum makinesi ve sıfır-kopyalı <code>KKL1</code> sözlüğü üzerinde çift yönlü çekim üretimi (<code>generate</code>), TDK kesme kurallı dinamik ekleme (<code>attach</code>), bağlamsal diyakritik onarımı (<code>restoreDiacritics</code>), heceleme (<code>syllabify</code>) ve iki katmanlı bileşik sözcük ayrıştırması (<code>splitCompound</code>) sunar.
+            </p>
+          </div>
+        </div>
+
+        <div id="araclar-tezgahi" data-ui data-reveal>
+          <div class="v03-izgara">
+            <!-- Panel 1: Akıllı Ekleme (attach) ve Çift Yönlü Üretim (generate) -->
+            <div class="v03-kart v03-kart-genis" id="v03-uretim-karti">
+              <div class="v03-kart-ust">
+                <div class="kip-secici" id="v03-uretim-kip" role="group" aria-label="Üretim ve ekleme kipi">
+                  <button type="button" class="kip-dugme aktif" data-uretim-kip="attach" aria-pressed="true">Akıllı Ekleme (attach)</button>
+                  <button type="button" class="kip-dugme" data-uretim-kip="generate" aria-pressed="false">Çift Yönlü Üretim (generate)</button>
+                </div>
+                <span id="v03-uretim-sure" class="telemetri-etiket">Hazır</span>
+              </div>
+
+              <div id="v03-attach-paneli" class="v03-panel-govde">
+                <div class="v03-ornek-serit" id="v03-attach-ornekler" role="group" aria-label="Hazır ekleme örnekleri">
+                  <button type="button" class="hero-cip aktif" data-attach-kelime="1923" data-attach-ek="Loc" data-attach-kesme="auto" data-attach-tur="" aria-pressed="true"><code class="hero-cip-kod">1923 + Loc</code></button>
+                  <button type="button" class="hero-cip" data-attach-kelime="TBMM" data-attach-ek="Dat" data-attach-kesme="auto" data-attach-tur="" aria-pressed="false"><code class="hero-cip-kod">TBMM + Dat</code></button>
+                  <button type="button" class="hero-cip" data-attach-kelime="saat" data-attach-ek="Loc" data-attach-kesme="auto" data-attach-tur="" aria-pressed="false"><code class="hero-cip-kod">saat + Loc</code></button>
+                  <button type="button" class="hero-cip" data-attach-kelime="kalp" data-attach-ek="Acc" data-attach-kesme="auto" data-attach-tur="" aria-pressed="false"><code class="hero-cip-kod">kalp + Acc</code></button>
+                  <button type="button" class="hero-cip" data-attach-kelime="İkbal" data-attach-ek="Dat" data-attach-kesme="auto" data-attach-tur="ProperNoun" aria-pressed="false"><code class="hero-cip-kod">İkbal + Dat</code></button>
+                  <button type="button" class="hero-cip" data-attach-kelime="Tokat" data-attach-ek="a" data-attach-kesme="auto" data-attach-tur="ProperNoun" aria-pressed="false"><code class="hero-cip-kod">Tokat + a</code></button>
+                </div>
+
+                <div class="v03-form-satir v03-form-dortlu">
+                  <label class="v03-alan">
+                    <span>Sözcük / sayı / kısaltma</span>
+                    <input id="v03-attach-kelime" type="text" value="1923" autocomplete="off" spellcheck="false">
+                  </label>
+                  <label class="v03-alan">
+                    <span>Ek (kimlik veya kısayol)</span>
+                    <input id="v03-attach-ek" type="text" value="Loc" placeholder="Loc, Dat, da, ın, ler+imiz+den" autocomplete="off" spellcheck="false">
+                  </label>
+                  <label class="v03-alan">
+                    <span>Kesme politikası</span>
+                    <select id="v03-attach-kesme">
+                      <option value="auto" selected>Otomatik (auto)</option>
+                      <option value="always">Her zaman (always)</option>
+                      <option value="never">Asla (never)</option>
+                    </select>
+                  </label>
+                  <label class="v03-alan">
+                    <span>Tür ipucu (isteğe bağlı)</span>
+                    <select id="v03-attach-tur">
+                      <option value="" selected>Otomatik</option>
+                      <option value="ProperNoun">Özel İsim (ProperNoun)</option>
+                      <option value="Noun">İsim (Noun)</option>
+                      <option value="Abbreviation">Kısaltma (Abbreviation)</option>
+                      <option value="Numeral">Sayı (Numeral)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              <div id="v03-generate-paneli" class="v03-panel-govde" hidden>
+                <div class="v03-ornek-serit" id="v03-generate-ornekler" role="group" aria-label="Hazır üretim örnekleri">
+                  <button type="button" class="hero-cip aktif" data-gen-kok="kitap" data-gen-tur="Noun" data-gen-ekler="A3pl,P1pl,Abl" aria-pressed="true"><code class="hero-cip-kod">kitap + A3pl,P1pl,Abl</code></button>
+                  <button type="button" class="hero-cip" data-gen-kok="git" data-gen-tur="Verb" data-gen-ekler="Prog1,A1sg" aria-pressed="false"><code class="hero-cip-kod">git + Prog1,A1sg</code></button>
+                  <button type="button" class="hero-cip" data-gen-kok="burun" data-gen-tur="Noun" data-gen-ekler="P1sg" aria-pressed="false"><code class="hero-cip-kod">burun + P1sg</code></button>
+                  <button type="button" class="hero-cip" data-gen-kok="oku" data-gen-tur="Verb" data-gen-ekler="Fut,Past" aria-pressed="false"><code class="hero-cip-kod">oku + Fut,Past</code></button>
+                  <button type="button" class="hero-cip" data-gen-kok="ben" data-gen-tur="Pronoun" data-gen-ekler="Dat" aria-pressed="false"><code class="hero-cip-kod">ben + Dat</code></button>
+                  <button type="button" class="hero-cip" data-gen-kok="su" data-gen-tur="Noun" data-gen-ekler="Gen" aria-pressed="false"><code class="hero-cip-kod">su + Gen</code></button>
+                </div>
+
+                <div class="v03-form-satir v03-form-uclu">
+                  <label class="v03-alan">
+                    <span>Sözlük kökü</span>
+                    <input id="v03-gen-kok" type="text" value="kitap" autocomplete="off" spellcheck="false">
+                  </label>
+                  <label class="v03-alan">
+                    <span>Sözcük türü (POS)</span>
+                    <select id="v03-gen-tur">
+                      <option value="Noun" selected>İsim (Noun)</option>
+                      <option value="Verb">Fiil (Verb)</option>
+                      <option value="Adjective">Sıfat (Adjective)</option>
+                      <option value="Pronoun">Zamir (Pronoun)</option>
+                      <option value="ProperNoun">Özel İsim (ProperNoun)</option>
+                      <option value="Question">Soru Eki (Question)</option>
+                      <option value="Postposition">Edat (Postposition)</option>
+                    </select>
+                  </label>
+                  <label class="v03-alan">
+                    <span>Ek zinciri (virgül veya +)</span>
+                    <input id="v03-gen-ekler" type="text" value="A3pl,P1pl,Abl" placeholder="A3pl,P1pl,Abl" autocomplete="off" spellcheck="false">
+                  </label>
+                </div>
+              </div>
+
+              <div class="v03-cikti-kutu" id="v03-uretim-cikti" aria-live="polite">
+                <div class="v03-cikti-deger"><code class="v03-buyuk-kod">1923'te</code></div>
+                <span class="v03-cikti-not">TDK kesme kuralı + okunuş ses uyumu uygulandı.</span>
+              </div>
+            </div>
+
+            <!-- Panel 2: Bağlamsal Diyakritik Onarımı (restoreDiacritics) -->
+            <div class="v03-kart" id="v03-diyakritik-karti">
+              <div class="v03-kart-ust">
+                <strong class="parca-baslik">Diyakritik Onarımı (restoreDiacritics)</strong>
+                <span id="v03-diyakritik-sure" class="telemetri-etiket">Hazır</span>
+              </div>
+
+              <div class="v03-ornek-serit" id="v03-diyakritik-ornekler" role="group" aria-label="Hazır ASCII metinler">
+                <button type="button" class="hero-cip aktif" data-diyakritik-ornek="Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu." aria-pressed="true"><code class="hero-cip-kod">Ogrencilerimiz…</code></button>
+                <button type="button" class="hero-cip" data-diyakritik-ornek="Turkiye'den gelen yeni urun fiyatlari listesini gozlukculer inceledi." aria-pressed="false"><code class="hero-cip-kod">Turkiye'den yeni urun…</code></button>
+                <button type="button" class="hero-cip" data-diyakritik-ornek="Guzel gunlerde gonlumuzden gecen dilek gercek oldu, cok sevindik." aria-pressed="false"><code class="hero-cip-kod">gonlumuzden gecen…</code></button>
+              </div>
+
+              <label for="v03-diyakritik-girdi" class="sr-only">Diyakritikleri onarılacak ASCII Türkçe metin</label>
+              <textarea id="v03-diyakritik-girdi" rows="2" spellcheck="false" autocomplete="off">Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.</textarea>
+
+              <div class="v03-cikti-kutu" id="v03-diyakritik-cikti" aria-live="polite">
+                <p class="v03-onarilan-metin">Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı, kitabını ışıkta okudu.</p>
+                <div class="v03-cikti-alt">
+                  <span id="v03-diyakritik-ozet" class="v03-cikti-not">İki geçişli Viterbi yüzey onarımı</span>
+                  <button type="button" id="v03-diyakritik-tezgaha" class="tezgaha-gonder">Tezgâhta incele →</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel 3: Heceleme ve Bileşik Sözcük Ayrıştırma (syllabify + splitCompound) -->
+            <div class="v03-kart" id="v03-hece-karti">
+              <div class="v03-kart-ust">
+                <strong class="parca-baslik">Heceleme &amp; Bileşik Ayrıştırma</strong>
+                <span id="v03-hece-sure" class="telemetri-etiket">Hazır</span>
+              </div>
+
+              <div class="v03-ornek-serit" id="v03-hece-ornekler" role="group" aria-label="Hazır hece ve bileşik örnekleri">
+                <button type="button" class="hero-cip aktif" data-hece-ornek="zeytinyağından" aria-pressed="true"><code class="hero-cip-kod">zeytinyağından</code></button>
+                <button type="button" class="hero-cip" data-hece-ornek="kitaplarımızdan" aria-pressed="false"><code class="hero-cip-kod">kitaplarımızdan</code></button>
+                <button type="button" class="hero-cip" data-hece-ornek="bilgisayar" aria-pressed="false"><code class="hero-cip-kod">bilgisayar</code></button>
+                <button type="button" class="hero-cip" data-hece-ornek="ayakkabı" aria-pressed="false"><code class="hero-cip-kod">ayakkabı</code></button>
+                <button type="button" class="hero-cip" data-hece-ornek="anasınıfı" aria-pressed="false"><code class="hero-cip-kod">anasınıfı</code></button>
+                <button type="button" class="hero-cip" data-hece-ornek="elektrik" aria-pressed="false"><code class="hero-cip-kod">elektrik</code></button>
+              </div>
+
+              <div class="v03-hece-girdi-satir">
+                <label for="v03-hece-girdi" class="sr-only">Hecelenecek veya bileşik ayrıştırılacak Türkçe sözcük</label>
+                <input id="v03-hece-girdi" type="text" value="zeytinyağından" autocomplete="off" spellcheck="false">
+                <button type="button" role="switch" aria-checked="false" id="v03-hece-kati" class="v03-anahtar">Katı kural</button>
+              </div>
+
+              <div class="v03-cikti-kutu v03-hece-cikti" id="v03-hece-cikti" aria-live="polite">
+                <div class="v03-alt-blok">
+                  <span class="v03-alt-etiket">Heceler (<code>syllabify</code>)</span>
+                  <div id="v03-hece-listesi" class="v03-blok-dizi">
+                    <code class="v03-hece-kutusu">zey</code><code class="v03-hece-kutusu">tin</code><code class="v03-hece-kutusu">ya</code><code class="v03-hece-kutusu">ğın</code><code class="v03-hece-kutusu">dan</code>
+                  </div>
+                </div>
+                <div class="v03-alt-blok">
+                  <span class="v03-alt-etiket">Bileşik kökler (<code>splitCompound</code>)</span>
+                  <div id="v03-bilesik-listesi" class="v03-blok-dizi">
+                    <code class="v03-bilesik-kutusu">zeytin</code><span class="zincir-arti" aria-hidden="true">+</span><code class="v03-bilesik-kutusu">yağ</code>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Bölüm 4: Ölçülmüş Doğruluk, Hız ve Bellek Kıyasları -->
     <section id="olcumler" class="bolum ton-yuzey" aria-labelledby="olcumler-baslik">
       <div class="kapsayici">
@@ -445,6 +621,68 @@ Labra [P:Prop]</textarea>
         </div>
 
         <div class="tablo-yigin">
+          <table class="kiyas-tablo" data-reveal>
+            <caption>v0.3 sıfır-kopya mimari kazanımları: SIGTURK tabanı (<code>430af6a</code>) → <code>v0.3-arch</code> (<code>KKL1</code> + <code>i16 KKM1</code> + statik CSR otomat)</caption>
+            <thead>
+              <tr>
+                <th scope="col">İş yükü / Ölçüt</th>
+                <th scope="col" class="sayi">Taban (v0.1 / <code>430af6a</code>)</th>
+                <th scope="col" class="sayi">v0.3 (<code>v0.3-arch</code>)</th>
+                <th scope="col" class="sayi">Kazanım</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="vurgulu-satir">
+                <td data-etiket="İş yükü">Soğuk <code>Analyzer::new()</code> (<code>default = []</code>, <code>MIT OR Apache-2.0</code>)</td>
+                <td data-etiket="Taban" class="sayi">108,4 ms / 64,9 MB</td>
+                <td data-etiket="v0.3" class="sayi"><strong>0,60–0,63 ms / 3,48–3,61 MB</strong></td>
+                <td data-etiket="Kazanım" class="sayi"><strong>~174–181× hızlı · ~18× az bellek</strong></td>
+              </tr>
+              <tr class="vurgulu-satir">
+                <td data-etiket="İş yükü">Soğuk tam UD zinciri (<code>--features ud</code>, <code>VmHWM</code>)</td>
+                <td data-etiket="Taban" class="sayi">~305 ms / 124,2 MB</td>
+                <td data-etiket="v0.3" class="sayi"><strong>1,13–1,33 ms / 8,72–8,82 MB</strong></td>
+                <td data-etiket="Kazanım" class="sayi"><strong>~230–269× hızlı · 14,1× az bellek</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="İş yükü">Soğuk <code>stem("okuyucular")</code> / <code>tokenize::sentences()</code></td>
+                <td data-etiket="Taban" class="sayi">160,5 ms / 4,73 ms</td>
+                <td data-etiket="v0.3" class="sayi"><strong>0,8 µs / 8,1 µs</strong></td>
+                <td data-etiket="Kazanım" class="sayi"><strong>~200.000× / 584× hızlı</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="İş yükü">WASM Node.js soğuk <code>load()</code> / ilk <code>analyzeText()</code></td>
+                <td data-etiket="Taban" class="sayi">138,68 ms / 173,80 ms</td>
+                <td data-etiket="v0.3" class="sayi"><strong>9,62 ms / 2,45 ms</strong> (65,5 MB RSS)</td>
+                <td data-etiket="Kazanım" class="sayi"><strong>14,4× / 71× hızlı · 2,1× az bellek</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="İş yükü">WASM <code>resetDictionary()</code> (O(1) katman bırakma)</td>
+                <td data-etiket="Taban" class="sayi">~138 ms (6 <code>.dict</code> ayrıştırma)</td>
+                <td data-etiket="v0.3" class="sayi"><strong>0,032 ms</strong> (32 µs)</td>
+                <td data-etiket="Kazanım" class="sayi"><strong>~4.300× hızlı</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="İş yükü">Tam uyumlu WASM ikilisi (<code>wasm-release</code>, tüm v0.3 API)</td>
+                <td data-etiket="Taban" class="sayi">3,55 MB ham / 2,38 MB <code>gzip -9</code></td>
+                <td data-etiket="v0.3" class="sayi"><strong>3,60 MB ham / 2,13 MB <code>gzip -9</code></strong></td>
+                <td data-etiket="Kazanım" class="sayi"><strong>-%10,2 ağ boyutu (-243 KB)</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="İş yükü"><code>i16 KKM1</code> niceleme sadakati (83.877 token) ve model boyutu</td>
+                <td data-etiket="Taban" class="sayi">4,82 MB ham (3 <code>f32 .bin</code>)</td>
+                <td data-etiket="v0.3" class="sayi"><strong>3,55 MB ham · 0,0000 puan sapma</strong></td>
+                <td data-etiket="Kazanım" class="sayi"><strong>-%26,5 boyut · %100,0000 birebir</strong></td>
+              </tr>
+              <tr>
+                <td data-etiket="İş yükü">Derlem akışı (<code>examples/hiz</code>, 40.866 token, <code>ud</code>)</td>
+                <td data-etiket="Taban" class="sayi">73.506 tok/sn (72,9 MB RSS)</td>
+                <td data-etiket="v0.3" class="sayi"><strong>75.632 tok/sn (14,2 MB RSS)</strong></td>
+                <td data-etiket="Kazanım" class="sayi"><strong>+%2,9 hız · 5,1× az bellek</strong></td>
+              </tr>
+            </tbody>
+          </table>
+
           <table class="kiyas-tablo" data-reveal>
             <caption>Zemberek 0.17.1 referans çözümleyicisi ile birebir aday kümesi karşılaştırması</caption>
             <thead>
@@ -688,21 +926,27 @@ Labra [P:Prop]</textarea>
                 <span class="kod-panel-etiket">Rust çekirdek kütüphanesi (Cargo)</span>
                 <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
               </div>
-              <pre class="kod-icerik"><code>// Cargo.toml (saf MIT OR Apache-2.0 için varsayılan ud özelliğini kapatın):
-// kokek = { version = "0.1", default-features = false }
+              <pre class="kod-icerik"><code>// Cargo.toml — varsayılan derleme saf MIT OR Apache-2.0 (sıfır dış bağımlılık, &lt; 1 ms açılış):
+// kokek = "0.1"   # isteğe bağlı UD (CC BY-SA 4.0) için: features = ["ud"]
+use kokek::{AnalysisMode, Analyzer, MorphemeId::*, Pos, SuffixSpec};
 
-fn main() {
-    let mut c = kokek::Cozumleyici::new();
-    c.sozluk_ekle("Docker [P:Prop]\nTogg [P:Prop]\nfintek\nlogla [P:Verb]");
+fn main() -&gt; kokek::Result&lt;()&gt; {
+    let mut analyzer = Analyzer::new();
+    analyzer.add_dictionary("Docker [P:Prop]\nTogg [P:Prop]\nfintek\nlogla [P:Verb]")?;
 
-    for a in c.cozumle("kulaklığım") {
-        println!("{} | kök: {} | gövde: {} ({:?} -&gt; {:?})", a.bolutleme(), a.kok, a.govde(), a.tur, a.son_tur());
+    for a in analyzer.analyze("kulaklığım") {
+        println!("{} | stem: {} | feats: {}", a.segmentation(), a.stem(), a.to_ud_feats());
     }
 
-    let secilen = c.cumle(&amp;["Kitapları", "okuyamadım", "."]); // kesin Viterbi
-    assert_eq!(secilen[0].as_ref().unwrap().bolutleme(), "kitap+lar+ı");
-    assert_eq!(c.kok_esnek("kulakligim"), "kulak");
-    assert_eq!(c.govde_esnek("kulakligim"), "kulaklık");
+    // Çift yönlü üretim, dinamik ekleme, diyakritik onarımı ve bileşik ayrıştırma:
+    assert_eq!(analyzer.generate("kitap", Pos::Noun, &amp;[A3pl, P1pl, Abl])?, vec!["kitaplarımızdan"]);
+    assert_eq!(analyzer.attach("1923", &amp;SuffixSpec::parse("Loc")?), "1923'te");
+    assert_eq!(analyzer.split_compound("zeytinyağından"), Some(vec!["zeytin".into(), "yağ".into()]));
+
+    let flex = analyzer.with_mode(AnalysisMode::Flexible); // O(1) kopya
+    assert_eq!(flex.stem("kulakligim"), "kulaklık");
+    // Türkçe takma adlar kokek::tr içinde %100 korunur.
+    Ok(())
 }</code></pre>
             </div>
 
@@ -718,79 +962,73 @@ use tantivy::{doc, Index};
 
 fn main() -&gt; tantivy::Result&lt;()&gt; {
     let mut sb = Schema::builder();
-    let secenek = TextOptions::default().set_stored().set_indexing_options(
+    let opts = TextOptions::default().set_stored().set_indexing_options(
         TextFieldIndexing::default()
-            .set_tokenizer(kokek_tantivy::AD)
+            .set_tokenizer(kokek_tantivy::TOKENIZER_NAME)
             .set_index_option(IndexRecordOption::WithFreqsAndPositions),
     );
-    let metin = sb.add_text_field("metin", secenek);
-    let baslik = sb.add_text_field("baslik", STORED);
+    let body = sb.add_text_field("body", opts);
+    let title = sb.add_text_field("title", STORED);
     let index = Index::create_in_ram(sb.build());
 
-    // Yapım-koruyan gövde (kulaklığım -&gt; kulaklık); derin kök için: kaydet(&amp;index)
-    kokek_tantivy::kaydet_govde(&amp;index);
+    // Yapım-koruyan gövde (kulaklığım -&gt; kulaklık); derin kök: register(&amp;index)
+    kokek_tantivy::register_stem(&amp;index);
 
-    let mut yazar = index.writer(50_000_000)?;
-    yazar.add_document(doc!(
-        baslik =&gt; "Atölye",
-        metin =&gt; "Usta gözlükçüler ince camı onardı, kulaklığını masaya bıraktı."
+    let mut writer = index.writer(50_000_000)?;
+    writer.add_document(doc!(
+        title =&gt; "Atölye",
+        body =&gt; "Usta gözlükçüler ince camı onardı, kulaklığını masaya bıraktı."
     ))?;
-    yazar.commit()?;
+    writer.commit()?;
 
-    let ayristirici = kokek_tantivy::sorgu_ayristirici_govde_esnek(&amp;index, vec![metin]);
-    let okuyucu = index.reader()?;
-    let arayici = okuyucu.searcher();
-    let sorgu = ayristirici.parse_query("gozlukculer kulakligim")?;
-    let sonuclar = arayici.search(&amp;sorgu, &amp;TopDocs::with_limit(5).order_by_score())?;
-    assert_eq!(sonuclar.len(), 1);
+    let parser = kokek_tantivy::query_parser_stem_flexible(&amp;index, vec![body]);
+    let searcher = index.reader()?.searcher();
+    let query = parser.parse_query("gozlukculer kulakligim")?;
+    let hits = searcher.search(&amp;query, &amp;TopDocs::with_limit(5).order_by_score())?;
+    assert_eq!(hits.len(), 1);
     Ok(())
 }</code></pre>
             </div>
 
             <div role="tabpanel" class="kod-panel" id="panel-python" data-panel="python" aria-labelledby="sekme-python" data-aktif="false" hidden>
               <div class="kod-panel-ust">
-                <span class="kod-panel-etiket">Python PyO3 bağlaması (birincil İngilizce API + Türkçe takma adlar)</span>
+                <span class="kod-panel-etiket">Python PyO3 bağlaması + zeyrek / TurkishStemmer 1 satırlık uyum</span>
                 <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
               </div>
               <pre class="kod-icerik"><code># maturin build --release --manifest-path python/Cargo.toml -o target/wheels
-from kokek import Analyzer  # Türkçe takma adlar da korunur: Cozumleyici, metin, kok, govde
+from kokek import Analyzer
+from kokek.compat import zeyrek, TurkishStemmer  # 1 satırda geçiş katmanı
 
 a = Analyzer(dictionary="Docker [P:Prop]\nTogg [P:Prop]")
+print(a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]))  # ['kitaplarımızdan']
+print(a.attach("TBMM", "Dat"))                               # "TBMM'ye"
+print(a.restore_diacritics("Ogrencilerimiz isikta okudu."))  # "Öğrencilerimiz ışıkta okudu."
+print(a.split_compound("zeytinyağından"))                    # ['zeytin', 'yağ']
+print(a.analyze("kitaplarımızdan")[0].ud_feats_str)          # 'Case=Abl|Number=Plur|...'
 
-for sent in a.analyze_text("Gözlükçüler kulaklığını masaya bıraktı."):
-    for tok in sent:
-        if tok.analysis:
-            print(tok.text, "-&gt; kök:", tok.root, "| gövde:", tok.stem, "|", tok.analysis.segmentation)
-
-# ASCII hoşgörülü derin kök ve yapım-koruyan gövde
-print(a.root("kulakligim", flexible=True))  # "kulak"
-print(a.stem("kulakligim", flexible=True))  # "kulaklık"
-
-# Tek GIL bırakma geçişiyle BM25 / FTS5 toplu belge dizileme
-docs = ["Kulaklığını masaya bıraktı.", "Dockerdan imaj indirdik."]
-bm25_stems = a.search_stems_batch(docs)</code></pre>
+# Tek GIL bırakma geçişiyle BM25 / FTS5 toplu belge dizinleme
+bm25_stems = a.search_stems_batch(["Kulaklığını masaya bıraktı.", "Dockerdan imaj indirdik."])</code></pre>
             </div>
 
             <div role="tabpanel" class="kod-panel" id="panel-wasm" data-panel="wasm" aria-labelledby="sekme-wasm" data-aktif="false" hidden>
               <div class="kod-panel-ust">
-                <span class="kod-panel-etiket">Tarayıcı ve Node.js (düz C ABI WebAssembly)</span>
+                <span class="kod-panel-etiket">Tarayıcı ve Node.js (düz C ABI WebAssembly · Miri doğrulamalı)</span>
                 <button type="button" class="kod-kopyala" data-kopyala>Kodu kopyala</button>
               </div>
-              <pre class="kod-icerik"><code>// wasm-bindgen gerektirmez; düz C ABI (~3,49 MB ham, ~2,38 MB gzip)
-import { load } from "./kokek.js"; // Türkçe takma adlar: yukle, metin, kok, govde
+              <pre class="kod-icerik"><code>// wasm-bindgen gerektirmez; düz C ABI (3,60 MB ham, 2,13 MB gzip, 9,6 ms soğuk yükleme)
+import { load } from "./kokek.js"; // Türkçe takma adlar: yukle, metin, kok, govde, uret, ekle
 
 const a = await load("./kokek_wasm.wasm", {
   dictionary: "Docker [P:Prop]\nTogg [P:Prop]",
 });
 
-const result = a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true });
-a.addDictionary("Labra [P:Prop]");
-
-// BM25 için terim sıklığını (TF) koruyan kök ve yapım-koruyan gövde dizileri
-const roots = a.searchRoots("yeni urun fiyatlari", { flexible: true }); // ["yeni", "ürün", "fiyat"]
-const stems = a.searchStems("Kulaklığını masaya bıraktı, kitabı okudu.", { flexible: true });
-const rootTerm = a.root("kulakligim", { flexible: true }); // "kulak"
-const stemTerm = a.stem("kulakligim", { flexible: true }); // "kulaklık"</code></pre>
+console.log(a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"])); // ["kitaplarımızdan"]
+console.log(a.attach("1923", "Loc"));                              // "1923'te"
+console.log(a.restoreDiacritics("Ogrencilerimiz isikta okudu."));  // "Öğrencilerimiz ışıkta okudu."
+console.log(a.syllabify("kitaplarımızdan"));                       // ["ki","tap","la","rı","mız","dan"]
+console.log(a.splitCompound("zeytinyağından"));                    // ["zeytin", "yağ"]
+console.log(a.analyze("kitaplarımızdan")[0].udFeatsStr);           // "Case=Abl|Number=Plur|..."
+a.resetDictionary(); // O(1) katman bırakma (0,032 ms)</code></pre>
             </div>
           </div>
 
@@ -802,28 +1040,28 @@ const stemTerm = a.stem("kulakligim", { flexible: true }); // "kulaklık"</code>
             <div class="lisans-serit">
               <span class="lisans-kod">MIT OR Apache-2.0</span>
               <p class="lisans-aciklama">
-                <strong>Çekirdek kaynak kodu.</strong> <span>Sıfır çalışma zamanı bağımlılığı (<code>std</code> dışında dış crate yok).</span>
+                <strong>Çekirdek kaynak kodu ve deterministik <code>UdFeats</code>.</strong> <span>Varsayılan derleme (<code>default = []</code>) saf izin verici lisanslıdır; sıfır çalışma zamanı bağımlılığı ve <code>#![forbid(unsafe_code)]</code>.</span>
               </p>
             </div>
 
             <div class="lisans-serit">
               <span class="lisans-kod">Apache-2.0</span>
               <p class="lisans-aciklama">
-                <strong>Sözlük ve ikili kurallar (<code>data/zemberek/*</code>).</strong> <span>Zemberek 0.17.1 sözlük ve ek kurallarının kompakt ikili derlemesi.</span>
+                <strong>Sıfır-kopyalı <code>KKL1</code> sözlük (<code>data/lexicon.kkl1</code>, 1,80 MB / 650 KB gzip).</strong> <span>Zemberek 0.17.1 sözlük ve ek kurallarının CRC-32 doğrulamalı ikili derlemesi (<code>0 B</code> çalışma zamanı yığın).</span>
               </p>
             </div>
 
             <div class="lisans-serit">
               <span class="lisans-kod">MIT</span>
               <p class="lisans-aciklama">
-                <strong>Bağlamsal Viterbi seçim modeli (<code>data/secim.bin</code>, ~1,99 MB).</strong> <span><code>kokek-tantivy</code>, <code>kokek-wasm</code> ve <code>kokek --no-default-features</code> derlemeleri tamamen <code>MIT OR Apache-2.0</code> uyumludur.</span>
+                <strong><code>i16</code> nicelemeli Viterbi seçim modeli (<code>data/secim.kkm1</code>, 1,45 MB / 1,35 MB gzip).</strong> <span>Varsayılan <code>kokek</code>, <code>kokek-tantivy</code> ve <code>kokek-wasm</code> derlemeleri tamamen <code>MIT OR Apache-2.0</code> uyumludur.</span>
               </p>
             </div>
 
             <div class="lisans-serit">
               <span class="lisans-kod">CC BY-SA 4.0</span>
               <p class="lisans-aciklama">
-                <strong>İsteğe bağlı UD modelleri (<code>lemma.bin</code> ~1,66 MB, <code>upos.bin</code> ~1,49 MB).</strong> <span>Yalnız varsayılan <code>ud</code> özelliği açıkken ve Python tekerleğinde dahildir; ticari kapalı derlemelerde <code>default-features = false</code> ile derleme zamanında tamamen dışarıda bırakılır.</span>
+                <strong>İsteğe bağlı <code>ud</code> modelleri (<code>lemma.kkm1</code> 1,07 MB, <code>upos.kkm1</code> 1,02 MB).</strong> <span>Varsayılan olarak kapalıdır; yalnızca <code>--features ud</code> etkinleştirildiğinde derlemeye dahil edilir.</span>
               </p>
             </div>
           </div>
@@ -862,6 +1100,7 @@ const stemTerm = a.stem("kulakligim", { flexible: true }); // "kulaklık"</code>
           <li><a href="#hero-ayirici">Canlı Ayırıcı</a></li>
           <li><a href="#arama">Belge Araması</a></li>
           <li><a href="#tezgah">Cümle Tezgâhı</a></li>
+          <li><a href="#v03-araclar">Üret &amp; Onar (v0.3)</a></li>
           <li><a href="#olcumler">Ölçümler</a></li>
           <li><a href="#kurulum">Hızlı Başlangıç</a></li>
         </ul>
