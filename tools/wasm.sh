@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 HEDEF_DIZIN="${CARGO_TARGET_DIR:-target}"
-WASM_DOSYASI="$HEDEF_DIZIN/wasm32-unknown-unknown/release/kokek_wasm.wasm"
+WASM_DOSYASI="$HEDEF_DIZIN/wasm32-unknown-unknown/wasm-release/kokek_wasm.wasm"
 
-cargo build -p kokek-wasm --release --target wasm32-unknown-unknown
+cargo build -p kokek-wasm --profile wasm-release --target wasm32-unknown-unknown
 cp "$WASM_DOSYASI" demo/kokek_wasm.wasm
 cp "$WASM_DOSYASI" wasm/kokek_wasm.wasm
 cp wasm/kokek.js demo/kokek.js

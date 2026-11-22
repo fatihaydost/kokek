@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
-default = ["train"]
+default = []
 ud = ["kokek-core/ud"]
 train = ["ud", "kokek-core/train-hooks"]
 
@@ -24,11 +24,10 @@ required-features = ["train"]
 
 [[bin]]
 name = "olc"
-required-features = ["train"]
+required-features = ["ud"]
 
 [[bin]]
 name = "olc_kume"
-required-features = ["train"]
 
 [[bin]]
 name = "makale_analiz"
@@ -36,4 +35,3 @@ required-features = ["train"]
 
 [[bin]]
 name = "prob"
-required-features = ["train"]

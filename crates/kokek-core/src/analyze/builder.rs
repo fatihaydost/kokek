@@ -3,6 +3,11 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crate::disambig::{
+    ANALYSIS_SCHEMA_HASH, ModelKind, ModelSource, QuantizedModel, try_embedded_secim,
+};
+#[cfg(feature = "ud")]
+use crate::disambig::{LEMMA_SCHEMA_HASH, QuantizedUposModel, UPOS_SCHEMA_HASH, UposModelSource};
 use crate::error::Result;
 use crate::lexicon::{CompiledLexicon, LexiconSource, OverlayLexicon, parse_dict_line_strict};
 
@@ -15,12 +20,17 @@ pub struct AnalyzerBuilder {
     mode: AnalysisMode,
     cache: CacheConfig,
     lexicon_bytes: Option<Cow<'static, [u8]>>,
+    analysis_model: Option<ModelSource>,
+    #[cfg(feature = "ud")]
+    lemma_model: Option<ModelSource>,
+    #[cfg(feature = "ud")]
+    upos_model: Option<UposModelSource>,
     dict_entries: Vec<String>,
 }
 
 impl AnalyzerBuilder {
-    /// Creates a new builder with default embedded `KKL1` lexicon, [`AnalysisMode::Strict`], and
-    /// default [`CacheConfig`].
+    /// Creates a new builder with default embedded `KKL1` lexicon, embedded `KKM1` models,
+    /// [`AnalysisMode::Strict`], and default [`CacheConfig`].
     pub fn new() -> Self {
         Self::default()
     }
@@ -44,6 +54,36 @@ impl AnalyzerBuilder {
         self
     }
 
+    /// Supplies and eagerly validates a custom `KKM1` morphological disambiguation model
+    /// (`ModelKind::Analysis`, full IEEE CRC-32 + `ANALYSIS_SCHEMA_HASH` + layout checks).
+    pub fn with_analysis_model_bytes(
+        mut self,
+        bytes: impl Into<Cow<'static, [u8]>>,
+    ) -> Result<Self> {
+        let model =
+            QuantizedModel::from_cow(bytes.into(), ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)?;
+        self.analysis_model = Some(ModelSource::from_model(model));
+        Ok(self)
+    }
+
+    /// Supplies and eagerly validates a custom `KKM1` UD lemma model (`ModelKind::Lemma`, full
+    /// IEEE CRC-32 + `LEMMA_SCHEMA_HASH` + layout checks).
+    #[cfg(feature = "ud")]
+    pub fn with_lemma_model_bytes(mut self, bytes: impl Into<Cow<'static, [u8]>>) -> Result<Self> {
+        let model = QuantizedModel::from_cow(bytes.into(), ModelKind::Lemma, LEMMA_SCHEMA_HASH)?;
+        self.lemma_model = Some(ModelSource::from_model(model));
+        Ok(self)
+    }
+
+    /// Supplies and eagerly validates a custom `KKM1` UD UPOS model (`ModelKind::Upos`, full
+    /// IEEE CRC-32 + `UPOS_SCHEMA_HASH` + layout checks).
+    #[cfg(feature = "ud")]
+    pub fn with_upos_model_bytes(mut self, bytes: impl Into<Cow<'static, [u8]>>) -> Result<Self> {
+        let model = QuantizedUposModel::from_cow(bytes.into(), UPOS_SCHEMA_HASH)?;
+        self.upos_model = Some(UposModelSource::from_model(model));
+        Ok(self)
+    }
+
     /// Validates and queues Zemberek `.dict` lines to layer onto the base lexicon as an
     /// [`OverlayLexicon`]. Fails fast on malformed lines with `KokekError::InvalidDictionaryLine`.
     pub fn add_dictionary(mut self, dict_lines: impl AsRef<str>) -> Result<Self> {
@@ -61,6 +101,20 @@ impl AnalyzerBuilder {
             Some(bytes) => LexiconSource::from_compiled(CompiledLexicon::from_cow(bytes)?),
             None => LexiconSource::Static(CompiledLexicon::try_embedded()?),
         };
+        let analysis_model = match self.analysis_model {
+            Some(model) => model,
+            None => ModelSource::Static(try_embedded_secim()?),
+        };
+        #[cfg(feature = "ud")]
+        let lemma_model = match self.lemma_model {
+            Some(model) => model,
+            None => ModelSource::Static(crate::ud::lemma::try_embedded_lemma()?),
+        };
+        #[cfg(feature = "ud")]
+        let upos_model = match self.upos_model {
+            Some(model) => model,
+            None => UposModelSource::Static(crate::ud::upos::try_embedded_upos()?),
+        };
         let overlay = if self.dict_entries.is_empty() {
             None
         } else {
@@ -74,6 +128,11 @@ impl AnalyzerBuilder {
         Ok(Cozumleyici {
             lexicon,
             overlay,
+            analysis_model,
+            #[cfg(feature = "ud")]
+            lemma_model,
+            #[cfg(feature = "ud")]
+            upos_model,
             mode: self.mode,
             cache: CacheHandle::from_config(self.cache),
         })

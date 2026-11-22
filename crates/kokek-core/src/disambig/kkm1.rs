@@ -5,9 +5,12 @@
 //! with zero external dependencies, `#![forbid(unsafe_code)]`, zero production `.unwrap()`, and
 //! 32-bit `wasm32`-safe checked arithmetic.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use crate::error::{KokekError, Result};
 use crate::lexicon::binutil::{
-    crc32_update, fnv1a_64, read_f32_le, read_i16_le, read_u16_le, read_u32_le, read_u64_le,
+    crc32_update, fnv1a_64, read_f32_le, read_u16_le, read_u32_le, read_u64_le,
 };
 
 pub const KKM1_MAGIC: [u8; 4] = *b"KKM1";
@@ -310,17 +313,72 @@ fn validate_radix_index(
     Ok(())
 }
 
-#[inline]
-fn bucket_range(bytes: &[u8], sb_off: usize, rel_off: usize, b: usize) -> Option<(usize, usize)> {
-    let sb = b >> 6;
-    let base = read_u32_le(bytes, sb_off + sb * 4)?;
-    let start = base.checked_add(u32::from(read_u16_le(bytes, rel_off + b * 2)?))?;
-    let end = if (b & 63) != 63 {
-        base.checked_add(u32::from(read_u16_le(bytes, rel_off + (b + 1) * 2)?))?
-    } else {
-        read_u32_le(bytes, sb_off + (sb + 1) * 4)?
-    };
-    Some((start as usize, end as usize))
+#[derive(Clone, Copy)]
+pub(super) struct RadixIndex<'a> {
+    sb: &'a [[u8; 4]; KKM1_SUPERBLOCKS + 1],
+    rel: &'a [[u8; 2]; KKM1_RADIX_BUCKETS],
+    entries: &'a [[u8; 8]],
+}
+
+impl<'a> RadixIndex<'a> {
+    #[inline]
+    fn from_bytes(
+        bytes: &'a [u8],
+        sb_off: usize,
+        rel_off: usize,
+        entries_off: usize,
+        entry_slots: usize,
+    ) -> Option<Self> {
+        let sb_bytes = bytes.get(sb_off..sb_off.checked_add((KKM1_SUPERBLOCKS + 1) * 4)?)?;
+        let sb: &'a [[u8; 4]; KKM1_SUPERBLOCKS + 1] =
+            sb_bytes.as_chunks::<4>().0.try_into().ok()?;
+        let rel_bytes = bytes.get(rel_off..rel_off.checked_add(KKM1_RADIX_BUCKETS * 2)?)?;
+        let rel: &'a [[u8; 2]; KKM1_RADIX_BUCKETS] =
+            rel_bytes.as_chunks::<2>().0.try_into().ok()?;
+        let entries_len = entry_slots.checked_mul(8)?;
+        let entries_bytes = bytes.get(entries_off..entries_off.checked_add(entries_len)?)?;
+        let entries = entries_bytes.as_chunks::<8>().0;
+        Some(Self { sb, rel, entries })
+    }
+
+    #[inline(always)]
+    fn bucket_range(&self, b: usize) -> (usize, usize) {
+        let b = b & (KKM1_RADIX_BUCKETS - 1);
+        let sb = b >> 6;
+        let base = u32::from_le_bytes(self.sb[sb]) as usize;
+        let start = base.wrapping_add(usize::from(u16::from_le_bytes(self.rel[b])));
+        let end = if (b & 63) != 63 {
+            base.wrapping_add(usize::from(u16::from_le_bytes(self.rel[b + 1])))
+        } else {
+            u32::from_le_bytes(self.sb[sb + 1]) as usize
+        };
+        (start, end)
+    }
+
+    /// Hot-path quantized `i16` lookup (kept out-of-line so ~35 calls inside Viterbi stay in L1I).
+    #[inline(never)]
+    pub(super) fn get_quantized(&self, key: u64) -> i16 {
+        let (start, end) = self.bucket_range((key >> 48) as usize);
+        if start >= end {
+            return 0;
+        }
+        let Some(bucket) = self.entries.get(start..end) else {
+            return 0;
+        };
+        let target_hi = key << 16;
+        for chunk in bucket {
+            let entry = u64::from_le_bytes(*chunk);
+            let entry_hi = entry & !0xFFFF;
+            if entry_hi >= target_hi {
+                return if entry_hi == target_hi {
+                    entry as u16 as i16
+                } else {
+                    0
+                };
+            }
+        }
+        0
+    }
 }
 
 /// Zero-copy, fully validated reader for scalar `KKM1` models (`Analysis` and `Lemma`).
@@ -329,6 +387,7 @@ pub struct Kkm1ScalarReader<'a> {
     bytes: &'a [u8],
     header: Kkm1Header,
     weights_f32_off: usize,
+    index: Option<RadixIndex<'a>>,
 }
 
 impl<'a> Kkm1ScalarReader<'a> {
@@ -344,7 +403,6 @@ impl<'a> Kkm1ScalarReader<'a> {
 
     /// O(1) fast-path loader for compile-time `include_bytes!` artifacts (skips linear CRC-32 and
     /// bucket walk in release builds; still runs full validation in `#[cfg(debug_assertions)]`).
-    #[allow(dead_code)]
     pub(crate) fn from_static_verified(
         bytes: &'static [u8],
         expected_kind: ModelKind,
@@ -456,10 +514,18 @@ impl<'a> Kkm1ScalarReader<'a> {
             }
         }
 
+        let index = RadixIndex::from_bytes(
+            bytes,
+            KKM1_SCALAR_SB_OFF,
+            KKM1_SCALAR_REL_OFF,
+            KKM1_SCALAR_ENTRIES_OFF,
+            n,
+        );
         Ok(Self {
             bytes,
             header,
             weights_f32_off,
+            index,
         })
     }
 
@@ -468,27 +534,47 @@ impl<'a> Kkm1ScalarReader<'a> {
         self.header
     }
 
+    #[inline]
+    pub(super) const fn radix_index(&self) -> Option<RadixIndex<'a>> {
+        self.index
+    }
+
     /// Returns the quantized `i16` weight (`0` on miss; valid for `QuantType::I16Linear`).
     #[inline]
     pub fn get_quantized(&self, key: u64) -> i16 {
-        let b = (key >> 48) as usize;
-        let Some((start, end)) =
-            bucket_range(self.bytes, KKM1_SCALAR_SB_OFF, KKM1_SCALAR_REL_OFF, b)
-        else {
-            return 0;
+        match self.index {
+            Some(ref idx) => idx.get_quantized(key),
+            None => 0,
+        }
+    }
+
+    /// Returns the exact `F32` weight (`0.0` on miss; valid for `QuantType::F32`).
+    #[inline(never)]
+    pub fn get_f32(&self, key: u64) -> f32 {
+        let Some(idx) = self.index else {
+            return 0.0;
+        };
+        let (start, end) = idx.bucket_range((key >> 48) as usize);
+        if start >= end {
+            return 0.0;
+        }
+        let Some(bucket) = idx.entries.get(start..end) else {
+            return 0.0;
         };
         let target_hi = key << 16;
-        for idx in start..end {
-            let entry = read_u64_le(self.bytes, KKM1_SCALAR_ENTRIES_OFF + idx * 8).unwrap_or(0);
+        for (rel_idx, chunk) in bucket.iter().enumerate() {
+            let entry = u64::from_le_bytes(*chunk);
             let entry_hi = entry & !0xFFFF;
-            if entry_hi == target_hi {
-                return (entry & 0xFFFF) as u16 as i16;
-            }
-            if entry_hi > target_hi {
-                break;
+            if entry_hi >= target_hi {
+                return if entry_hi == target_hi {
+                    read_f32_le(self.bytes, self.weights_f32_off + (start + rel_idx) * 4)
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
             }
         }
-        0
+        0.0
     }
 
     /// Returns the dequantized (or exact `F32`) weight for `key` (`0.0` on miss).
@@ -496,28 +582,7 @@ impl<'a> Kkm1ScalarReader<'a> {
     pub fn get(&self, key: u64) -> f32 {
         match self.header.quant_type {
             QuantType::I16Linear => f32::from(self.get_quantized(key)) * self.header.scale,
-            QuantType::F32 => {
-                let b = (key >> 48) as usize;
-                let Some((start, end)) =
-                    bucket_range(self.bytes, KKM1_SCALAR_SB_OFF, KKM1_SCALAR_REL_OFF, b)
-                else {
-                    return 0.0;
-                };
-                let target_hi = key << 16;
-                for idx in start..end {
-                    let entry =
-                        read_u64_le(self.bytes, KKM1_SCALAR_ENTRIES_OFF + idx * 8).unwrap_or(0);
-                    let entry_hi = entry & !0xFFFF;
-                    if entry_hi == target_hi {
-                        return read_f32_le(self.bytes, self.weights_f32_off + idx * 4)
-                            .unwrap_or(0.0);
-                    }
-                    if entry_hi > target_hi {
-                        break;
-                    }
-                }
-                0.0
-            }
+            QuantType::F32 => self.get_f32(key),
         }
     }
 
@@ -545,6 +610,9 @@ pub struct Kkm1UposReader<'a> {
     subheader: Kkm1UposSubheader,
     weights_off: usize,
     tags_off: usize,
+    index: Option<RadixIndex<'a>>,
+    tags: &'a [u8],
+    weights_i16: &'a [[u8; 2]],
 }
 
 impl<'a> Kkm1UposReader<'a> {
@@ -556,7 +624,7 @@ impl<'a> Kkm1UposReader<'a> {
 
     /// O(1) fast-path loader for compile-time `include_bytes!` artifacts (skips linear CRC-32 and
     /// posting walk in release builds; still runs full validation in `#[cfg(debug_assertions)]`).
-    #[allow(dead_code)]
+    #[cfg(feature = "ud")]
     pub(crate) fn from_static_verified(
         bytes: &'static [u8],
         expected_schema: u64,
@@ -703,6 +771,21 @@ impl<'a> Kkm1UposReader<'a> {
             }
         }
 
+        let index = RadixIndex::from_bytes(
+            bytes,
+            KKM1_UPOS_SB_OFF,
+            KKM1_UPOS_REL_OFF,
+            KKM1_UPOS_ENTRIES_OFF,
+            m + 1,
+        );
+        let tags = bytes.get(tags_off..tags_off + p).unwrap_or(&[]);
+        let weights_i16 = if header.quant_type == QuantType::I16Linear {
+            bytes
+                .get(weights_off..weights_off + p * 2)
+                .map_or(&[][..], |s| s.as_chunks::<2>().0)
+        } else {
+            &[]
+        };
         Ok(Self {
             bytes,
             header,
@@ -712,6 +795,9 @@ impl<'a> Kkm1UposReader<'a> {
             },
             weights_off,
             tags_off,
+            index,
+            tags,
+            weights_i16,
         })
     }
 
@@ -728,77 +814,432 @@ impl<'a> Kkm1UposReader<'a> {
     /// Looks up all `(tag, weight)` pairs for feature key `feat` (bottom 5 bits masked off) and
     /// invokes `visitor(tag, weight_f32)`.
     pub fn visit_feature(&self, feat: u64, mut visitor: impl FnMut(u8, f32)) {
+        let Some(idx) = self.index else {
+            return;
+        };
         let feat = feat & !31;
-        let b = (feat >> 48) as usize;
-        let Some((start, end)) = bucket_range(self.bytes, KKM1_UPOS_SB_OFF, KKM1_UPOS_REL_OFF, b)
-        else {
+        let (start, end) = idx.bucket_range((feat >> 48) as usize);
+        if start >= end {
+            return;
+        }
+        let Some(bucket) = idx.entries.get(start..end) else {
             return;
         };
         let target_lo43 = (feat >> 5) & 0x07FF_FFFF_FFFF;
-        for idx in start..end {
-            let entry = read_u64_le(self.bytes, KKM1_UPOS_ENTRIES_OFF + idx * 8).unwrap_or(0);
+        for (rel_idx, chunk) in bucket.iter().enumerate() {
+            let entry = u64::from_le_bytes(*chunk);
             let lo43 = entry >> 21;
-            if lo43 == target_lo43 {
-                let p_start = (entry & 0x001F_FFFF) as usize;
-                let next_entry =
-                    read_u64_le(self.bytes, KKM1_UPOS_ENTRIES_OFF + (idx + 1) * 8).unwrap_or(0);
-                let p_end = (next_entry & 0x001F_FFFF) as usize;
-                for p in p_start..p_end {
-                    let Some(&tag) = self.bytes.get(self.tags_off + p) else {
-                        break;
+            if lo43 >= target_lo43 {
+                if lo43 == target_lo43 {
+                    let p_start = (entry & 0x001F_FFFF) as usize;
+                    let next_entry = idx
+                        .entries
+                        .get(start + rel_idx + 1)
+                        .map_or(0, |c| u64::from_le_bytes(*c));
+                    let p_end = (next_entry & 0x001F_FFFF) as usize;
+                    let Some(tags) = self.tags.get(p_start..p_end) else {
+                        return;
                     };
-                    let w = match self.header.quant_type {
+                    match self.header.quant_type {
                         QuantType::I16Linear => {
-                            let q = read_i16_le(self.bytes, self.weights_off + p * 2).unwrap_or(0);
-                            f32::from(q) * self.header.scale
+                            let Some(ws) = self.weights_i16.get(p_start..p_end) else {
+                                return;
+                            };
+                            let scale = self.header.scale;
+                            for (&tag, wchunk) in tags.iter().zip(ws) {
+                                visitor(tag, f32::from(i16::from_le_bytes(*wchunk)) * scale);
+                            }
                         }
                         QuantType::F32 => {
-                            read_f32_le(self.bytes, self.weights_off + p * 4).unwrap_or(0.0)
+                            let Some(ws) = self
+                                .bytes
+                                .get(self.weights_off + p_start * 4..self.weights_off + p_end * 4)
+                            else {
+                                return;
+                            };
+                            for (&tag, wchunk) in tags.iter().zip(ws.as_chunks::<4>().0) {
+                                visitor(tag, f32::from_le_bytes(*wchunk));
+                            }
                         }
-                    };
-                    visitor(tag, w);
+                    }
                 }
                 return;
-            }
-            if lo43 > target_lo43 {
-                break;
             }
         }
     }
 
     /// Accumulates integer `i32` quantized scores into `scores[tag]` (fast path for `I16Linear`).
+    #[inline]
     pub fn accumulate_i32(&self, feat: u64, scores: &mut [i32]) {
         debug_assert_eq!(self.header.quant_type, QuantType::I16Linear);
+        let Some(idx) = self.index else {
+            return;
+        };
         let feat = feat & !31;
-        let b = (feat >> 48) as usize;
-        let Some((start, end)) = bucket_range(self.bytes, KKM1_UPOS_SB_OFF, KKM1_UPOS_REL_OFF, b)
-        else {
+        let (start, end) = idx.bucket_range((feat >> 48) as usize);
+        if start >= end {
+            return;
+        }
+        let Some(bucket) = idx.entries.get(start..end) else {
             return;
         };
         let target_lo43 = (feat >> 5) & 0x07FF_FFFF_FFFF;
-        for idx in start..end {
-            let entry = read_u64_le(self.bytes, KKM1_UPOS_ENTRIES_OFF + idx * 8).unwrap_or(0);
+        for (rel_idx, chunk) in bucket.iter().enumerate() {
+            let entry = u64::from_le_bytes(*chunk);
             let lo43 = entry >> 21;
-            if lo43 == target_lo43 {
-                let p_start = (entry & 0x001F_FFFF) as usize;
-                let next_entry =
-                    read_u64_le(self.bytes, KKM1_UPOS_ENTRIES_OFF + (idx + 1) * 8).unwrap_or(0);
-                let p_end = (next_entry & 0x001F_FFFF) as usize;
-                for p in p_start..p_end {
-                    let Some(&raw_tag) = self.bytes.get(self.tags_off + p) else {
-                        break;
-                    };
-                    let tag = raw_tag as usize;
-                    let q = read_i16_le(self.bytes, self.weights_off + p * 2).unwrap_or(0);
-                    if let Some(slot) = scores.get_mut(tag) {
-                        *slot += i32::from(q);
+            if lo43 >= target_lo43 {
+                if lo43 == target_lo43 {
+                    let p_start = (entry & 0x001F_FFFF) as usize;
+                    let next_entry = idx
+                        .entries
+                        .get(start + rel_idx + 1)
+                        .map_or(0, |c| u64::from_le_bytes(*c));
+                    let p_end = (next_entry & 0x001F_FFFF) as usize;
+                    if let (Some(tags), Some(ws)) = (
+                        self.tags.get(p_start..p_end),
+                        self.weights_i16.get(p_start..p_end),
+                    ) {
+                        for (&raw_tag, wchunk) in tags.iter().zip(ws) {
+                            if let Some(slot) = scores.get_mut(raw_tag as usize) {
+                                *slot += i32::from(i16::from_le_bytes(*wchunk));
+                            }
+                        }
                     }
                 }
                 return;
             }
-            if lo43 > target_lo43 {
-                break;
-            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Kkm1Bytes {
+    Static(&'static [u8]),
+    Owned(Arc<[u8]>),
+}
+
+impl Kkm1Bytes {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Static(b) => b,
+            Self::Owned(b) => b,
+        }
+    }
+}
+
+/// Owned or `'static`-backed zero-copy scalar `KKM1` model (`Analysis` or `Lemma`),
+/// `Clone + Send + Sync` with O(1) cloning and zero runtime heap allocation for embedded blobs.
+#[derive(Clone)]
+pub struct QuantizedModel {
+    bytes: Kkm1Bytes,
+    header: Kkm1Header,
+    weights_f32_off: usize,
+}
+
+impl QuantizedModel {
+    pub(crate) fn empty(kind: ModelKind) -> Self {
+        Self {
+            bytes: Kkm1Bytes::Static(&[]),
+            header: Kkm1Header {
+                version: KKM1_VERSION,
+                model_kind: kind,
+                quant_type: QuantType::I16Linear,
+                schema_hash: kind.canonical_schema_hash(),
+                scale: 1.0,
+                entry_count: 0,
+                table_capacity: KKM1_RADIX_BUCKETS as u32,
+                crc32: 0,
+            },
+            weights_f32_off: KKM1_SCALAR_ENTRIES_OFF,
+        }
+    }
+
+    pub(crate) fn from_static_verified(
+        bytes: &'static [u8],
+        expected_kind: ModelKind,
+        expected_schema: u64,
+    ) -> Result<Self> {
+        let reader = Kkm1ScalarReader::from_static_verified(bytes, expected_kind, expected_schema)?;
+        Ok(Self {
+            bytes: Kkm1Bytes::Static(bytes),
+            header: reader.header,
+            weights_f32_off: reader.weights_f32_off,
+        })
+    }
+
+    /// Validates an external `'static` scalar `KKM1` image (full CRC-32, schema hash, bounds).
+    pub fn from_bytes(
+        bytes: &'static [u8],
+        expected_kind: ModelKind,
+        expected_schema: u64,
+    ) -> Result<Self> {
+        let reader = Kkm1ScalarReader::from_bytes(bytes, expected_kind, expected_schema)?;
+        Ok(Self {
+            bytes: Kkm1Bytes::Static(bytes),
+            header: reader.header,
+            weights_f32_off: reader.weights_f32_off,
+        })
+    }
+
+    /// Validates an owned `Vec<u8>` scalar `KKM1` image (full CRC-32, schema hash, bounds).
+    pub fn from_vec(
+        bytes: Vec<u8>,
+        expected_kind: ModelKind,
+        expected_schema: u64,
+    ) -> Result<Self> {
+        Self::from_arc(Arc::from(bytes), expected_kind, expected_schema)
+    }
+
+    /// Validates a shared `Arc<[u8]>` scalar `KKM1` image (full CRC-32, schema hash, bounds).
+    pub fn from_arc(
+        bytes: Arc<[u8]>,
+        expected_kind: ModelKind,
+        expected_schema: u64,
+    ) -> Result<Self> {
+        let reader = Kkm1ScalarReader::from_bytes(&bytes, expected_kind, expected_schema)?;
+        Ok(Self {
+            header: reader.header,
+            weights_f32_off: reader.weights_f32_off,
+            bytes: Kkm1Bytes::Owned(bytes),
+        })
+    }
+
+    /// Validates either a `'static` borrowed slice (zero copy) or owned `Vec<u8>`.
+    pub fn from_cow(
+        bytes: Cow<'static, [u8]>,
+        expected_kind: ModelKind,
+        expected_schema: u64,
+    ) -> Result<Self> {
+        match bytes {
+            Cow::Borrowed(slice) => Self::from_bytes(slice, expected_kind, expected_schema),
+            Cow::Owned(vec) => Self::from_vec(vec, expected_kind, expected_schema),
+        }
+    }
+
+    /// Copies and fully validates an arbitrary byte slice containing a scalar `KKM1` image.
+    pub fn from_slice(
+        bytes: &[u8],
+        expected_kind: ModelKind,
+        expected_schema: u64,
+    ) -> Result<Self> {
+        Self::from_arc(Arc::from(bytes), expected_kind, expected_schema)
+    }
+
+    #[inline]
+    pub fn as_reader(&self) -> Kkm1ScalarReader<'_> {
+        let bytes = self.bytes.as_slice();
+        let index = RadixIndex::from_bytes(
+            bytes,
+            KKM1_SCALAR_SB_OFF,
+            KKM1_SCALAR_REL_OFF,
+            KKM1_SCALAR_ENTRIES_OFF,
+            self.header.entry_count as usize,
+        );
+        Kkm1ScalarReader {
+            bytes,
+            header: self.header,
+            weights_f32_off: self.weights_f32_off,
+            index,
+        }
+    }
+
+    #[inline]
+    pub const fn header(&self) -> Kkm1Header {
+        self.header
+    }
+
+    #[inline]
+    pub fn get_quantized(&self, key: u64) -> i16 {
+        self.as_reader().get_quantized(key)
+    }
+
+    #[inline]
+    pub fn get(&self, key: u64) -> f32 {
+        self.as_reader().get(key)
+    }
+
+    #[inline]
+    pub fn skor(&self, features: &[u64]) -> f32 {
+        self.as_reader().score(features)
+    }
+}
+
+/// Owned or `'static`-backed zero-copy grouped `Upos` `KKM1` model (`Clone + Send + Sync`).
+#[derive(Clone)]
+pub struct QuantizedUposModel {
+    bytes: Kkm1Bytes,
+    header: Kkm1Header,
+    subheader: Kkm1UposSubheader,
+    weights_off: usize,
+    tags_off: usize,
+}
+
+impl QuantizedUposModel {
+    #[cfg(feature = "ud")]
+    pub(crate) fn empty() -> Self {
+        Self {
+            bytes: Kkm1Bytes::Static(&[]),
+            header: Kkm1Header {
+                version: KKM1_VERSION,
+                model_kind: ModelKind::Upos,
+                quant_type: QuantType::I16Linear,
+                schema_hash: UPOS_SCHEMA_HASH,
+                scale: 1.0,
+                entry_count: 0,
+                table_capacity: KKM1_RADIX_BUCKETS as u32,
+                crc32: 0,
+            },
+            subheader: Kkm1UposSubheader {
+                posting_count: 0,
+                num_tags: DEFAULT_UPOS_NUM_TAGS,
+            },
+            weights_off: KKM1_UPOS_ENTRIES_OFF,
+            tags_off: KKM1_UPOS_ENTRIES_OFF,
+        }
+    }
+
+    #[cfg(feature = "ud")]
+    pub(crate) fn from_static_verified(bytes: &'static [u8], expected_schema: u64) -> Result<Self> {
+        let reader = Kkm1UposReader::from_static_verified(bytes, expected_schema)?;
+        Ok(Self {
+            bytes: Kkm1Bytes::Static(bytes),
+            header: reader.header,
+            subheader: reader.subheader,
+            weights_off: reader.weights_off,
+            tags_off: reader.tags_off,
+        })
+    }
+
+    /// Validates an external `'static` UPOS `KKM1` image (full CRC-32, schema hash, bounds).
+    pub fn from_bytes(bytes: &'static [u8], expected_schema: u64) -> Result<Self> {
+        let reader = Kkm1UposReader::from_bytes(bytes, expected_schema)?;
+        Ok(Self {
+            bytes: Kkm1Bytes::Static(bytes),
+            header: reader.header,
+            subheader: reader.subheader,
+            weights_off: reader.weights_off,
+            tags_off: reader.tags_off,
+        })
+    }
+
+    /// Validates an owned `Vec<u8>` UPOS `KKM1` image (full CRC-32, schema hash, bounds).
+    pub fn from_vec(bytes: Vec<u8>, expected_schema: u64) -> Result<Self> {
+        Self::from_arc(Arc::from(bytes), expected_schema)
+    }
+
+    /// Validates a shared `Arc<[u8]>` UPOS `KKM1` image (full CRC-32, schema hash, bounds).
+    pub fn from_arc(bytes: Arc<[u8]>, expected_schema: u64) -> Result<Self> {
+        let reader = Kkm1UposReader::from_bytes(&bytes, expected_schema)?;
+        Ok(Self {
+            header: reader.header,
+            subheader: reader.subheader,
+            weights_off: reader.weights_off,
+            tags_off: reader.tags_off,
+            bytes: Kkm1Bytes::Owned(bytes),
+        })
+    }
+
+    /// Validates either a `'static` borrowed slice (zero copy) or owned `Vec<u8>`.
+    pub fn from_cow(bytes: Cow<'static, [u8]>, expected_schema: u64) -> Result<Self> {
+        match bytes {
+            Cow::Borrowed(slice) => Self::from_bytes(slice, expected_schema),
+            Cow::Owned(vec) => Self::from_vec(vec, expected_schema),
+        }
+    }
+
+    /// Copies and fully validates an arbitrary byte slice containing a UPOS `KKM1` image.
+    pub fn from_slice(bytes: &[u8], expected_schema: u64) -> Result<Self> {
+        Self::from_arc(Arc::from(bytes), expected_schema)
+    }
+
+    #[inline]
+    pub fn as_reader(&self) -> Kkm1UposReader<'_> {
+        let bytes = self.bytes.as_slice();
+        let m = self.header.entry_count as usize;
+        let p = self.subheader.posting_count as usize;
+        let index = RadixIndex::from_bytes(
+            bytes,
+            KKM1_UPOS_SB_OFF,
+            KKM1_UPOS_REL_OFF,
+            KKM1_UPOS_ENTRIES_OFF,
+            m.saturating_add(1),
+        );
+        let tags = bytes
+            .get(self.tags_off..self.tags_off.saturating_add(p))
+            .unwrap_or(&[]);
+        let weights_i16 = if self.header.quant_type == QuantType::I16Linear {
+            bytes
+                .get(self.weights_off..self.weights_off.saturating_add(p.saturating_mul(2)))
+                .map_or(&[][..], |s| s.as_chunks::<2>().0)
+        } else {
+            &[]
+        };
+        Kkm1UposReader {
+            bytes,
+            header: self.header,
+            subheader: self.subheader,
+            weights_off: self.weights_off,
+            tags_off: self.tags_off,
+            index,
+            tags,
+            weights_i16,
+        }
+    }
+
+    #[inline]
+    pub const fn header(&self) -> Kkm1Header {
+        self.header
+    }
+
+    #[inline]
+    pub const fn subheader(&self) -> Kkm1UposSubheader {
+        self.subheader
+    }
+}
+
+/// Shareable scalar model source (`Static` embedded or `Owned` custom validated `KKM1`).
+#[derive(Clone)]
+pub(crate) enum ModelSource {
+    Static(&'static QuantizedModel),
+    Owned(Arc<QuantizedModel>),
+}
+
+impl ModelSource {
+    #[inline]
+    pub(crate) fn from_model(model: QuantizedModel) -> Self {
+        Self::Owned(Arc::new(model))
+    }
+
+    #[inline]
+    pub(crate) fn as_model(&self) -> &QuantizedModel {
+        match self {
+            Self::Static(m) => m,
+            Self::Owned(m) => m,
+        }
+    }
+}
+
+/// Shareable UPOS model source (`Static` embedded or `Owned` custom validated `KKM1`).
+#[cfg(feature = "ud")]
+#[derive(Clone)]
+pub(crate) enum UposModelSource {
+    Static(&'static QuantizedUposModel),
+    Owned(Arc<QuantizedUposModel>),
+}
+
+#[cfg(feature = "ud")]
+impl UposModelSource {
+    #[inline]
+    pub(crate) fn from_model(model: QuantizedUposModel) -> Self {
+        Self::Owned(Arc::new(model))
+    }
+
+    #[inline]
+    pub(crate) fn as_model(&self) -> &QuantizedUposModel {
+        match self {
+            Self::Static(m) => m,
+            Self::Owned(m) => m,
         }
     }
 }

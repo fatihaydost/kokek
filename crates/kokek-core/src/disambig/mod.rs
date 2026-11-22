@@ -19,13 +19,16 @@ pub use features::{
 };
 pub use kkm1::{
     ANALYSIS_SCHEMA_HASH, Kkm1Header, Kkm1ScalarReader, Kkm1UposReader, Kkm1UposSubheader,
-    LEMMA_SCHEMA_HASH, ModelKind, QuantType, UPOS_SCHEMA_HASH,
+    LEMMA_SCHEMA_HASH, ModelKind, QuantType, QuantizedModel, QuantizedUposModel, UPOS_SCHEMA_HASH,
 };
 pub use model::{Model, UposModel};
 #[cfg(feature = "train-hooks")]
 pub use train::{Egitici, ozellikler_ablasyon};
 
-pub(crate) use model::secim_modeli;
+pub(crate) use kkm1::ModelSource;
+#[cfg(feature = "ud")]
+pub(crate) use kkm1::UposModelSource;
+pub(crate) use model::{secim_modeli, try_embedded_secim};
 
 #[cfg(test)]
 mod testler {

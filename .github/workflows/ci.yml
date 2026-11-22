@@ -41,22 +41,25 @@ jobs:
       - name: Statik denetimleri çalıştır (clippy)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+          cargo clippy --workspace --all-targets --features ud -- -D warnings
+          cargo clippy -p kokek-core -p kokek-train --all-targets --all-features -- -D warnings
+          cargo clippy -p kokek-core --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-core --lib --features ud -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 
       - name: kokek-core sıfır çalışma zamanı bağımlılığını doğrula
         run: |
           set -euo pipefail
-          deps="$(cargo tree -p kokek-core --no-default-features --edges normal --depth 1)"
+          deps="$(cargo tree -p kokek-core --edges normal --depth 1)"
           printf '%s\n' "$deps"
           test "$(printf '%s\n' "$deps" | wc -l)" -eq 1
 
-      - name: Çalışma alanı testlerini çalıştır
+      - name: Çalışma alanı testlerini çalıştır (varsayılan izin verici kip)
         run: cargo test --workspace
 
-      - name: kokek-core ve çalışma alanı testlerini varsayılan özellikler kapalıyken çalıştır
+      - name: UD ve eğitim kancası özellikleriyle testleri çalıştır
         run: |
-          cargo test -p kokek-core --no-default-features
-          cargo test --workspace --no-default-features
+          cargo test --workspace --features ud
+          cargo test -p kokek-core --all-features
 
       - name: Tantivy kıyas örneğini çalıştır
         run: cargo run --release -p kokek-tantivy --example kiyas
@@ -89,7 +92,9 @@ jobs:
           workspaces: "."
 
       - name: kokek-core WASM hedef derlemesini doğrula
-        run: cargo check -p kokek-core --no-default-features --target wasm32-unknown-unknown
+        run: |
+          cargo check -p kokek-core --target wasm32-unknown-unknown
+          cargo check -p kokek-core --no-default-features --target wasm32-unknown-unknown
 
       - name: WASM ikilisini ve paket dosyalarını derle
         run: ./tools/wasm.sh

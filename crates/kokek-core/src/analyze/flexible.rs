@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::automaton::Analiz;
-use crate::disambig::{Cumle, secim_modeli, yuzey_w_w3};
+use crate::disambig::{Cumle, yuzey_w_w3};
 use crate::lexicon::Tur;
 use crate::normalize::{adaylardan_yuzey, analiz_yuzeyi};
 use crate::phonology::{ascii_katlanabilir_mi, cumle_turkce_harfli, kesme_mi, sapkali_mi};
@@ -289,7 +289,10 @@ impl Cozumleyici {
         let ilk_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
         let c1 = Cumle::new(&ilk_dilimler);
         c1.baglam_kur(&adaylar);
-        let mut secilen = secim_modeli().sec_aday_yuzeyli(&c1, &adaylar, &aday_w_w3, ek_dilim);
+        let mut secilen = self
+            .analysis_model
+            .as_model()
+            .sec_aday_yuzeyli(&c1, &adaylar, &aday_w_w3, ek_dilim);
 
         let mut degisti = false;
         for i in 0..kelimeler.len() {
@@ -309,7 +312,10 @@ impl Cozumleyici {
             let yeni_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
             let c2 = Cumle::new(&yeni_dilimler);
             c2.baglam_kur(&adaylar);
-            secilen = secim_modeli().sec_aday_yuzeyli(&c2, &adaylar, &aday_w_w3, ek_dilim);
+            secilen = self
+                .analysis_model
+                .as_model()
+                .sec_aday_yuzeyli(&c2, &adaylar, &aday_w_w3, ek_dilim);
             for i in 0..kelimeler.len() {
                 if !onarildi[i] {
                     continue;

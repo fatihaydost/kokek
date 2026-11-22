@@ -18,7 +18,9 @@ pub use fallback::{yedek_arama_kokleri, yedek_arama_koku};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::disambig::{Cumle, secim_modeli};
+#[cfg(feature = "ud")]
+use crate::disambig::UposModelSource;
+use crate::disambig::{Cumle, ModelSource, secim_modeli};
 use crate::error::Result;
 use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon};
 use crate::tokenize::{ParcaTuru, cumle_parcalari};
@@ -59,6 +61,11 @@ impl AnalysisMode {
 pub struct Cozumleyici {
     pub(crate) lexicon: LexiconSource,
     pub(crate) overlay: Option<Arc<OverlayLexicon>>,
+    pub(crate) analysis_model: ModelSource,
+    #[cfg(feature = "ud")]
+    pub(crate) lemma_model: ModelSource,
+    #[cfg(feature = "ud")]
+    pub(crate) upos_model: UposModelSource,
     mode: AnalysisMode,
     cache: CacheHandle,
 }
@@ -77,12 +84,17 @@ impl Default for Cozumleyici {
 }
 
 impl Cozumleyici {
-    /// Constructs an analyzer backed by the immutable zero-copy embedded `KKL1` lexicon
-    /// (`< 0.01 ms` release init, 0 B lexicon heap allocation).
+    /// Constructs an analyzer backed by the immutable zero-copy embedded `KKL1` lexicon and
+    /// `KKM1` models (`< 0.01 ms` release init, 0 B lexicon/model heap allocation).
     pub fn new() -> Self {
         Cozumleyici {
             lexicon: LexiconSource::embedded(),
             overlay: None,
+            analysis_model: ModelSource::Static(secim_modeli()),
+            #[cfg(feature = "ud")]
+            lemma_model: ModelSource::Static(crate::ud::lemma::lemma_modeli()),
+            #[cfg(feature = "ud")]
+            upos_model: UposModelSource::Static(crate::ud::upos::upos_modeli()),
             mode: AnalysisMode::Strict,
             cache: CacheHandle::from_config(CacheConfig::default()),
         }
@@ -178,7 +190,7 @@ impl Cozumleyici {
     pub fn cumle(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
         let c = Cumle::new(kelimeler);
-        let secilen = secim_modeli().sec(&c, &adaylar);
+        let secilen = self.analysis_model.as_model().sec(&c, &adaylar);
         adaylar
             .into_iter()
             .zip(secilen)
@@ -190,7 +202,7 @@ impl Cozumleyici {
     pub fn cumle_acgozlu(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
         let c = Cumle::new(kelimeler);
-        let secilen = secim_modeli().sec_acgozlu(&c, &adaylar);
+        let secilen = self.analysis_model.as_model().sec_acgozlu(&c, &adaylar);
         adaylar
             .into_iter()
             .zip(secilen)
@@ -210,7 +222,7 @@ impl Cozumleyici {
         } else {
             let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
             let c = Cumle::new(kelimeler);
-            let secilen = secim_modeli().sec(&c, &adaylar);
+            let secilen = self.analysis_model.as_model().sec(&c, &adaylar);
             secilen.into_iter().zip(adaylar).collect()
         }
     }
@@ -319,11 +331,16 @@ impl Cozumleyici {
 
     /// Cümledeki her kelimenin UD tarzı lemması (sözlükleşmiş biçim: `tarafından`, `artış`,
     /// `gerçekleş`); seçilen adayın `kok` alanı lemmadır. Bilinmeyen kelimenin lemması kendisidir.
-    /// Model UD BOUN/Kenet/Penn eğitim bölümlerinden eğitilmiştir (`data/lemma.bin`, CC BY-SA 4.0).
+    /// Model UD BOUN/Kenet/Penn eğitim bölümlerinden eğitilmiştir (`data/lemma.kkm1`, CC BY-SA 4.0).
     #[cfg(feature = "ud")]
     pub fn cumle_lemma(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.lemma_adaylari(w)).collect();
-        crate::ud::lemma::cumle_lemma(kelimeler, adaylar, self.lexicon_view())
+        crate::ud::lemma::cumle_lemma(
+            kelimeler,
+            adaylar,
+            self.lexicon_view(),
+            self.lemma_model.as_model(),
+        )
     }
 
     /// Lemma adayları: her çözümlemenin kökü, her türev ekinde kalan önek (sözlük biçimiyle,
@@ -337,7 +354,14 @@ impl Cozumleyici {
     #[cfg(feature = "ud")]
     pub fn cumle_tam(&self, kelimeler: &[&str]) -> Vec<Okuma> {
         let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
-        crate::ud::upos::cumle_tam_sec(kelimeler, adaylar, self.lexicon_view())
+        crate::ud::upos::cumle_tam_sec(
+            kelimeler,
+            adaylar,
+            self.lexicon_view(),
+            self.analysis_model.as_model(),
+            self.lemma_model.as_model(),
+            self.upos_model.as_model(),
+        )
     }
 
     /// ASCII/klavye katlamalı metin için Türkçe yüzey bağlamı onarılmış tam cümle çözümlemesi:
@@ -361,7 +385,15 @@ impl Cozumleyici {
             })
             .collect();
         let dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
-        crate::ud::upos::cumle_tam_esnek_sec(&dilimler, &adaylar, &ks, uyumlu_adaylar, lex)
+        crate::ud::upos::cumle_tam_esnek_sec(
+            &dilimler,
+            &adaylar,
+            &ks,
+            uyumlu_adaylar,
+            lex,
+            self.lemma_model.as_model(),
+            self.upos_model.as_model(),
+        )
     }
 
     /// Cümledeki her token'ın UD evrensel sözcük türü (`secim::UPOS`).
@@ -892,5 +924,217 @@ mod testler {
 
         custom_a.reset_dictionary();
         assert!(custom_a.cozumle("zorbaklar").is_empty());
+    }
+
+    fn recompute_kkm1_crc32(buf: &mut [u8]) {
+        use crate::lexicon::binutil::crc32_update;
+        let crc = crc32_update(crc32_update(0, &buf[0..28]), &buf[32..]);
+        buf[28..32].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn custom_kkm1_analysis_model_validation_and_builder() {
+        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim.kkm1");
+
+        // Embedded model initializes cleanly via fallible loader.
+        let embedded = crate::disambig::try_embedded_secim().unwrap();
+        assert_eq!(embedded.header().entry_count, 164_452);
+
+        // TruncatedData
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(b"KKM1".to_vec()),
+            Err(KokekError::TruncatedData { format: "KKM1", .. })
+        ));
+
+        // InvalidMagic
+        let mut bad_magic = secim_bytes.to_vec();
+        bad_magic[0..4].copy_from_slice(b"NOPE");
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(bad_magic),
+            Err(KokekError::InvalidMagic {
+                expected: [b'K', b'K', b'M', b'1'],
+                found: [b'N', b'O', b'P', b'E']
+            })
+        ));
+
+        // UnsupportedVersion
+        let mut bad_ver = secim_bytes.to_vec();
+        bad_ver[4..6].copy_from_slice(&2u16.to_le_bytes());
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(bad_ver),
+            Err(KokekError::UnsupportedVersion {
+                format: "KKM1",
+                found: 2,
+                supported: 1
+            })
+        ));
+
+        // CorruptChecksum
+        let mut bad_crc = secim_bytes.to_vec();
+        bad_crc[1024] ^= 0xA5;
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(bad_crc),
+            Err(KokekError::CorruptChecksum { format: "KKM1", .. })
+        ));
+
+        // SchemaMismatch (with valid recomputed CRC-32)
+        let mut bad_schema = secim_bytes.to_vec();
+        bad_schema[8] ^= 0x01;
+        recompute_kkm1_crc32(&mut bad_schema);
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(bad_schema),
+            Err(KokekError::SchemaMismatch { model: "secim", .. })
+        ));
+
+        // ModelKindMismatch (kind=Lemma=2 with valid recomputed CRC-32)
+        let mut bad_kind = secim_bytes.to_vec();
+        bad_kind[6] = 2;
+        recompute_kkm1_crc32(&mut bad_kind);
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(bad_kind),
+            Err(KokekError::ModelKindMismatch {
+                expected: 1,
+                found: 2
+            })
+        ));
+
+        // InvalidLayout (scale = 0.0 with valid recomputed CRC-32)
+        let mut bad_scale = secim_bytes.to_vec();
+        bad_scale[16..20].copy_from_slice(&0.0f32.to_le_bytes());
+        recompute_kkm1_crc32(&mut bad_scale);
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(bad_scale),
+            Err(KokekError::InvalidLayout { format: "KKM1", .. })
+        ));
+
+        // Happy path: both borrowed &'static [u8] and owned Vec<u8> match default analyzer exactly.
+        let default_a = Cozumleyici::new();
+        let borrowed_a = Cozumleyici::builder()
+            .with_analysis_model_bytes(secim_bytes)
+            .unwrap()
+            .build()
+            .unwrap();
+        let owned_a = Cozumleyici::builder()
+            .with_analysis_model_bytes(secim_bytes.to_vec())
+            .unwrap()
+            .build()
+            .unwrap();
+
+        let sentence = &["Sen", "Ali'nin", "kitabını", "aldın", "."];
+        let expected = default_a.cumle(sentence);
+        assert_eq!(borrowed_a.cumle(sentence), expected);
+        assert_eq!(owned_a.cumle(sentence), expected);
+        assert_eq!(
+            owned_a.cumle_esnek(&["yeni", "urun", "fiyatlari"]),
+            default_a.cumle_esnek(&["yeni", "urun", "fiyatlari"])
+        );
+    }
+
+    #[cfg(feature = "ud")]
+    #[test]
+    fn custom_kkm1_ud_models_validation_and_builder() {
+        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim.kkm1");
+        let lemma_bytes: &'static [u8] = include_bytes!("../../../../data/lemma.kkm1");
+        let upos_bytes: &'static [u8] = include_bytes!("../../../../data/upos.kkm1");
+
+        // Embedded UD models validate cleanly via fallible loaders.
+        assert_eq!(
+            crate::ud::lemma::try_embedded_lemma()
+                .unwrap()
+                .header()
+                .entry_count,
+            117_386
+        );
+        assert_eq!(
+            crate::ud::upos::try_embedded_upos()
+                .unwrap()
+                .header()
+                .entry_count,
+            65_800
+        );
+
+        // Swapped model kinds rejected with typed ModelKindMismatch.
+        assert!(matches!(
+            Cozumleyici::builder().with_lemma_model_bytes(secim_bytes),
+            Err(KokekError::ModelKindMismatch {
+                expected: 2,
+                found: 1
+            })
+        ));
+        assert!(matches!(
+            Cozumleyici::builder().with_upos_model_bytes(lemma_bytes),
+            Err(KokekError::ModelKindMismatch {
+                expected: 3,
+                found: 2
+            })
+        ));
+        assert!(matches!(
+            Cozumleyici::builder().with_analysis_model_bytes(upos_bytes),
+            Err(KokekError::ModelKindMismatch {
+                expected: 1,
+                found: 3
+            })
+        ));
+
+        // Corrupt checksum & schema mismatch on lemma and UPOS models.
+        let mut bad_lemma_crc = lemma_bytes.to_vec();
+        bad_lemma_crc[2048] ^= 0x3C;
+        assert!(matches!(
+            Cozumleyici::builder().with_lemma_model_bytes(bad_lemma_crc),
+            Err(KokekError::CorruptChecksum { format: "KKM1", .. })
+        ));
+
+        let mut bad_lemma_schema = lemma_bytes.to_vec();
+        bad_lemma_schema[8] ^= 0x04;
+        recompute_kkm1_crc32(&mut bad_lemma_schema);
+        assert!(matches!(
+            Cozumleyici::builder().with_lemma_model_bytes(bad_lemma_schema),
+            Err(KokekError::SchemaMismatch { model: "lemma", .. })
+        ));
+
+        let mut bad_upos_crc = upos_bytes.to_vec();
+        bad_upos_crc[2048] ^= 0x7E;
+        assert!(matches!(
+            Cozumleyici::builder().with_upos_model_bytes(bad_upos_crc),
+            Err(KokekError::CorruptChecksum { format: "KKM1", .. })
+        ));
+
+        let mut bad_upos_schema = upos_bytes.to_vec();
+        bad_upos_schema[8] ^= 0x08;
+        recompute_kkm1_crc32(&mut bad_upos_schema);
+        assert!(matches!(
+            Cozumleyici::builder().with_upos_model_bytes(bad_upos_schema),
+            Err(KokekError::SchemaMismatch { model: "upos", .. })
+        ));
+
+        // Happy path: full custom analysis + lemma + upos analyzer matches default identically.
+        let default_a = Cozumleyici::new();
+        let custom_a = Cozumleyici::builder()
+            .with_analysis_model_bytes(secim_bytes.to_vec())
+            .unwrap()
+            .with_lemma_model_bytes(lemma_bytes.to_vec())
+            .unwrap()
+            .with_upos_model_bytes(upos_bytes.to_vec())
+            .unwrap()
+            .build()
+            .unwrap();
+
+        let sentence = &[
+            "Mahkeme",
+            "tarafından",
+            "kapıları",
+            "kapatmak",
+            "kararlaştırıldı",
+            ".",
+        ];
+        assert_eq!(
+            custom_a.cumle_lemma(sentence),
+            default_a.cumle_lemma(sentence)
+        );
+        assert_eq!(custom_a.cumle_tam(sentence), default_a.cumle_tam(sentence));
+        assert_eq!(
+            custom_a.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"]),
+            default_a.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"])
+        );
     }
 }

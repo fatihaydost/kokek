@@ -27,6 +27,7 @@ pub use analyze::{
     Analiz, AnalysisMode, AnalyzerBuilder, CacheConfig, Cozumleyici, Ek, yedek_arama_kokleri,
     yedek_arama_koku,
 };
+pub use disambig::{QuantizedModel, QuantizedUposModel};
 pub use error::{KokekError, Result};
 pub use lexicon::{CompiledLexicon, OverlayLexicon};
 #[cfg(feature = "ud")]

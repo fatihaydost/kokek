@@ -1,16 +1,31 @@
-//! Feature-gated (`ud`) Universal Dependencies UPOS model (`data/upos.bin`, CC BY-SA 4.0)
-//! and full sentence reading (`Okuma`).
+//! Feature-gated (`ud`) Universal Dependencies zero-copy UPOS model (`data/upos.kkm1`,
+//! CC BY-SA 4.0) and full sentence reading (`Okuma`).
 
 use std::sync::OnceLock;
 
 use crate::automaton::Analiz;
-use crate::disambig::{Cumle, Model, secim_modeli};
+use crate::disambig::kkm1::KKM1_HEADER_SIZE;
+use crate::disambig::{Cumle, ModelKind, QuantizedModel, QuantizedUposModel, UPOS_SCHEMA_HASH};
+use crate::error::{KokekError, Result};
 use crate::lexicon::LexiconView;
+use crate::lexicon::binutil::AlignedBytes;
 
 pub use crate::disambig::{UPOS, UposModel, ozellikler_lemma, upos_anahtar, upos_ozellikleri};
 
-use super::lemma::lemma_modeli;
 use super::{lemma_adaylari, upos_uyumlu_sec};
+
+/// Static 8-byte aligned embedded `data/upos.kkm1` image (CC BY-SA 4.0, zero heap allocs).
+static EMBEDDED_UPOS_BYTES: AlignedBytes<{ include_bytes!("../../../../data/upos.kkm1").len() }> =
+    AlignedBytes(*include_bytes!("../../../../data/upos.kkm1"));
+
+// Compile-time structural guard on the embedded binary image.
+const _: () = {
+    let b = EMBEDDED_UPOS_BYTES.as_bytes();
+    assert!(b.len() >= KKM1_HEADER_SIZE);
+    assert!(b[0] == b'K' && b[1] == b'K' && b[2] == b'M' && b[3] == b'1');
+    assert!(b[4] == 1 && b[5] == 0);
+    assert!(b[6] == ModelKind::Upos as u8);
+};
 
 /// `Cozumleyici::cumle_tam` sonucu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,14 +37,35 @@ pub struct Okuma {
     pub upos: &'static str,
 }
 
-/// Gömülü UPOS modeli (`data/upos.bin`, CC BY-SA 4.0).
-pub(crate) fn upos_modeli() -> &'static UposModel {
-    static MODEL: OnceLock<UposModel> = OnceLock::new();
-    MODEL.get_or_init(|| {
-        UposModel::modelden(&Model::baytlardan(include_bytes!(
-            "../../../../data/upos.bin"
-        )))
-    })
+/// Fallible zero-copy accessor for the embedded `data/upos.kkm1` model.
+pub(crate) fn try_embedded_upos() -> Result<&'static QuantizedUposModel> {
+    static EMBEDDED: OnceLock<Result<QuantizedUposModel>> = OnceLock::new();
+    let res = EMBEDDED.get_or_init(|| {
+        QuantizedUposModel::from_static_verified(EMBEDDED_UPOS_BYTES.as_bytes(), UPOS_SCHEMA_HASH)
+    });
+    match res {
+        Ok(model) => Ok(model),
+        Err(_) => match QuantizedUposModel::from_static_verified(
+            EMBEDDED_UPOS_BYTES.as_bytes(),
+            UPOS_SCHEMA_HASH,
+        ) {
+            Err(err) => Err(err),
+            Ok(_) => Err(KokekError::InvalidLayout {
+                format: "KKM1",
+                detail: "embedded UPOS model initialization failed",
+            }),
+        },
+    }
+}
+
+/// Gömülü sıfır kopyalı UPOS modeli (`data/upos.kkm1`, CC BY-SA 4.0).
+#[inline]
+pub(crate) fn upos_modeli() -> &'static QuantizedUposModel {
+    static EMPTY: OnceLock<QuantizedUposModel> = OnceLock::new();
+    match try_embedded_upos() {
+        Ok(model) => model,
+        Err(_) => EMPTY.get_or_init(QuantizedUposModel::empty),
+    }
 }
 
 fn okumalar_olustur(
@@ -37,9 +73,11 @@ fn okumalar_olustur(
     kok: Vec<Option<Analiz>>,
     hizalama_adaylari: Vec<Vec<Analiz>>,
     lemma: Vec<Vec<Analiz>>,
+    lemma_model: &QuantizedModel,
+    upos_model: &QuantizedUposModel,
 ) -> Vec<Okuma> {
-    let ls = lemma_modeli().sec_ile(c, &lemma, ozellikler_lemma);
-    let up = upos_modeli().sec(c, &kok);
+    let ls = lemma_model.sec_ile(c, &lemma, ozellikler_lemma);
+    let up = upos_model.sec(c, &kok);
     kok.into_iter()
         .zip(hizalama_adaylari)
         .zip(lemma.into_iter().zip(ls))
@@ -61,6 +99,9 @@ pub(crate) fn cumle_tam_sec(
     kelimeler: &[&str],
     adaylar: Vec<Vec<Analiz>>,
     lex: LexiconView<'_>,
+    analysis_model: &QuantizedModel,
+    lemma_model: &QuantizedModel,
+    upos_model: &QuantizedUposModel,
 ) -> Vec<Okuma> {
     let lemma: Vec<Vec<Analiz>> = kelimeler
         .iter()
@@ -69,13 +110,13 @@ pub(crate) fn cumle_tam_sec(
         .collect();
     let mut c = Cumle::new(kelimeler);
     c.turleri_kur_sozluk(&lemma, lex); // aday türleri lemma ve UPOS modellerinin girdisi
-    let ks = secim_modeli().sec(&c, &adaylar);
+    let ks = analysis_model.sec(&c, &adaylar);
     let kok: Vec<Option<Analiz>> = adaylar
         .iter()
         .zip(&ks)
         .map(|(a, k)| k.map(|k| a[k].clone()))
         .collect();
-    okumalar_olustur(&c, kok, adaylar, lemma)
+    okumalar_olustur(&c, kok, adaylar, lemma, lemma_model, upos_model)
 }
 
 /// Onarılmış yüzeyler ve önceden seçilmiş kök dizinleri üzerinden tam cümle okuması.
@@ -85,6 +126,8 @@ pub(crate) fn cumle_tam_esnek_sec(
     ks: &[Option<usize>],
     uyumlu_adaylar: Vec<Vec<Analiz>>,
     lex: LexiconView<'_>,
+    lemma_model: &QuantizedModel,
+    upos_model: &QuantizedUposModel,
 ) -> Vec<Okuma> {
     let lemma: Vec<Vec<Analiz>> = dilimler
         .iter()
@@ -98,5 +141,5 @@ pub(crate) fn cumle_tam_esnek_sec(
         .zip(ks)
         .map(|(a, k)| k.map(|k| a[k].clone()))
         .collect();
-    okumalar_olustur(&c, kok, uyumlu_adaylar, lemma)
+    okumalar_olustur(&c, kok, uyumlu_adaylar, lemma, lemma_model, upos_model)
 }

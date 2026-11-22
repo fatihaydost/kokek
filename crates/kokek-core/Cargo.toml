@@ -3,17 +3,17 @@ name = "kokek-core"
 version = "0.1.0"
 edition = "2024"
 description = "Türkçe morfolojik çözümleyici çekirdeği: sıfır çalışma zamanı bağımlılığı"
-# `--no-default-features` derlemesinde yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü (Apache-2.0)
-# + MIT lisanslı `secim.bin` gömülür; `ud` özelliğindeki `lemma.bin`/`upos.bin`
-# ağırlıkları CC BY-SA 4.0 lisanslıdır, bkz. `NOTICE`.
-license = "(MIT OR Apache-2.0) AND CC-BY-SA-4.0"
+# Varsayılan derlemede (`default = []`) yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü
+# (`lexicon.kkl1`, Apache-2.0) + MIT lisanslı `secim.kkm1` gömülür; isteğe bağlı `ud`
+# özelliği CC BY-SA 4.0 lisanslı `lemma.kkm1`/`upos.kkm1` ağırlıklarını ekler, bkz. `NOTICE`.
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/fatihaydost/kokek"
 homepage = "https://fatihaydost.github.io/kokek/"
 keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]
 categories = ["text-processing", "algorithms"]
 
 [features]
-default = ["ud"]
+default = []
 ud = []
 train-hooks = []
 

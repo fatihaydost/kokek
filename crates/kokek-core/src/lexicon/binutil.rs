@@ -68,13 +68,6 @@ pub(crate) fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
 }
 
 #[inline]
-pub(crate) fn read_i16_le(buf: &[u8], off: usize) -> Option<i16> {
-    let end = off.checked_add(2)?;
-    let b: [u8; 2] = buf.get(off..end)?.try_into().ok()?;
-    Some(i16::from_le_bytes(b))
-}
-
-#[inline]
 pub(crate) fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
     let end = off.checked_add(4)?;
     let b: [u8; 4] = buf.get(off..end)?.try_into().ok()?;

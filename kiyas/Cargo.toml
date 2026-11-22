@@ -6,7 +6,7 @@ description = "Rakip kıyas düzeneği: kokek ve akana-core aynı girdide (bkz. 
 publish = false
 
 [dependencies]
-kokek = { path = ".." }
+kokek = { path = "..", features = ["ud"] }
 akana-core = "=0.11.0"
 
 [profile.release]
