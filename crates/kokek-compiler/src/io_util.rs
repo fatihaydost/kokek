@@ -47,6 +47,9 @@ pub fn pad_to_align(buf: &mut Vec<u8>, align: usize) {
 
 /// Computes the exact encoded byte length of an `Offset2L<block>` section for `n` items.
 pub fn offset_2l_byte_len(n: usize, block: usize) -> Option<usize> {
+    if block == 0 {
+        return None;
+    }
     let num_sb = if n == 0 { 0 } else { n.div_ceil(block) };
     let sb_bytes = num_sb.checked_add(1)?.checked_mul(4)?;
     let rel_bytes = n.checked_mul(2)?;
@@ -163,7 +166,7 @@ pub fn validate_offset_2l(
                 detail: "Offset2L rel_offsets[sb * block] must be 0",
             });
         }
-        let end_idx = (first_idx + block).min(n);
+        let end_idx = first_idx.saturating_add(block).min(n);
         for i in first_idx..end_idx {
             let rel =
                 read_u16_le(section, rel_base + i * 2).ok_or(CompilerError::InvalidLayout {
@@ -197,18 +200,21 @@ pub fn validate_offset_2l(
 /// O(1) range lookup `(start, end)` for item `i` (`0 <= i < n`) in a validated `Offset2L<block>`.
 #[inline]
 pub fn offset_2l_range(section: &[u8], n: usize, block: usize, i: usize) -> Option<(u32, u32)> {
-    if i >= n {
+    if block == 0 || i >= n {
         return None;
     }
     let num_sb = n.div_ceil(block);
-    let rel_base = (num_sb + 1) * 4;
+    let rel_base = num_sb.checked_add(1)?.checked_mul(4)?;
     let sb = i / block;
-    let base = read_u32_le(section, sb * 4)?;
-    let start = base.checked_add(u32::from(read_u16_le(section, rel_base + i * 2)?))?;
-    let end = if !(i + 1).is_multiple_of(block) && i + 1 < n {
-        base.checked_add(u32::from(read_u16_le(section, rel_base + (i + 1) * 2)?))?
+    let base = read_u32_le(section, sb.checked_mul(4)?)?;
+    let rel_i = read_u16_le(section, rel_base.checked_add(i.checked_mul(2)?)?)?;
+    let start = base.checked_add(u32::from(rel_i))?;
+    let next_i = i.checked_add(1)?;
+    let end = if !next_i.is_multiple_of(block) && next_i < n {
+        let rel_next = read_u16_le(section, rel_base.checked_add(next_i.checked_mul(2)?)?)?;
+        base.checked_add(u32::from(rel_next))?
     } else {
-        read_u32_le(section, (sb + 1) * 4)?
+        read_u32_le(section, sb.checked_add(1)?.checked_mul(4)?)?
     };
     Some((start, end))
 }
@@ -236,5 +242,14 @@ mod tests {
             }
             assert_eq!(offset_2l_range(&enc, n, 256, n), None);
         }
+    }
+
+    #[test]
+    fn offset_2l_rejects_overflow_and_zero_block() {
+        assert_eq!(offset_2l_byte_len(10, 0), None);
+        assert_eq!(offset_2l_byte_len(usize::MAX, 256), None);
+        assert_eq!(offset_2l_byte_len(usize::MAX / 2, 256), None);
+        assert_eq!(offset_2l_range(&[], 10, 0, 0), None);
+        assert_eq!(offset_2l_range(&[], usize::MAX, 256, usize::MAX - 1), None);
     }
 }

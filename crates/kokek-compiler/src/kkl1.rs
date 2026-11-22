@@ -3,7 +3,9 @@
 //! Implements `docs/specs/binary-formats.md` §3 and §6 byte-for-byte.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use crate::CompilerError;
@@ -174,6 +176,7 @@ pub struct Kkl1BuildOutput {
 }
 
 /// Compiles a Zemberek dictionary directory (`data/zemberek/`) into a byte-exact `KKL1` image.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn encode_kkl1_from_dir(
     zemberek_dir: &Path,
     opts: Kkl1Options,
@@ -744,9 +747,9 @@ impl<'a> Kkl1Reader<'a> {
             &bytes[off as usize..(off as usize) + (len as usize)]
         };
 
-        // Step 7 continued: verify exact byte lengths of fixed-width sections.
-        let check_len = |idx: usize, expected: usize, detail: &'static str| {
-            if sec(idx).len() != expected {
+        // Step 7 continued: verify exact byte lengths of fixed-width sections (32-bit safe).
+        let check_len = |idx: usize, expected: Option<usize>, detail: &'static str| {
+            if expected != Some(sec(idx).len()) {
                 Err(CompilerError::InvalidLayout {
                     format: "KKL1",
                     detail,
@@ -757,62 +760,62 @@ impl<'a> Kkl1Reader<'a> {
         };
         check_len(
             SEC_G_PREFIX2,
-            (NUM_PREFIX2_BUCKETS + 1) * 4,
+            (NUM_PREFIX2_BUCKETS + 1).checked_mul(4),
             "g_prefix2 byte length mismatch",
         )?;
         check_len(
             SEC_G_RECORDS,
-            stem_record_count as usize * 4,
+            (stem_record_count as usize).checked_mul(4),
             "g_records byte length mismatch",
         )?;
         check_len(
             SEC_A_PREFIX2,
-            (NUM_PREFIX2_BUCKETS + 1) * 4,
+            (NUM_PREFIX2_BUCKETS + 1).checked_mul(4),
             "a_prefix2 byte length mismatch",
         )?;
         check_len(
             SEC_A_TARGETS,
-            ascii_target_count as usize * 4,
+            (ascii_target_count as usize).checked_mul(4),
             "a_targets byte length mismatch",
         )?;
         check_len(
             SEC_ROOT_STEM_ID,
-            root_count as usize * 4,
+            (root_count as usize).checked_mul(4),
             "root_stem_id byte length mismatch",
         )?;
         check_len(
             SEC_ROOT_FLAGS,
-            root_count as usize * 2,
+            (root_count as usize).checked_mul(2),
             "root_flags byte length mismatch",
         )?;
         check_len(
             SEC_ROOT_POS,
-            root_count as usize,
+            Some(root_count as usize),
             "root_pos byte length mismatch",
         )?;
         check_len(
             SEC_EXTRA_HAM,
-            extra_ham_count as usize * 12,
+            (extra_ham_count as usize).checked_mul(12),
             "extra_ham byte length mismatch",
         )?;
         check_len(
             SEC_EXTRA_PRON,
-            extra_pron_count as usize * 12,
+            (extra_pron_count as usize).checked_mul(12),
             "extra_pron byte length mismatch",
         )?;
         check_len(
             SEC_EXTRA_COMP,
-            extra_comp_count as usize * 12,
+            (extra_comp_count as usize).checked_mul(12),
             "extra_comp byte length mismatch",
         )?;
         check_len(
             SEC_EXTRA_VSTEM,
-            extra_vstem_count as usize * 8,
+            (extra_vstem_count as usize).checked_mul(8),
             "extra_vstem byte length mismatch",
         )?;
         check_len(
             SEC_ABBREVIATIONS,
-            abbr_count as usize * 8,
+            (abbr_count as usize).checked_mul(8),
             "abbreviations byte length mismatch",
         )?;
 
@@ -1130,7 +1133,7 @@ impl<'a> Kkl1Reader<'a> {
                     };
                     if s.as_bytes() < pref_b {
                         prev = cur;
-                        delta <<= 1;
+                        delta = delta.saturating_mul(2);
                         cur = lo.saturating_add(delta);
                     } else {
                         break;
@@ -1195,6 +1198,9 @@ impl<'a> Kkl1Reader<'a> {
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
             let (s, e) = offset_2l_range(a_tgt_starts, a_count, KKL1_OFFSET_BLOCK, mid)?;
+            if s >= e {
+                return None;
+            }
             let first_sid = read_u32_le(a_targets, (s as usize) * 4)?;
             let first_str = self.stem_str(first_sid)?;
             match cmp_ascii_folded(first_str, ascii_stem) {
@@ -1293,7 +1299,7 @@ impl<'a> Kkl1Reader<'a> {
                 std::cmp::Ordering::Equal => {
                     let off = read_u32_le(s, mid * 12 + 4)? as usize;
                     let len = read_u16_le(s, mid * 12 + 8)? as usize;
-                    return self.string_pool.get(off..off + len);
+                    return self.string_pool.get(off..off.checked_add(len)?);
                 }
             }
         }
@@ -1405,7 +1411,7 @@ impl<'a> Kkl1Reader<'a> {
             let mid = lo + (hi - lo) / 2;
             let off = read_u32_le(s, mid * 8)? as usize;
             let len = read_u16_le(s, mid * 8 + 4)? as usize;
-            let entry = self.string_pool.get(off..off + len)?.as_bytes();
+            let entry = self.string_pool.get(off..off.checked_add(len)?)?.as_bytes();
             match entry.cmp(target) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
@@ -1415,5 +1421,58 @@ impl<'a> Kkl1Reader<'a> {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_kkl1_bytes() -> Vec<u8> {
+        let built = encode_kkl1_from_sources(&Kkl1Sources {
+            master_dict: "kitap\n",
+            non_tdk_dict: "",
+            proper_dict: "",
+            person_names_dict: "",
+            abbreviations_dict: "",
+            corpus_proper_dict: None,
+            dotted_abbreviations_txt: "dr\n",
+        })
+        .expect("encode minimal KKL1");
+        built.bytes
+    }
+
+    fn recompute_kkl1_crc(buf: &mut [u8]) {
+        let crc = crc32_update(crc32_update(0, &buf[0..16]), &buf[20..]);
+        buf[16..20].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn kkl1_reader_rejects_32bit_overflow_counts_without_panic() {
+        let base = minimal_kkl1_bytes();
+        assert!(Kkl1Reader::from_bytes(&base).is_ok());
+
+        // Offsets in header for counts multiplied by 4/8/12 in section length validation.
+        for (hdr_off, crafted_count) in [
+            (28usize, u32::MAX),    // stem_count
+            (32usize, 0x4000_0000), // stem_record_count (* 4 wraps to 0 on 32-bit)
+            (40usize, 0x4000_0000), // ascii_target_count (* 4 wraps to 0 on 32-bit)
+            (44usize, 0x2000_0000), // abbr_count (* 8 wraps to 0 on 32-bit)
+            (48usize, 0x2AAA_AAAB), // extra_ham_count (* 12 overflows on 32-bit)
+            (52usize, 0x2AAA_AAAB), // extra_pron_count (* 12 overflows on 32-bit)
+            (56usize, 0x2AAA_AAAB), // extra_comp_count (* 12 overflows on 32-bit)
+            (60usize, 0x2000_0000), // extra_vstem_count (* 8 wraps to 0 on 32-bit)
+        ] {
+            let mut bad = base.clone();
+            bad[hdr_off..hdr_off + 4].copy_from_slice(&crafted_count.to_le_bytes());
+            recompute_kkl1_crc(&mut bad);
+            assert!(
+                matches!(
+                    Kkl1Reader::from_bytes(&bad),
+                    Err(CompilerError::InvalidLayout { format: "KKL1", .. })
+                ),
+                "expected InvalidLayout for crafted header offset {hdr_off} count 0x{crafted_count:08x}"
+            );
+        }
     }
 }

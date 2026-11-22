@@ -3,21 +3,30 @@
 //! Usage:
 //!   kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]
 //!   kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>]
+//!   kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--manifest-prefix <prefix>] [--verify-accuracy]
 //!   kokek-compiler verify --kkl1 <file.kkl1>
-//!   kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos>
+//!   kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]
 
 #![forbid(unsafe_code)]
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kokek_compiler::hash::{hex_sha256, sha256};
-use kokek_compiler::kkl1::{Kkl1Options, Kkl1Reader, encode_kkl1_from_dir};
-use kokek_compiler::kkm1::{
-    Kkm1ScalarReader, Kkm1UposReader, ModelKind, QuantType, encode_kkm1, parse_legacy_bin,
+use kokek_compiler::kkl1::{
+    FLAG_INCLUDES_CORPUS_PROPER, Kkl1Options, Kkl1Reader, encode_kkl1_from_dir,
 };
+use kokek_compiler::kkm1::{
+    Kkm1ScalarReader, Kkm1UposReader, ModelKind, QuantAccuracyReport, QuantType, encode_kkm1,
+    parse_legacy_bin, verify_scalar_quant_accuracy, verify_upos_quant_accuracy,
+};
+
+const EXPECTED_FULL_KKL1_BYTES: usize = 1_799_760;
+const ACCURACY_GROUPS: usize = 2_000;
+const ACCURACY_SCALAR_CANDIDATES: usize = 4;
+const ACCURACY_FEATURES: usize = 40;
 
 fn usage() {
     eprintln!(
@@ -25,9 +34,69 @@ fn usage() {
          USAGE:\n  \
            kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]\n  \
            kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>]\n  \
+           kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--manifest-prefix <prefix>] [--verify-accuracy]\n  \
            kokek-compiler verify --kkl1 <file.kkl1>\n  \
-           kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos>"
+           kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]"
     );
+}
+
+fn check_accuracy_report(label: &str, rep: QuantAccuracyReport) -> Result<(), String> {
+    println!(
+        "ACCURACY {label}: groups={} top1={}/{} ({:.2}%) clear_margin={}/{} i32_vs_f32={:.2}% pearson_r={:.8} rms_err={:.6} max_err={:.6}",
+        rep.groups,
+        rep.top1_matches,
+        rep.groups,
+        rep.top1_agreement * 100.0,
+        rep.clear_margin_matches,
+        rep.clear_margin_groups,
+        rep.i32_vs_f32_top1_agreement * 100.0,
+        rep.pearson_r,
+        rep.score_rms_err,
+        rep.score_max_err,
+    );
+    if rep.pearson_r < 0.9999 {
+        return Err(format!(
+            "{label} quantization pearson_r {:.8} below 0.9999 threshold",
+            rep.pearson_r
+        ));
+    }
+    if rep.top1_agreement < 0.99 {
+        return Err(format!(
+            "{label} quantization top1_agreement {:.4} below 0.99 threshold",
+            rep.top1_agreement
+        ));
+    }
+    if rep.clear_margin_matches != rep.clear_margin_groups {
+        return Err(format!(
+            "{label} quantization lost clear-margin ranking: {}/{}",
+            rep.clear_margin_matches, rep.clear_margin_groups
+        ));
+    }
+    Ok(())
+}
+
+fn default_manifest_prefix(output_dir: &Path) -> String {
+    let raw = output_dir.to_string_lossy();
+    let trimmed = raw.trim_start_matches("./").trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed == "." {
+        String::new()
+    } else {
+        format!("{trimmed}/")
+    }
+}
+
+fn format_manifest_prefix(explicit: Option<&str>, output_dir: &Path) -> String {
+    match explicit {
+        Some(p) => {
+            let trimmed = p.trim_end_matches(['/', '\\']);
+            if trimmed.is_empty() || trimmed == "." {
+                String::new()
+            } else {
+                format!("{trimmed}/")
+            }
+        }
+        None => default_manifest_prefix(output_dir),
+    }
 }
 
 fn parse_kind(s: &str) -> Result<ModelKind, String> {
@@ -172,10 +241,159 @@ fn run() -> Result<(), String> {
             );
             Ok(())
         }
+        "build-all" => {
+            let mut data_dir = PathBuf::from("data");
+            let mut output_dir: Option<PathBuf> = None;
+            let mut manifest_prefix: Option<String> = None;
+            let mut verify_accuracy = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--data-dir" | "-d" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --data-dir")?;
+                        data_dir = PathBuf::from(val);
+                    }
+                    "--output-dir" | "-o" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --output-dir")?;
+                        output_dir = Some(PathBuf::from(val));
+                    }
+                    "--manifest-prefix" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --manifest-prefix")?;
+                        manifest_prefix = Some(val.clone());
+                    }
+                    "--verify-accuracy" => verify_accuracy = true,
+                    flag => return Err(format!("unknown build-all flag: {flag}")),
+                }
+                i += 1;
+            }
+            let out_dir = output_dir.unwrap_or_else(|| data_dir.clone());
+            fs::create_dir_all(&out_dir)
+                .map_err(|e| format!("create_dir_all {}: {e}", out_dir.display()))?;
+            let prefix = format_manifest_prefix(manifest_prefix.as_deref(), &out_dir);
+            let mut manifest_lines: Vec<String> = Vec::with_capacity(4);
+
+            // 1. Full 6-dict lexicon.kkl1 (flags = 0x0001, exact 1,799,760 B + CRC-32).
+            let zdir = data_dir.join("zemberek");
+            let kkl_built = encode_kkl1_from_dir(
+                &zdir,
+                Kkl1Options {
+                    include_corpus_proper: true,
+                },
+            )
+            .map_err(|e| format!("compile lexicon.kkl1 from {}: {e}", zdir.display()))?;
+            if kkl_built.header.flags != FLAG_INCLUDES_CORPUS_PROPER {
+                return Err(format!(
+                    "expected full KKL1 flags=0x{FLAG_INCLUDES_CORPUS_PROPER:04x}, got 0x{:04x}",
+                    kkl_built.header.flags
+                ));
+            }
+            if kkl_built.bytes.len() != EXPECTED_FULL_KKL1_BYTES {
+                return Err(format!(
+                    "expected full lexicon.kkl1 byte length {EXPECTED_FULL_KKL1_BYTES}, got {}",
+                    kkl_built.bytes.len()
+                ));
+            }
+            let kkl_reader = Kkl1Reader::from_bytes(&kkl_built.bytes).map_err(|e| e.to_string())?;
+            let kkl_out = out_dir.join("lexicon.kkl1");
+            fs::write(&kkl_out, &kkl_built.bytes)
+                .map_err(|e| format!("write {}: {e}", kkl_out.display()))?;
+            let kkl_sha = hex_sha256(&sha256(&kkl_built.bytes));
+            manifest_lines.push(format!("{kkl_sha}  {prefix}lexicon.kkl1"));
+            println!(
+                "KKL1 OK: {} bytes={} flags=0x{:04x} roots={} (verified={}) stems={} crc32=0x{:08x} sha256={}",
+                kkl_out.display(),
+                kkl_built.bytes.len(),
+                kkl_reader.header().flags,
+                kkl_reader.header().root_count,
+                kkl_reader.header().verified_root_count,
+                kkl_reader.header().stem_count,
+                kkl_reader.header().crc32,
+                kkl_sha,
+            );
+
+            // 2. All 3 I16Linear KKM1 models: secim.kkm1, lemma.kkm1, upos.kkm1.
+            for (src_name, dst_name, kind) in [
+                ("secim.bin", "secim.kkm1", ModelKind::Analysis),
+                ("lemma.bin", "lemma.kkm1", ModelKind::Lemma),
+                ("upos.bin", "upos.kkm1", ModelKind::Upos),
+            ] {
+                let src_path = data_dir.join(src_name);
+                let dst_path = out_dir.join(dst_name);
+                let raw =
+                    fs::read(&src_path).map_err(|e| format!("read {}: {e}", src_path.display()))?;
+                let entries = parse_legacy_bin(&raw).map_err(|e| e.to_string())?;
+                let schema = kind.canonical_schema_hash();
+                let built = encode_kkm1(&entries, kind, QuantType::I16Linear, schema)
+                    .map_err(|e| e.to_string())?;
+
+                match kind {
+                    ModelKind::Analysis | ModelKind::Lemma => {
+                        let reader = Kkm1ScalarReader::from_bytes(&built.bytes, kind, schema)
+                            .map_err(|e| e.to_string())?;
+                        if verify_accuracy {
+                            let rep = verify_scalar_quant_accuracy(
+                                &entries,
+                                &reader,
+                                ACCURACY_GROUPS,
+                                ACCURACY_SCALAR_CANDIDATES,
+                                ACCURACY_FEATURES,
+                            );
+                            check_accuracy_report(dst_name, rep)?;
+                        }
+                    }
+                    ModelKind::Upos => {
+                        let reader = Kkm1UposReader::from_bytes(&built.bytes, schema)
+                            .map_err(|e| e.to_string())?;
+                        if verify_accuracy {
+                            let rep = verify_upos_quant_accuracy(
+                                &entries,
+                                &reader,
+                                ACCURACY_GROUPS,
+                                ACCURACY_FEATURES,
+                            );
+                            check_accuracy_report(dst_name, rep)?;
+                        }
+                    }
+                }
+
+                fs::write(&dst_path, &built.bytes)
+                    .map_err(|e| format!("write {}: {e}", dst_path.display()))?;
+                let digest = hex_sha256(&sha256(&built.bytes));
+                manifest_lines.push(format!("{digest}  {prefix}{dst_name}"));
+                println!(
+                    "KKM1 OK: {} kind={:?} quant=I16Linear bytes={} entries={} scale={:.6e} max_err={:.6e} crc32=0x{:08x} sha256={}",
+                    dst_path.display(),
+                    kind,
+                    built.bytes.len(),
+                    built.header.entry_count,
+                    built.header.scale,
+                    built.stats.max_abs_err,
+                    built.header.crc32,
+                    digest,
+                );
+            }
+
+            // 3. Deterministic SHA-256 manifest.
+            let manifest_path = out_dir.join("BINARY.sha256");
+            let mut manifest_body = manifest_lines.join("\n");
+            manifest_body.push('\n');
+            fs::write(&manifest_path, manifest_body.as_bytes())
+                .map_err(|e| format!("write {}: {e}", manifest_path.display()))?;
+            println!(
+                "MANIFEST OK: {} ({} artifacts)",
+                manifest_path.display(),
+                manifest_lines.len()
+            );
+            Ok(())
+        }
         "verify" => {
             let mut kkl1_path: Option<PathBuf> = None;
             let mut kkm1_path: Option<PathBuf> = None;
             let mut kind: Option<ModelKind> = None;
+            let mut legacy_bin_path: Option<PathBuf> = None;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
@@ -191,6 +409,13 @@ fn run() -> Result<(), String> {
                         i += 1;
                         let val = rest.get(i).ok_or("missing value for --kind")?;
                         kind = Some(parse_kind(val)?);
+                    }
+                    "--verify-accuracy" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or("missing legacy .bin path for --verify-accuracy")?;
+                        legacy_bin_path = Some(PathBuf::from(val));
                     }
                     flag => return Err(format!("unknown verify flag: {flag}")),
                 }
@@ -212,6 +437,14 @@ fn run() -> Result<(), String> {
                 let kind = kind.ok_or("verify --kkm1 requires --kind <analysis|lemma|upos>")?;
                 let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
                 let schema = kind.canonical_schema_hash();
+                let ref_entries = match &legacy_bin_path {
+                    Some(ref_p) => {
+                        let raw = fs::read(ref_p)
+                            .map_err(|e| format!("read {}: {e}", ref_p.display()))?;
+                        Some(parse_legacy_bin(&raw).map_err(|e| e.to_string())?)
+                    }
+                    None => None,
+                };
                 match kind {
                     ModelKind::Analysis | ModelKind::Lemma => {
                         let r = Kkm1ScalarReader::from_bytes(&data, kind, schema)
@@ -224,6 +457,16 @@ fn run() -> Result<(), String> {
                             r.header().entry_count,
                             r.header().crc32,
                         );
+                        if let Some(ref entries) = ref_entries {
+                            let rep = verify_scalar_quant_accuracy(
+                                entries,
+                                &r,
+                                ACCURACY_GROUPS,
+                                ACCURACY_SCALAR_CANDIDATES,
+                                ACCURACY_FEATURES,
+                            );
+                            check_accuracy_report(kind.name(), rep)?;
+                        }
                     }
                     ModelKind::Upos => {
                         let r =
@@ -236,6 +479,15 @@ fn run() -> Result<(), String> {
                             r.subheader().posting_count,
                             r.header().crc32,
                         );
+                        if let Some(ref entries) = ref_entries {
+                            let rep = verify_upos_quant_accuracy(
+                                entries,
+                                &r,
+                                ACCURACY_GROUPS,
+                                ACCURACY_FEATURES,
+                            );
+                            check_accuracy_report(kind.name(), rep)?;
+                        }
                     }
                 }
                 Ok(())

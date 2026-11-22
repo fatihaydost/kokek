@@ -1,0 +1,160 @@
+//! Turkish case conversion, circumflex stripping, ASCII folding, and surface helpers.
+
+/// Türkçe küçük harfe çevirir (I → ı, İ → i); şapkaları korur. Harf sayısı değişmez.
+pub fn kucult(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'I' => 'ı',
+            'İ' => 'i',
+            c => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect()
+}
+
+pub fn sapkali_mi(c: char) -> bool {
+    matches!(c, 'â' | 'î' | 'û')
+}
+
+/// Küçük harfli metnin şapkalarını atar (â → a). Harf sayısı değişmez.
+pub fn sapkasiz(s: &str) -> String {
+    s.chars().map(sapkasiz_harf).collect()
+}
+
+pub fn sapkasiz_harf(c: char) -> char {
+    match c {
+        'â' => 'a',
+        'î' => 'i',
+        'û' => 'u',
+        c => c,
+    }
+}
+
+/// Türkçe veya şapkalı küçük harfi ASCII karşılığına katlar (`ç→c, ğ→g, ı→i, ö→o, ş→s, ü→u`).
+#[inline]
+pub fn ascii_harf(c: char) -> char {
+    match c {
+        'ç' => 'c',
+        'ğ' => 'g',
+        'ı' | 'î' => 'i',
+        'ö' => 'o',
+        'ş' => 's',
+        'ü' | 'û' => 'u',
+        'â' => 'a',
+        c => c,
+    }
+}
+
+/// Metni küçük harfe çevirip Türkçe özel ve şapkalı harfleri ASCII karşılıklarına katlar.
+pub fn ascii_katla(s: &str) -> String {
+    if s.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return s.to_string();
+    }
+    kucult(s).chars().map(ascii_harf).collect()
+}
+
+/// Esnek çözümleme için girdiyi küçültür: açıkça yazılmış Türkçe harfleri (`ç, ğ, ı, ö, ş, ü`)
+/// korur, ancak ASCII büyük `I` harfini belirsiz `i` olarak indirger ve şapkaları atar.
+pub fn esnek_kucult(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'I' | 'İ' => 'i',
+            c => sapkasiz_harf(c.to_lowercase().next().unwrap_or(c)),
+        })
+        .collect()
+}
+
+/// `esnek_kucult` çıktısındaki dilimin gerçek Türkçe yüzeyle uyumlu olup olmadığını denetler:
+/// ASCII harfler Türkçe karşılıklarıyla eşleşebilir, açıkça yazılmış Türkçe harfler ise birebir tutmalıdır.
+#[inline]
+pub fn esnek_uyumlu(esnek: &str, gercek: &str) -> bool {
+    let mut esnek_harfler = esnek.chars();
+    let mut gercek_harfler = gercek.chars();
+    loop {
+        match (esnek_harfler.next(), gercek_harfler.next()) {
+            (None, None) => return true,
+            (Some(eh), Some(gh)) if eh == gh || (eh.is_ascii() && eh == ascii_harf(gh)) => {}
+            _ => return false,
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn turkce_buyut_harf(c: char) -> char {
+    match c {
+        'i' => 'İ',
+        'ı' => 'I',
+        'ç' => 'Ç',
+        'ğ' => 'Ğ',
+        'ö' => 'Ö',
+        'ş' => 'Ş',
+        'ü' => 'Ü',
+        c => c.to_ascii_uppercase(),
+    }
+}
+
+#[inline]
+pub(crate) fn turkce_harf_mi(c: char) -> bool {
+    matches!(
+        c,
+        'ç' | 'Ç'
+            | 'ğ'
+            | 'Ğ'
+            | 'ı'
+            | 'İ'
+            | 'ö'
+            | 'Ö'
+            | 'ş'
+            | 'Ş'
+            | 'ü'
+            | 'Ü'
+            | 'â'
+            | 'Â'
+            | 'î'
+            | 'Î'
+            | 'û'
+            | 'Û'
+    )
+}
+
+pub(crate) fn cumle_turkce_harfli(kelimeler: &[&str]) -> bool {
+    kelimeler.iter().any(|w| w.chars().any(turkce_harf_mi))
+}
+
+#[inline]
+pub(crate) fn ascii_katlanabilir_mi(kelime: &str) -> bool {
+    kelime.bytes().any(|b| {
+        matches!(
+            b.to_ascii_lowercase(),
+            b'c' | b'g' | b'i' | b'o' | b's' | b'u'
+        )
+    })
+}
+
+#[inline]
+pub(crate) fn kesme_mi(c: char) -> bool {
+    matches!(c, '\'' | '’')
+}
+
+/// Harfler arasındaki `-` karakterlerini kaldırır (`e-postalar` → `epostalar`); kaldırılan tire yoksa `None`.
+pub(crate) fn harf_arasi_tiresiz(kelime: &str) -> Option<String> {
+    if !kelime.contains('-') {
+        return None;
+    }
+    let harfler: Vec<char> = kelime.chars().collect();
+    let mut cikti = String::with_capacity(kelime.len());
+    let mut silindi = false;
+    for (i, &c) in harfler.iter().enumerate() {
+        let harf_arasi = c == '-'
+            && i > 0
+            && harfler[i - 1].is_alphabetic()
+            && harfler.get(i + 1).copied().is_some_and(char::is_alphabetic);
+        if harf_arasi {
+            silindi = true;
+        } else {
+            cikti.push(c);
+        }
+    }
+    silindi.then_some(cikti)
+}

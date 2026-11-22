@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::sozluk::Tur;
+use crate::lexicon::Tur;
 
 /// Part-of-speech type alias used by [`KokekError::UnknownRoot`] (promoted to the English `Pos`
 /// enum in Slice S6).

@@ -33,7 +33,7 @@ use kokek_compiler::kkl1::{
 };
 use kokek_compiler::kkm1::{
     KKM1_MAGIC, KKM1_SCALAR_REL_OFF, Kkm1ScalarReader, Kkm1UposReader, ModelKind, QuantType,
-    encode_kkm1, parse_legacy_bin,
+    encode_kkm1, parse_legacy_bin, verify_scalar_quant_accuracy, verify_upos_quant_accuracy,
 };
 use kokek_core::secim::{Model, UposModel};
 use kokek_core::sozluk::{FiilGovde, Kok, Sozluk, Tur, ZamirTur};
@@ -804,6 +804,233 @@ fn cli_compiles_and_verifies_in_temp_dir_without_touching_data() {
     assert_eq!(fs::metadata(&kkl1_out).expect("meta").len(), 1_799_760);
     assert_eq!(fs::metadata(&secim_out).expect("meta").len(), 1_450_824);
     assert_eq!(fs::metadata(&upos_out).expect("meta").len(), 1_022_104);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn kkm1_i16_quantization_preserves_model_rankings_and_score_correlation() {
+    let data_dir = workspace_root().join("data");
+
+    // Read-only ranking & correlation check on scalar models (secim & lemma).
+    for (bin_name, kkm_name, kind, schema) in [
+        (
+            "secim.bin",
+            "secim.kkm1",
+            ModelKind::Analysis,
+            ANALYSIS_SCHEMA_HASH,
+        ),
+        (
+            "lemma.bin",
+            "lemma.kkm1",
+            ModelKind::Lemma,
+            LEMMA_SCHEMA_HASH,
+        ),
+    ] {
+        let raw_bin = fs::read(data_dir.join(bin_name)).expect("read legacy bin");
+        let entries = parse_legacy_bin(&raw_bin).expect("parse legacy bin");
+        let raw_kkm = fs::read(data_dir.join(kkm_name)).expect("read production kkm1");
+        let reader =
+            Kkm1ScalarReader::from_bytes(&raw_kkm, kind, schema).expect("validate production kkm1");
+
+        let rep = verify_scalar_quant_accuracy(&entries, &reader, 2_000, 4, 40);
+        assert!(
+            rep.pearson_r >= 0.999_999,
+            "{kkm_name} pearson_r={:.9}",
+            rep.pearson_r
+        );
+        assert!(
+            rep.top1_agreement >= 0.995,
+            "{kkm_name} top1={}/{}",
+            rep.top1_matches,
+            rep.groups
+        );
+        assert_eq!(
+            rep.clear_margin_matches, rep.clear_margin_groups,
+            "{kkm_name} clear-margin mismatch"
+        );
+        assert!(
+            (rep.i32_vs_f32_top1_agreement - 1.0).abs() < 1e-12,
+            "{kkm_name} i32 vs f32 argmax diverged: {}",
+            rep.i32_vs_f32_top1_agreement
+        );
+        assert!(
+            rep.score_rms_err < 0.005,
+            "{kkm_name} rms_err={}",
+            rep.score_rms_err
+        );
+        assert!(
+            rep.score_max_err < 0.02,
+            "{kkm_name} max_err={}",
+            rep.score_max_err
+        );
+    }
+
+    // Read-only ranking & correlation check on grouped UPOS model.
+    let upos_bin = fs::read(data_dir.join("upos.bin")).expect("read upos.bin");
+    let upos_entries = parse_legacy_bin(&upos_bin).expect("parse upos.bin");
+    let upos_kkm = fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
+    let ureader = Kkm1UposReader::from_bytes(&upos_kkm, UPOS_SCHEMA_HASH).expect("validate upos");
+
+    let urep = verify_upos_quant_accuracy(&upos_entries, &ureader, 2_000, 40);
+    assert!(
+        urep.pearson_r >= 0.999_999,
+        "upos.kkm1 pearson_r={:.9}",
+        urep.pearson_r
+    );
+    assert!(
+        urep.top1_agreement >= 0.995,
+        "upos.kkm1 top1={}/{}",
+        urep.top1_matches,
+        urep.groups
+    );
+    assert_eq!(
+        urep.clear_margin_matches, urep.clear_margin_groups,
+        "upos.kkm1 clear-margin mismatch"
+    );
+    assert!(
+        (urep.i32_vs_f32_top1_agreement - 1.0).abs() < 1e-12,
+        "upos.kkm1 i32 vs f32 argmax diverged: {}",
+        urep.i32_vs_f32_top1_agreement
+    );
+    assert!(
+        urep.score_rms_err < 0.005,
+        "upos.kkm1 rms_err={}",
+        urep.score_rms_err
+    );
+    assert!(
+        urep.score_max_err < 0.02,
+        "upos.kkm1 max_err={}",
+        urep.score_max_err
+    );
+}
+
+#[test]
+fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
+    let root = workspace_root();
+    let manifest_path = root.join("data/BINARY.sha256");
+    let manifest = fs::read_to_string(&manifest_path).expect("read data/BINARY.sha256");
+    let lines: Vec<&str> = manifest.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        lines.len(),
+        4,
+        "data/BINARY.sha256 must list all 4 binary artifacts"
+    );
+
+    let expected_paths = [
+        "data/lexicon.kkl1",
+        "data/secim.kkm1",
+        "data/lemma.kkm1",
+        "data/upos.kkm1",
+    ];
+    for (line, exp_rel) in lines.iter().zip(expected_paths.iter()) {
+        let mut parts = line.split_whitespace();
+        let exp_hex = parts.next().expect("sha256 hex");
+        let rel = parts.next().expect("relative path");
+        assert_eq!(rel, *exp_rel);
+        let bytes = fs::read(root.join(rel)).expect("read binary artifact");
+        assert_eq!(
+            hex_sha256(&sha256(&bytes)),
+            exp_hex,
+            "SHA-256 mismatch for {rel}"
+        );
+    }
+
+    let kkl_bytes = fs::read(root.join("data/lexicon.kkl1")).expect("read lexicon.kkl1");
+    assert_eq!(kkl_bytes.len(), 1_799_760);
+    let kkl = Kkl1Reader::from_bytes(&kkl_bytes).expect("validate lexicon.kkl1");
+    assert_eq!(kkl.header().flags, FLAG_INCLUDES_CORPUS_PROPER);
+    assert_eq!(kkl.header().root_count, 66_770);
+    assert_eq!(kkl.header().verified_root_count, 40_080);
+
+    let secim_bytes = fs::read(root.join("data/secim.kkm1")).expect("read secim.kkm1");
+    assert_eq!(secim_bytes.len(), 1_450_824);
+    let secim =
+        Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
+            .expect("validate secim.kkm1");
+    assert_eq!(secim.header().quant_type, QuantType::I16Linear);
+    assert_eq!(secim.header().entry_count, 164_452);
+
+    let lemma_bytes = fs::read(root.join("data/lemma.kkm1")).expect("read lemma.kkm1");
+    assert_eq!(lemma_bytes.len(), 1_074_296);
+    let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
+        .expect("validate lemma.kkm1");
+    assert_eq!(lemma.header().quant_type, QuantType::I16Linear);
+    assert_eq!(lemma.header().entry_count, 117_386);
+
+    let upos_bytes = fs::read(root.join("data/upos.kkm1")).expect("read upos.kkm1");
+    assert_eq!(upos_bytes.len(), 1_022_104);
+    let upos =
+        Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
+    assert_eq!(upos.header().quant_type, QuantType::I16Linear);
+    assert_eq!(upos.header().entry_count, 65_800);
+    assert_eq!(upos.subheader().posting_count, 120_160);
+}
+
+#[test]
+fn cli_build_all_is_deterministic_across_two_runs_and_matches_data() {
+    let bin = env!("CARGO_BIN_EXE_kokek-compiler");
+    let data_dir = workspace_root().join("data");
+    let tmp = std::env::temp_dir().join(format!("kokek-compiler-build-all-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let run1 = tmp.join("run1");
+    let run2 = tmp.join("run2");
+
+    let st1 = Command::new(bin)
+        .args(["build-all", "--data-dir"])
+        .arg(&data_dir)
+        .arg("--output-dir")
+        .arg(&run1)
+        .args(["--manifest-prefix", "data", "--verify-accuracy"])
+        .status()
+        .expect("run build-all 1");
+    assert!(st1.success());
+
+    let st2 = Command::new(bin)
+        .args(["build-all", "--data-dir"])
+        .arg(&data_dir)
+        .arg("--output-dir")
+        .arg(&run2)
+        .args(["--manifest-prefix", "data"])
+        .status()
+        .expect("run build-all 2");
+    assert!(st2.success());
+
+    for name in [
+        "lexicon.kkl1",
+        "secim.kkm1",
+        "lemma.kkm1",
+        "upos.kkm1",
+        "BINARY.sha256",
+    ] {
+        let b1 = fs::read(run1.join(name)).expect("read run1");
+        let b2 = fs::read(run2.join(name)).expect("read run2");
+        let prod = fs::read(data_dir.join(name)).expect("read prod data");
+        assert_eq!(b1, b2, "non-deterministic build-all output for {name}");
+        assert_eq!(
+            b1, prod,
+            "production data/{name} differs from fresh build-all"
+        );
+    }
+
+    // Also exercise `verify --verify-accuracy` CLI flag on scalar and UPOS models.
+    let st3 = Command::new(bin)
+        .args(["verify", "--kkm1"])
+        .arg(run1.join("secim.kkm1"))
+        .args(["--kind", "analysis", "--verify-accuracy"])
+        .arg(data_dir.join("secim.bin"))
+        .status()
+        .expect("verify secim accuracy");
+    assert!(st3.success());
+
+    let st4 = Command::new(bin)
+        .args(["verify", "--kkm1"])
+        .arg(run1.join("upos.kkm1"))
+        .args(["--kind", "upos", "--verify-accuracy"])
+        .arg(data_dir.join("upos.bin"))
+        .status()
+        .expect("verify upos accuracy");
+    assert!(st4.success());
 
     let _ = fs::remove_dir_all(&tmp);
 }

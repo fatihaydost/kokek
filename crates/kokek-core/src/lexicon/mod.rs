@@ -1,11 +1,12 @@
-//! Kök sözlüğü: Zemberek `.dict` dosyalarından isim kökleri ve gövde biçimleri.
+//! Kök sözlüğü: Zemberek `.dict` dosyalarından kökler ve gövde biçimleri.
 //!
 //! Biçim: `kelime [P:Noun, Prop; A:Voicing, LastVowelDrop]`. Öznitelik çıkarımı Zemberek'in
 //! `TurkishDictionaryLoader.inferMorphemicAttributes` kuralıyla aynıdır.
 
-use crate::ses::{ascii_katla, kucult, sapkasiz, unlu_mu};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+
+use crate::phonology::{ascii_katla, kisaltma_okunusu, kucult, sapkasiz, sert_durak, unlu_mu};
 
 /// Kısa anahtarlar için hızlı, kriptografik olmayan hash (rustc'nin FxHash'i). Sözlük
 /// anahtarları dışarıdan seçilmediği için SipHash'in saldırı direncine gerek yok.
@@ -40,14 +41,46 @@ impl FxHasher {
 
 pub type HizliMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
+#[inline]
+pub(crate) fn fx(s: &str) -> u64 {
+    let mut x = FxHasher::default();
+    x.write(s.as_bytes());
+    x.finish()
+}
+
+#[inline]
+pub(crate) fn tur_no(t: Tur) -> u64 {
+    match t {
+        Tur::Isim => 1,
+        Tur::OzelIsim => 2,
+        Tur::Kisaltma => 3,
+        Tur::Zamir(ZamirTur::Kisi) => 4,
+        Tur::Fiil => 5,
+        Tur::Sifat => 6,
+        Tur::Sayi => 7,
+        Tur::Zarf => 8,
+        Tur::Edat => 9,
+        Tur::Soru => 10,
+        Tur::Baglac => 11,
+        Tur::Unlem => 12,
+        Tur::Belirleyici => 13,
+        Tur::Ikileme => 14,
+        Tur::Zamir(ZamirTur::Isaret) => 15,
+        Tur::Zamir(ZamirTur::Donus) => 16,
+        Tur::Zamir(ZamirTur::Soru) => 17,
+        Tur::Zamir(ZamirTur::Miktar) => 18,
+        Tur::Zamir(ZamirTur::Diger) => 19,
+    }
+}
+
 // Zemberek `TurkishDictionaryLoader.DEFAULT_DICTIONARY_RESOURCES` ile aynı liste.
 const DOSYALAR: [&str; 6] = [
-    include_str!("../../../data/zemberek/master-dictionary.dict"),
-    include_str!("../../../data/zemberek/non-tdk.dict"),
-    include_str!("../../../data/zemberek/proper.dict"),
-    include_str!("../../../data/zemberek/person-names.dict"),
-    include_str!("../../../data/zemberek/proper-from-corpus.dict"),
-    include_str!("../../../data/zemberek/abbreviations.dict"),
+    include_str!("../../../../data/zemberek/master-dictionary.dict"),
+    include_str!("../../../../data/zemberek/non-tdk.dict"),
+    include_str!("../../../../data/zemberek/proper.dict"),
+    include_str!("../../../../data/zemberek/person-names.dict"),
+    include_str!("../../../../data/zemberek/proper-from-corpus.dict"),
+    include_str!("../../../../data/zemberek/abbreviations.dict"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,50 +206,6 @@ pub struct Sozluk {
     pub derlem_ozel_araligi: std::ops::Range<usize>,
 }
 
-/// Zemberek `TurkishAlphabet.stopConsonants`: kendiliğinden yumuşayan son harfler.
-fn sert_durak(c: char) -> bool {
-    matches!(c, 'ç' | 'k' | 'p' | 't')
-}
-
-/// Zemberek `TurkishSyllableExtractor.STRICT`: sondan hece hece ayırır; ayrılamazsa `false`
-/// (iki ünsüzle biten `kart`, başı iki ünsüz `tren`, `url`).
-fn hecelenir(k: &str) -> bool {
-    let h: Vec<char> = k.chars().collect();
-    let u = |i: usize| unlu_mu(h[i]);
-    let mut son = h.len();
-    while son > 0 {
-        let n = if u(son - 1) {
-            if son == 1 || u(son - 2) {
-                1
-            } else if son == 2 {
-                2
-            } else if !u(son - 3) && son == 3 {
-                3
-            } else {
-                2
-            }
-        } else if son == 1 {
-            return false;
-        } else if u(son - 2) {
-            if son == 2 || u(son - 3) {
-                2
-            } else if son == 3 || u(son - 4) {
-                3
-            } else if son == 4 {
-                return false;
-            } else {
-                3
-            }
-        } else {
-            // STRICT: iki ünsüzle biten hece yok.
-            return false;
-        };
-        son -= n;
-    }
-    true
-}
-
-/// Satırı çözer; isim değilse `None`.
 /// Sözlükte olmayan kelime için geçici özel isim kökü (Zemberek `tryWordWithApostrophe`):
 /// okunuşunda ünlü yoksa harf harf okunur (FP → fepe).
 pub fn ozel_isim(on: &str) -> Option<Kok> {
@@ -379,48 +368,6 @@ fn satir(s: &str) -> Option<Kok> {
     })
 }
 
-/// Zemberek `PronunciationGuesser.guessForAbbreviation`: hecelenemeyen, kısa ya da iki ünsüzle
-/// başlayan kısaltma harf harf okunur (TBMM → tebememe, Url → urele), gerisi yazıldığı gibi (Tübitak).
-fn kisaltma_okunusu(k: &str) -> String {
-    let h: Vec<char> = k.chars().collect();
-    let harf_harf = !hecelenir(k) || h.len() < 3 || (!unlu_mu(h[0]) && !unlu_mu(h[1]));
-    if !harf_harf {
-        return k.replace('w', "v").replace('q', "k").replace('x', "ks");
-    }
-    h.iter()
-        .enumerate()
-        .map(|(i, &c)| match c {
-            // Zemberek: kısaltmaların çoğu sondaki k'yı "ka" okur (AK → aka, BJK → bejeka).
-            'k' if i == h.len() - 1 => "ka".to_string(),
-            'b' => "be".to_string(),
-            'c' => "ce".to_string(),
-            'ç' => "çe".to_string(),
-            'd' => "de".to_string(),
-            'f' => "fe".to_string(),
-            'g' => "ge".to_string(),
-            'ğ' => "yumuşakge".to_string(),
-            'h' => "he".to_string(),
-            'j' => "je".to_string(),
-            'k' => "ke".to_string(),
-            'l' => "le".to_string(),
-            'm' => "me".to_string(),
-            'n' => "ne".to_string(),
-            'p' => "pe".to_string(),
-            'r' => "re".to_string(),
-            's' => "se".to_string(),
-            'ş' => "şe".to_string(),
-            't' => "te".to_string(),
-            'v' => "ve".to_string(),
-            'y' => "ye".to_string(),
-            'z' => "ze".to_string(),
-            'w' => "dabılyu".to_string(),
-            'q' => "kü".to_string(),
-            'x' => "iks".to_string(),
-            c => c.to_string(),
-        })
-        .collect()
-}
-
 /// Zemberek `specialRoots` içindeki son ünlüsü düşen kökler.
 fn son_unlu_duser(k: &Kok) -> bool {
     matches!(
@@ -461,7 +408,7 @@ fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
     )];
     let mut h: Vec<char> = k.kok.chars().collect();
     let n = h.len();
-    if oz.yumusama {
+    if oz.yumusama && n > 0 {
         let onceki = if n >= 2 { h[n - 2] } else { ' ' };
         h[n - 1] = match h[n - 1] {
             'p' => 'b',
@@ -490,6 +437,9 @@ fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
     let mut h: Vec<char> = kok.chars().collect();
     if oz.yumusama {
         let n = h.len();
+        if n == 0 {
+            return None;
+        }
         let onceki = if n >= 2 { h[n - 2] } else { ' ' };
         h[n - 1] = match h[n - 1] {
             'p' => 'b',
@@ -550,8 +500,8 @@ impl Sozluk {
                 .get(&k.kok)
                 .is_some_and(|gs| gs.iter().any(|g| self.kokler[g.kok] == k));
             if !zaten_var {
-                let karma = crate::secim::fx(&k.kok);
-                let bit = 1u32 << crate::secim::tur_no(k.tur);
+                let karma = fx(&k.kok);
+                let bit = 1u32 << tur_no(k.tur);
                 *self.ek_kok_turleri.entry(karma).or_insert(0) |= bit;
                 self.kok_yerlestir(k);
                 eklenen += 1;
@@ -709,22 +659,5 @@ mod testler {
         assert!(satir("gitmek [A:Voicing]").unwrap().oz.aorist_a);
         assert!(!satir("riayet [A:NoVoicing]").unwrap().oz.yumusama);
         assert_eq!(satir("Abad [P: Noun,Prop]").unwrap().tur, Tur::OzelIsim);
-    }
-}
-
-#[cfg(test)]
-mod hece_testleri {
-    use super::*;
-
-    #[test]
-    fn hece_ve_kisaltma() {
-        assert!(hecelenir("kitap"));
-        assert!(hecelenir("tübitak"));
-        assert!(!hecelenir("kart"));
-        assert!(!hecelenir("url"));
-        assert!(!hecelenir("tren"));
-        assert_eq!(kisaltma_okunusu("url"), "urele");
-        assert_eq!(kisaltma_okunusu("tübitak"), "tübitak");
-        assert_eq!(kisaltma_okunusu("tbmm"), "tebememe");
     }
 }

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use crate::ses::kucult;
+use crate::phonology::{kesme_mi, kucult};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParcaTuru {
@@ -24,6 +24,54 @@ pub struct Parca<'a> {
     pub tur: ParcaTuru,
 }
 
+/// Artan UTF-8 bayt konumlarını tek geçişte karakter konumuna çeviren hafif imleç (`O(1)` ek bellek).
+/// Python ve WebAssembly bağlayıcıları arasında ortak kullanılır.
+#[derive(Clone, Copy, Debug)]
+pub struct ByteCharCursor<'a> {
+    text: &'a str,
+    byte: usize,
+    char_idx: usize,
+}
+
+impl<'a> ByteCharCursor<'a> {
+    #[inline]
+    pub const fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            byte: 0,
+            char_idx: 0,
+        }
+    }
+
+    #[inline]
+    pub fn byte_to_char(&mut self, target_byte: usize) -> usize {
+        let clamped = target_byte.min(self.text.len());
+        if clamped < self.byte {
+            self.byte = 0;
+            self.char_idx = 0;
+        }
+        if clamped > self.byte {
+            if let Some(slice) = self.text.get(self.byte..clamped) {
+                self.char_idx += slice.chars().count();
+                self.byte = clamped;
+            } else {
+                // Fallback if `clamped` falls mid-UTF-8 code point: never panics.
+                self.char_idx = self
+                    .text
+                    .char_indices()
+                    .take_while(|&(i, _)| i < clamped)
+                    .count();
+                self.byte = self
+                    .text
+                    .char_indices()
+                    .find(|&(i, _)| i >= clamped)
+                    .map_or(self.text.len(), |(i, _)| i);
+            }
+        }
+        self.char_idx
+    }
+}
+
 struct KisaltmaTablosu {
     hepsi: HashSet<String>,
     /// Küçük harfle yazıldığında gerçek Türkçe kelime ya da emir fiiliyle çakışanlar (`bul`, `öl`, `kim`…).
@@ -33,13 +81,14 @@ struct KisaltmaTablosu {
 fn kisaltma_tablosu() -> &'static KisaltmaTablosu {
     static TABLO: OnceLock<KisaltmaTablosu> = OnceLock::new();
     TABLO.get_or_init(|| {
-        let hepsi: HashSet<String> = include_str!("../../../data/zemberek/noktali-kisaltmalar.txt")
-            .lines()
-            .filter(|s| !s.is_empty())
-            .map(kucult)
-            .collect();
+        let hepsi: HashSet<String> =
+            include_str!("../../../../data/zemberek/noktali-kisaltmalar.txt")
+                .lines()
+                .filter(|s| !s.is_empty())
+                .map(kucult)
+                .collect();
         let mut cakisan = HashSet::new();
-        for satir in include_str!("../../../data/zemberek/master-dictionary.dict").lines() {
+        for satir in include_str!("../../../../data/zemberek/master-dictionary.dict").lines() {
             let s = satir.trim();
             if s.is_empty() || s.starts_with('#') {
                 continue;
@@ -84,10 +133,6 @@ fn nokta_dizisi_mi(s: &str) -> bool {
     s.contains('.')
         && s.split('.')
             .all(|p| p.chars().count() == 1 && p.chars().all(char::is_uppercase))
-}
-
-fn kesme_mi(c: char) -> bool {
-    matches!(c, '\'' | '’')
 }
 
 /// `i`'de başlayan boşluksuz öbek URL/e-posta ise bitiş konumu.
@@ -299,6 +344,25 @@ mod testler {
 
     fn t(m: &str) -> Vec<&str> {
         parcalar(m).iter().map(|p| p.metin).collect()
+    }
+
+    #[test]
+    fn byte_char_cursor_monotonic_and_rewind() {
+        let text = "İstanbul'dan önemli örnekler!";
+        let mut cur = ByteCharCursor::new(text);
+        let spans = parcalar(text);
+        for span in &spans {
+            let start = cur.byte_to_char(span.bas);
+            let end = cur.byte_to_char(span.son);
+            let expected_start = text[..span.bas].chars().count();
+            let expected_end = text[..span.son].chars().count();
+            assert_eq!(start, expected_start);
+            assert_eq!(end, expected_end);
+        }
+        // Rewind and out-of-bounds / mid-codepoint offsets never panic.
+        assert_eq!(cur.byte_to_char(0), 0);
+        assert_eq!(cur.byte_to_char(1), 1); // mid-'İ'
+        assert_eq!(cur.byte_to_char(text.len() + 99), text.chars().count());
     }
 
     #[test]

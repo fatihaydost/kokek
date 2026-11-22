@@ -4,7 +4,12 @@
 //! agreement durumları (A3sg, Pnon gibi boş ekler) yüzeyde görünmediği için birleştirildi;
 //! koşullar Zemberek'teki kök listeleriyle aynıdır.
 
-use crate::sozluk::{FiilGovde, Kok, Tur, ZamirTur};
+pub(crate) mod transition;
+
+pub use transition::{Analiz, Ek};
+pub(crate) use transition::{ek_son_turu, gecis_ilerlet};
+
+use crate::lexicon::{FiilGovde, Kok, Tur, ZamirTur};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Durum {

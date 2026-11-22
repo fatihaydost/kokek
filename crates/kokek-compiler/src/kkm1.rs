@@ -747,7 +747,13 @@ impl<'a> Kkm1ScalarReader<'a> {
                     format: "KKM1",
                     detail: "total byte length overflow",
                 })?;
-        let expected_padded_len = expected_len.next_multiple_of(8);
+        let expected_padded_len =
+            expected_len
+                .checked_next_multiple_of(8)
+                .ok_or(CompilerError::InvalidLayout {
+                    format: "KKM1",
+                    detail: "total padded byte length overflow",
+                })?;
         if bytes.len() < expected_padded_len {
             return Err(CompilerError::TruncatedData {
                 format: "KKM1",
@@ -901,10 +907,12 @@ impl<'a> Kkm1UposReader<'a> {
 
         let m = header.entry_count as usize;
         let p = posting_count as usize;
-        let entries_bytes = (m + 1).checked_mul(8).ok_or(CompilerError::InvalidLayout {
-            format: "KKM1",
-            detail: "UPOS entries size overflow",
-        })?;
+        let entries_bytes = m.checked_add(1).and_then(|v| v.checked_mul(8)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKM1",
+                detail: "UPOS entries size overflow",
+            },
+        )?;
         let weights_off = KKM1_UPOS_ENTRIES_OFF.checked_add(entries_bytes).ok_or(
             CompilerError::InvalidLayout {
                 format: "KKM1",
@@ -934,7 +942,13 @@ impl<'a> Kkm1UposReader<'a> {
                 format: "KKM1",
                 detail: "UPOS total length overflow",
             })?;
-        let expected_padded_len = expected_len.next_multiple_of(8);
+        let expected_padded_len =
+            expected_len
+                .checked_next_multiple_of(8)
+                .ok_or(CompilerError::InvalidLayout {
+                    format: "KKM1",
+                    detail: "total padded byte length overflow",
+                })?;
 
         if bytes.len() < expected_padded_len {
             return Err(CompilerError::TruncatedData {
@@ -1045,7 +1059,9 @@ impl<'a> Kkm1UposReader<'a> {
                     read_u64_le(self.bytes, KKM1_UPOS_ENTRIES_OFF + (idx + 1) * 8).unwrap_or(0);
                 let p_end = (next_entry & 0x001F_FFFF) as usize;
                 for p in p_start..p_end {
-                    let tag = self.bytes[self.tags_off + p];
+                    let Some(&tag) = self.bytes.get(self.tags_off + p) else {
+                        break;
+                    };
                     let w = match self.header.quant_type {
                         QuantType::I16Linear => {
                             let q = read_i16_le(self.bytes, self.weights_off + p * 2).unwrap_or(0);
@@ -1084,7 +1100,10 @@ impl<'a> Kkm1UposReader<'a> {
                     read_u64_le(self.bytes, KKM1_UPOS_ENTRIES_OFF + (idx + 1) * 8).unwrap_or(0);
                 let p_end = (next_entry & 0x001F_FFFF) as usize;
                 for p in p_start..p_end {
-                    let tag = self.bytes[self.tags_off + p] as usize;
+                    let Some(&raw_tag) = self.bytes.get(self.tags_off + p) else {
+                        break;
+                    };
+                    let tag = raw_tag as usize;
                     let q = read_i16_le(self.bytes, self.weights_off + p * 2).unwrap_or(0);
                     if let Some(slot) = scores.get_mut(tag) {
                         *slot += i32::from(q);
@@ -1096,5 +1115,445 @@ impl<'a> Kkm1UposReader<'a> {
                 break;
             }
         }
+    }
+}
+
+/// Read-only quantization accuracy metrics comparing exact `f32` reference sums against
+/// `KKM1` scores over deterministic feature-subset decision groups.
+#[derive(Clone, Copy, Debug)]
+pub struct QuantAccuracyReport {
+    pub groups: usize,
+    pub candidates_per_group: usize,
+    pub features_per_candidate: usize,
+    pub top1_matches: usize,
+    pub top1_agreement: f64,
+    pub clear_margin_groups: usize,
+    pub clear_margin_matches: usize,
+    pub i32_vs_f32_top1_agreement: f64,
+    pub pearson_r: f64,
+    pub score_rms_err: f64,
+    pub score_max_err: f64,
+}
+
+#[inline]
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn argmax_f64_with_margin(scores: &[f64]) -> (usize, f64) {
+    let mut best_idx = 0usize;
+    let mut best_val = f64::NEG_INFINITY;
+    let mut second_val = f64::NEG_INFINITY;
+    for (i, &s) in scores.iter().enumerate() {
+        if s > best_val {
+            second_val = best_val;
+            best_val = s;
+            best_idx = i;
+        } else if s > second_val {
+            second_val = s;
+        }
+    }
+    let margin = if scores.len() >= 2 {
+        best_val - second_val
+    } else {
+        f64::INFINITY
+    };
+    (best_idx, margin)
+}
+
+fn argmax_i32(scores: &[i32]) -> usize {
+    let mut best_idx = 0usize;
+    let mut best_val = i32::MIN;
+    for (i, &s) in scores.iter().enumerate() {
+        if s > best_val {
+            best_val = s;
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
+fn pearson_correlation(pairs: &[(f64, f64)]) -> f64 {
+    if pairs.len() < 2 {
+        return 1.0;
+    }
+    let n = pairs.len() as f64;
+    let mean_x = pairs.iter().map(|&(x, _)| x).sum::<f64>() / n;
+    let mean_y = pairs.iter().map(|&(_, y)| y).sum::<f64>() / n;
+    let mut num = 0.0f64;
+    let mut den_x = 0.0f64;
+    let mut den_y = 0.0f64;
+    for &(x, y) in pairs {
+        let dx = x - mean_x;
+        let dy = y - mean_y;
+        num += dx * dy;
+        den_x += dx * dx;
+        den_y += dy * dy;
+    }
+    let den = (den_x * den_y).sqrt();
+    if den == 0.0 { 1.0 } else { num / den }
+}
+
+/// Evaluates ranking preservation and score correlation of a scalar `KKM1` model (`Analysis` or
+/// `Lemma`) against exact `f32` reference `(key, weight)` pairs across deterministic random and
+/// shared-context feature subsets.
+pub fn verify_scalar_quant_accuracy(
+    reference: &[(u64, f32)],
+    reader: &Kkm1ScalarReader<'_>,
+    groups: usize,
+    candidates_per_group: usize,
+    features_per_candidate: usize,
+) -> QuantAccuracyReport {
+    if reference.is_empty() || groups == 0 || candidates_per_group == 0 {
+        return QuantAccuracyReport {
+            groups: 0,
+            candidates_per_group,
+            features_per_candidate,
+            top1_matches: 0,
+            top1_agreement: 1.0,
+            clear_margin_groups: 0,
+            clear_margin_matches: 0,
+            i32_vs_f32_top1_agreement: 1.0,
+            pearson_r: 1.0,
+            score_rms_err: 0.0,
+            score_max_err: 0.0,
+        };
+    }
+
+    let n = reference.len();
+    let mut rng: u64 = 0x4b4f_4b45_4b5f_5141 ^ reader.header().schema_hash;
+    let mut pairs: Vec<(f64, f64)> =
+        Vec::with_capacity(groups.saturating_mul(candidates_per_group));
+    let mut ref_scores = vec![0.0f64; candidates_per_group];
+    let mut q_f32_scores = vec![0.0f64; candidates_per_group];
+    let mut q_i32_scores = vec![0i32; candidates_per_group];
+
+    let mut top1_matches = 0usize;
+    let mut clear_margin_groups = 0usize;
+    let mut clear_margin_matches = 0usize;
+    let mut i32_vs_f32_matches = 0usize;
+    let mut sum_sq_err = 0.0f64;
+    let mut max_err = 0.0f64;
+
+    let half_groups = groups / 2;
+    let shared_count = features_per_candidate / 2;
+    let is_i16 = reader.header().quant_type == QuantType::I16Linear;
+
+    for g in 0..groups {
+        // First half: independent feature subsets; second half: shared-context + candidate-specific
+        // subsets mirroring real competing morphological analyses.
+        let mut shared_ref = 0.0f64;
+        let mut shared_qf32 = 0.0f64;
+        let mut shared_qi32 = 0i32;
+        let specific_count = if g >= half_groups {
+            for _ in 0..shared_count {
+                let idx = (splitmix64(&mut rng) as usize) % n;
+                let (k, w) = reference[idx];
+                shared_ref += f64::from(w);
+                shared_qf32 += f64::from(reader.get(k));
+                if is_i16 {
+                    shared_qi32 = shared_qi32.saturating_add(i32::from(reader.get_quantized(k)));
+                }
+            }
+            features_per_candidate - shared_count
+        } else {
+            features_per_candidate
+        };
+
+        for c in 0..candidates_per_group {
+            let mut r_sum = shared_ref;
+            let mut q_sum = shared_qf32;
+            let mut i_sum = shared_qi32;
+            for _ in 0..specific_count {
+                let idx = (splitmix64(&mut rng) as usize) % n;
+                let (k, w) = reference[idx];
+                r_sum += f64::from(w);
+                q_sum += f64::from(reader.get(k));
+                if is_i16 {
+                    i_sum = i_sum.saturating_add(i32::from(reader.get_quantized(k)));
+                }
+            }
+            ref_scores[c] = r_sum;
+            q_f32_scores[c] = q_sum;
+            q_i32_scores[c] = i_sum;
+            pairs.push((r_sum, q_sum));
+            let err = (r_sum - q_sum).abs();
+            if err > max_err {
+                max_err = err;
+            }
+            sum_sq_err += err * err;
+        }
+
+        let (ref_best, margin) = argmax_f64_with_margin(&ref_scores);
+        let (q_best, _) = argmax_f64_with_margin(&q_f32_scores);
+        if ref_best == q_best {
+            top1_matches += 1;
+        }
+        if margin >= 0.02 {
+            clear_margin_groups += 1;
+            if ref_best == q_best {
+                clear_margin_matches += 1;
+            }
+        }
+        let i32_best = if is_i16 {
+            argmax_i32(&q_i32_scores)
+        } else {
+            q_best
+        };
+        if i32_best == q_best {
+            i32_vs_f32_matches += 1;
+        }
+    }
+
+    let total_scores = pairs.len() as f64;
+    QuantAccuracyReport {
+        groups,
+        candidates_per_group,
+        features_per_candidate,
+        top1_matches,
+        top1_agreement: top1_matches as f64 / groups as f64,
+        clear_margin_groups,
+        clear_margin_matches,
+        i32_vs_f32_top1_agreement: i32_vs_f32_matches as f64 / groups as f64,
+        pearson_r: pearson_correlation(&pairs),
+        score_rms_err: (sum_sq_err / total_scores).sqrt(),
+        score_max_err: max_err,
+    }
+}
+
+/// Evaluates UPOS tag ranking preservation and score correlation of a grouped `Upos` `KKM1` model
+/// against exact `f32` reference `(feat | tag, weight)` pairs across deterministic feature subsets.
+pub fn verify_upos_quant_accuracy(
+    reference: &[(u64, f32)],
+    reader: &Kkm1UposReader<'_>,
+    groups: usize,
+    features_per_token: usize,
+) -> QuantAccuracyReport {
+    let num_tags = reader.subheader().num_tags as usize;
+    if reference.is_empty() || groups == 0 || num_tags == 0 {
+        return QuantAccuracyReport {
+            groups: 0,
+            candidates_per_group: num_tags,
+            features_per_candidate: features_per_token,
+            top1_matches: 0,
+            top1_agreement: 1.0,
+            clear_margin_groups: 0,
+            clear_margin_matches: 0,
+            i32_vs_f32_top1_agreement: 1.0,
+            pearson_r: 1.0,
+            score_rms_err: 0.0,
+            score_max_err: 0.0,
+        };
+    }
+
+    let mut grouped: BTreeMap<u64, Vec<(u8, f32)>> = BTreeMap::new();
+    for &(k, w) in reference {
+        let tag = (k & 31) as u8;
+        if (tag as usize) < num_tags {
+            grouped.entry(k & !31).or_default().push((tag, w));
+        }
+    }
+    let feats: Vec<(u64, Vec<(u8, f32)>)> = grouped.into_iter().collect();
+    let n = feats.len();
+    let mut rng: u64 = 0x5550_4f53_5f51_4131 ^ reader.header().schema_hash;
+    let mut pairs: Vec<(f64, f64)> = Vec::with_capacity(groups.saturating_mul(num_tags));
+    let mut ref_scores = vec![0.0f64; num_tags];
+    let mut q_f32_scores = vec![0.0f64; num_tags];
+    let mut q_i32_scores = vec![0i32; num_tags];
+
+    let mut top1_matches = 0usize;
+    let mut clear_margin_groups = 0usize;
+    let mut clear_margin_matches = 0usize;
+    let mut i32_vs_f32_matches = 0usize;
+    let mut sum_sq_err = 0.0f64;
+    let mut max_err = 0.0f64;
+    let is_i16 = reader.header().quant_type == QuantType::I16Linear;
+
+    for _ in 0..groups {
+        ref_scores.fill(0.0);
+        q_f32_scores.fill(0.0);
+        q_i32_scores.fill(0);
+
+        for _ in 0..features_per_token {
+            let idx = (splitmix64(&mut rng) as usize) % n;
+            let (feat, postings) = &feats[idx];
+            for &(tag, w) in postings {
+                ref_scores[tag as usize] += f64::from(w);
+            }
+            reader.visit_feature(*feat, |tag, w| {
+                if let Some(slot) = q_f32_scores.get_mut(tag as usize) {
+                    *slot += f64::from(w);
+                }
+            });
+            if is_i16 {
+                reader.accumulate_i32(*feat, &mut q_i32_scores);
+            }
+        }
+
+        for t in 0..num_tags {
+            let r_val = ref_scores[t];
+            let q_val = q_f32_scores[t];
+            pairs.push((r_val, q_val));
+            let err = (r_val - q_val).abs();
+            if err > max_err {
+                max_err = err;
+            }
+            sum_sq_err += err * err;
+        }
+
+        let (ref_best, margin) = argmax_f64_with_margin(&ref_scores);
+        let (q_best, _) = argmax_f64_with_margin(&q_f32_scores);
+        if ref_best == q_best {
+            top1_matches += 1;
+        }
+        if margin >= 0.02 {
+            clear_margin_groups += 1;
+            if ref_best == q_best {
+                clear_margin_matches += 1;
+            }
+        }
+        let i32_best = if is_i16 {
+            argmax_i32(&q_i32_scores)
+        } else {
+            q_best
+        };
+        if i32_best == q_best {
+            i32_vs_f32_matches += 1;
+        }
+    }
+
+    let total_scores = pairs.len() as f64;
+    QuantAccuracyReport {
+        groups,
+        candidates_per_group: num_tags,
+        features_per_candidate: features_per_token,
+        top1_matches,
+        top1_agreement: top1_matches as f64 / groups as f64,
+        clear_margin_groups,
+        clear_margin_matches,
+        i32_vs_f32_top1_agreement: i32_vs_f32_matches as f64 / groups as f64,
+        pearson_r: pearson_correlation(&pairs),
+        score_rms_err: (sum_sq_err / total_scores).sqrt(),
+        score_max_err: max_err,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recompute_kkm1_crc(buf: &mut [u8]) {
+        let crc = crc32_update(crc32_update(0, &buf[0..28]), &buf[32..]);
+        buf[28..32].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn kkm1_readers_reject_32bit_overflow_entry_counts_without_panic() {
+        // UPOS reader: entry_count = u32::MAX must not overflow `(m + 1) * 8` on 32-bit wasm32.
+        let upos_sample = vec![(0x0010_0000_0000_0020u64, 1.25f32)];
+        let upos_built = encode_kkm1(
+            &upos_sample,
+            ModelKind::Upos,
+            QuantType::I16Linear,
+            UPOS_SCHEMA_HASH,
+        )
+        .expect("encode upos");
+        for crafted_m in [u32::MAX, 0x1FFF_FFFD, 0x2000_0000] {
+            let mut bad = upos_built.bytes.clone();
+            bad[20..24].copy_from_slice(&crafted_m.to_le_bytes());
+            recompute_kkm1_crc(&mut bad);
+            let res = Kkm1UposReader::from_bytes(&bad, UPOS_SCHEMA_HASH);
+            assert!(
+                matches!(
+                    res,
+                    Err(CompilerError::InvalidLayout { format: "KKM1", .. }
+                        | CompilerError::TruncatedData { format: "KKM1", .. })
+                ),
+                "expected clean error for UPOS entry_count=0x{crafted_m:08x}"
+            );
+        }
+
+        // Scalar reader (I16Linear and F32): huge entry_count must not overflow `next_multiple_of(8)`.
+        for quant in [QuantType::I16Linear, QuantType::F32] {
+            let scalar_sample = vec![(0x0001_0000_0000_0001u64, 2.5f32)];
+            let built = encode_kkm1(
+                &scalar_sample,
+                ModelKind::Analysis,
+                quant,
+                ANALYSIS_SCHEMA_HASH,
+            )
+            .expect("encode scalar");
+            for crafted_n in [u32::MAX, 0x1FFF_FFFD, 0x1555_2952] {
+                let mut bad = built.bytes.clone();
+                bad[20..24].copy_from_slice(&crafted_n.to_le_bytes());
+                recompute_kkm1_crc(&mut bad);
+                let res =
+                    Kkm1ScalarReader::from_bytes(&bad, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH);
+                assert!(
+                    matches!(
+                        res,
+                        Err(CompilerError::InvalidLayout { format: "KKM1", .. }
+                            | CompilerError::TruncatedData { format: "KKM1", .. })
+                    ),
+                    "expected clean error for scalar {quant:?} entry_count=0x{crafted_n:08x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_quant_accuracy_helpers_preserve_rankings() {
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let scalar_entries: Vec<(u64, f32)> = (0..500)
+            .map(|i| {
+                let k = splitmix64(&mut rng) ^ (i as u64);
+                let w = ((splitmix64(&mut rng) % 2000) as f32 - 1000.0) / 100.0;
+                (k, w)
+            })
+            .collect();
+        let built = encode_kkm1(
+            &scalar_entries,
+            ModelKind::Analysis,
+            QuantType::I16Linear,
+            ANALYSIS_SCHEMA_HASH,
+        )
+        .expect("encode scalar");
+        let reader =
+            Kkm1ScalarReader::from_bytes(&built.bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
+                .expect("read scalar");
+        let rep = verify_scalar_quant_accuracy(&scalar_entries, &reader, 200, 4, 20);
+        assert!(rep.pearson_r > 0.999_99, "r={}", rep.pearson_r);
+        assert!(rep.top1_agreement >= 0.99, "top1={}", rep.top1_agreement);
+        assert_eq!(rep.clear_margin_matches, rep.clear_margin_groups);
+        assert!((rep.i32_vs_f32_top1_agreement - 1.0).abs() < 1e-12);
+
+        let upos_entries: Vec<(u64, f32)> = (0..300)
+            .flat_map(|i| {
+                let base = (splitmix64(&mut rng) ^ ((i as u64) << 5)) & !31;
+                let t1 = (i % 17) as u64;
+                let t2 = ((i + 5) % 17) as u64;
+                let w1 = ((i as f32) * 0.13).sin() * 10.0;
+                let w2 = ((i as f32) * 0.29).cos() * 8.0;
+                [(base | t1, w1), (base | t2, w2)]
+            })
+            .collect();
+        let upos_built = encode_kkm1(
+            &upos_entries,
+            ModelKind::Upos,
+            QuantType::I16Linear,
+            UPOS_SCHEMA_HASH,
+        )
+        .expect("encode upos");
+        let ureader =
+            Kkm1UposReader::from_bytes(&upos_built.bytes, UPOS_SCHEMA_HASH).expect("read upos");
+        let urep = verify_upos_quant_accuracy(&upos_entries, &ureader, 200, 20);
+        assert!(urep.pearson_r > 0.999_99, "r={}", urep.pearson_r);
+        assert!(urep.top1_agreement >= 0.99, "top1={}", urep.top1_agreement);
+        assert_eq!(urep.clear_margin_matches, urep.clear_margin_groups);
+        assert!((urep.i32_vs_f32_top1_agreement - 1.0).abs() < 1e-12);
     }
 }
