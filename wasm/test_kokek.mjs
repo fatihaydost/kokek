@@ -412,11 +412,20 @@ test("İngilizce birincil API (Analyzer, load, stem, searchStems) ve yapım-koru
   assert.ok(kulaklik);
   assert.equal(kulaklik.stem, "kulaklık");
   assert.equal(kulaklik.govde, "kulaklık");
-  assert.equal(kulaklik.pos, "Isim");
-  assert.equal(kulaklik.derivedPos, "Isim");
+  assert.equal(kulaklik.pos, "Noun");
+  assert.equal(kulaklik.derivedPos, "Noun");
+  assert.equal(kulaklik.tur, "Isim");
+  assert.equal(kulaklik.son_tur, "Isim");
   assert.equal(kulaklik.segmentation, "kulak+lığ+ım");
   assert.equal(kulaklik.morphemes[0].surface, "lığ");
-  assert.equal(JSON.parse(JSON.stringify(kulaklik)).govde, "kulaklık");
+  const rawKulaklik = JSON.parse(JSON.stringify(kulaklik));
+  assert.equal(rawKulaklik.stem, "kulaklık");
+  assert.equal(rawKulaklik.pos, "Noun");
+  assert.equal(rawKulaklik.derivedPos, "Noun");
+  assert.equal(rawKulaklik.govde, undefined);
+  assert.equal(kulaklik.udFeats.Case, "Nom");
+  assert.equal(kulaklik.udFeats["Person[psor]"], "1");
+  assert.ok(kulaklik.udFeatsStr.includes("Person[psor]=1"));
 
   assert.equal(analyzer.root("başkanlıktan"), "başkan");
   assert.equal(analyzer.stem("başkanlıktan"), "başkanlık");
@@ -435,7 +444,8 @@ test("İngilizce birincil API (Analyzer, load, stem, searchStems) ve yapım-koru
   assert.equal(metinSonucu.sentences.length, 1);
   const ilkToken = metinSonucu.sentences[0].tokens[0];
   assert.equal(ilkToken.text, "1.");
-  assert.equal(ilkToken.kind, "sayi");
+  assert.equal(ilkToken.kind, "number");
+  assert.equal(ilkToken.tur, "sayi");
   const kulakToken = metinSonucu.sentences[0].tokens.find((t) => t.text === "kulaklığımı");
   assert.equal(kulakToken.selection.root, "kulak");
   assert.equal(kulakToken.selection.stem, "kulaklık");
@@ -463,4 +473,93 @@ test("İngilizce birincil API (Analyzer, load, stem, searchStems) ve yapım-koru
   assert.ok(
     analyzer.govdeler("Başkanlık açıklama yaptı.", { kip: "tum_govdeler" }).includes("başkanlık")
   );
+});
+
+test("v0.3 WASM features (generate, attach, restoreDiacritics, syllabify, splitCompound, udFeats, ABI error safety)", async () => {
+  const analyzer = await load(wasmYolu);
+
+  // UD v2 morphological features
+  const kitap = analyzer.analyze("kitaplarımızdan")[0];
+  assert.deepEqual(kitap.udFeats, {
+    Case: "Abl",
+    Number: "Plur",
+    "Number[psor]": "Plur",
+    Person: "3",
+    "Person[psor]": "1",
+  });
+  assert.equal(
+    kitap.udFeatsStr,
+    "Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1"
+  );
+  const onemli = analyzer.analyze("önemli").find((a) => a.root === "önem");
+  assert.equal(onemli.pos, "Noun");
+  assert.equal(onemli.derivedPos, "Adjective");
+  assert.deepEqual(onemli.udFeats, {});
+  assert.equal(onemli.udFeatsStr, "_");
+
+  // generate & uret
+  assert.deepEqual(analyzer.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]), [
+    "kitaplarımızdan",
+  ]);
+  assert.deepEqual(analyzer.generate("git", "Verb", ["Prog1", "A1sg"]), ["gidiyorum"]);
+  assert.deepEqual(analyzer.generate("ben", "Pronoun", ["Dat"]), ["bana"]);
+  assert.deepEqual(analyzer.uret("oku", "Fiil", ["Fut", "A1sg"]), ["okuyacağım"]);
+  assert.throws(() => analyzer.generate("olmayankokxyz", "Noun", ["Loc"]), /unknown root/i);
+  assert.throws(() => analyzer.generate("kitap", "Noun", ["Prog1"]), /invalid morpheme sequence/i);
+
+  // attach & ekle
+  assert.equal(analyzer.attach("1923", "Loc"), "1923'te");
+  assert.equal(analyzer.attach("TBMM", "Dat"), "TBMM'ye");
+  assert.equal(analyzer.attach("Tokat", "a", { pos: "ProperNoun" }), "Tokat'a");
+  assert.equal(analyzer.attach("saat", "da"), "saatte");
+  assert.equal(analyzer.attach("ev", "da", { apostrophe: "always" }), "ev'de");
+  assert.equal(analyzer.attach("Ankara", "da", { apostrophe: "never" }), "Ankarada");
+  assert.equal(analyzer.ekle("kitap", ["A3pl", "P1pl", "Abl"]), "kitaplarımızdan");
+  assert.throws(() => analyzer.attach("ev", "BogusSuffix"), /invalid morpheme/i);
+
+  // restoreDiacritics / diyakritikOnar / turkcelestir
+  assert.equal(
+    analyzer.restoreDiacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+    "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+  );
+  assert.equal(analyzer.turkcelestir("yeni gozluk aldi."), "yeni gözlük aldı.");
+  assert.equal(analyzer.diyakritikOnar(""), "");
+
+  // syllabify & hecele
+  assert.deepEqual(analyzer.syllabify("kitaplarımızdan"), [
+    "ki",
+    "tap",
+    "la",
+    "rı",
+    "mız",
+    "dan",
+  ]);
+  assert.deepEqual(analyzer.hecele("elektrik"), ["e", "lek", "trik"]);
+  assert.equal(analyzer.syllabify("tren", { strict: true }), null);
+  assert.deepEqual(analyzer.syllabify("kitap", { strict: true }), ["ki", "tap"]);
+
+  // splitCompound & bilesikAyir
+  assert.deepEqual(analyzer.splitCompound("zeytinyağından"), ["zeytin", "yağ"]);
+  assert.deepEqual(analyzer.bilesikAyir("ayakkabı"), ["ayak", "kap"]);
+  assert.equal(analyzer.splitCompound("kitap"), null);
+
+  // Strict addDictionary error handling does not corrupt rootCount
+  const beforeCount = analyzer.rootCount;
+  assert.throws(() => analyzer.addDictionary("[P:Prop]"), /invalid dictionary line/i);
+  assert.equal(analyzer.rootCount, beforeCount);
+
+  // Raw C ABI null-pointer safety check (passing ptr=0, len=5 must never trap or UB)
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasmYolu), {});
+  const exp = instance.exports;
+  exp.kokek_init();
+  const outPtr = exp.kokek_analyze(0, 5) >>> 0;
+  const outLen = exp.kokek_result_len() >>> 0;
+  assert.equal(exp.kokek_last_error_code() >>> 0, 1);
+  const errPtr = exp.kokek_last_error_ptr() >>> 0;
+  const errLen = exp.kokek_last_error_len() >>> 0;
+  assert.ok(errLen > 0);
+  const errText = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, errPtr, errLen));
+  assert.match(errText, /null/i);
+  const fallbackJson = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, outPtr, outLen));
+  assert.equal(fallbackJson, "[]");
 });

@@ -1,815 +1,287 @@
-//! Tarayıcı bağlayıcısı. `wasm-bindgen` yerine bağımlılıksız düz C ABI:
-//! - Çağıran `ayir` (`kokek_ayir`) ile ayrılan belleğe UTF-8 baytlarını yazar,
-//! - Tek kelime adayları için `kokek_cozumle` / `kokek_cozumle_ascii`, tek terim arama kökü için
-//!   `kokek_kok` / `kokek_kok_esnek`, tam metin için `kokek_metin` / `kokek_metin_esnek`, özel
-//!   sözlük için `kokek_sozluk_ekle` çağırır,
-//! - Dönen işaretçiden itibaren `sonuc_uzunluk` (`kokek_sonuc_uzunluk`) baytlık UTF-8 çıktıyı okur,
-//! - Girdi belleğini `birak` (`kokek_birak`) ile geri verir.
+//! Zero-dependency WebAssembly C ABI binding for `kokek`.
+//!
+//! Architecture (`docs/specs/core-engine.md` §5.1):
+//! - Crate root enforces `#![deny(unsafe_code)]`; `abi` is the **only** module with
+//!   `#[allow(unsafe_code)]`, containing audited pointer primitives (Miri-tested) and thin 1-line
+//!   Rust 2024 `#[unsafe(no_mangle)]` C ABI shims.
+//! - `service` implements all morphological operations over `kokek::Analyzer` with zero `unsafe`
+//!   and zero `.unwrap()` / `.expect()`.
+//! - `json` serializes canonical English JSON payloads using `kokek::ByteCharCursor` with zero
+//!   `unsafe` and zero `.unwrap()` / `.expect()`.
 
-use std::fmt::Write as _;
-use std::sync::{Mutex, OnceLock};
+#![deny(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use kokek::tr::{
-    Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, ParcaTuru, bolutleme, yedek_arama_kokleri,
-    yedek_arama_koku,
+#[allow(unsafe_code)]
+mod abi;
+mod json;
+mod service;
+
+pub use abi::{
+    ERR_ANALYZER, ERR_INPUT_TOO_LONG, ERR_INVALID_UTF8, ERR_NONE, ERR_NULL_POINTER,
+    MAX_INPUT_BYTES, WasmAbiError, alloc_bytes, ayir, birak, clear_error, cozumle, cozumle_ascii,
+    free_bytes, govde, govde_esnek, hazirla, kok, kok_esnek, kokek_add_dictionary, kokek_alloc,
+    kokek_analyze, kokek_analyze_ascii, kokek_analyze_text, kokek_analyze_text_flexible,
+    kokek_attach, kokek_ayir, kokek_birak, kokek_cozumle, kokek_cozumle_ascii, kokek_free,
+    kokek_generate, kokek_govde, kokek_govde_esnek, kokek_hazirla, kokek_init, kokek_kok,
+    kokek_kok_esnek, kokek_kok_sayisi, kokek_last_error_code, kokek_last_error_len,
+    kokek_last_error_ptr, kokek_metin, kokek_metin_esnek, kokek_reset_dictionary,
+    kokek_restore_diacritics, kokek_result_len, kokek_root, kokek_root_count, kokek_root_flexible,
+    kokek_sonuc_uzunluk, kokek_sozluk_ekle, kokek_sozluk_sifirla, kokek_split_compound, kokek_stem,
+    kokek_stem_flexible, kokek_syllabify, kokek_syllabify_strict, last_error_code, last_error_len,
+    last_error_ptr, metin, metin_esnek, read_input, read_utf8_input, result_len, set_error,
+    sonuc_uzunluk, sozluk_ekle, sozluk_sifirla, write_output,
 };
-use kokek::{Pos, PronounKind};
-
-static COZUMLEYICI: OnceLock<Mutex<Cozumleyici>> = OnceLock::new();
-static SONUC: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-fn cozumleyici() -> &'static Mutex<Cozumleyici> {
-    COZUMLEYICI.get_or_init(|| Mutex::new(Cozumleyici::new()))
-}
-
-fn girdi_dilimi<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-    if len == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(ptr, len) }
-    }
-}
-
-fn sonuc_yaz(cikti: String) -> *const u8 {
-    let mut s = SONUC.lock().unwrap();
-    *s = cikti.into_bytes();
-    s.as_ptr()
-}
-
-/// Sözlüğü ve seçim modelini önceden yükler; toplam kök sayısını döner.
-#[unsafe(no_mangle)]
-pub extern "C" fn hazirla() -> usize {
-    let c = cozumleyici().lock().unwrap();
-    let _ = c.cumle(&["ev", "evde"]);
-    c.kok_sayisi()
-}
-
-/// `hazirla` ile aynı; `kokek_` önekli C ABI adı.
-#[unsafe(no_mangle)]
-pub extern "C" fn kokek_hazirla() -> usize {
-    hazirla()
-}
-
-/// Yüklü sözlükteki toplam kök sayısını döner.
-#[unsafe(no_mangle)]
-pub extern "C" fn kokek_kok_sayisi() -> usize {
-    cozumleyici().lock().unwrap().kok_sayisi()
-}
-
-/// Çağıranın UTF-8 girdi yazacağı `n` baytlık bellek alanı ayırır; `birak` ile geri verilir.
-#[unsafe(no_mangle)]
-pub extern "C" fn ayir(n: usize) -> *mut u8 {
-    let mut v = Vec::<u8>::with_capacity(n);
-    let p = v.as_mut_ptr();
-    std::mem::forget(v);
-    p
-}
-
-/// `ayir` ile aynı; `kokek_` önekli C ABI adı.
-#[unsafe(no_mangle)]
-pub extern "C" fn kokek_ayir(n: usize) -> usize {
-    ayir(n) as usize
-}
-
-/// # Safety
-/// `p` ve `n`, daha önce `ayir(n)` tarafından döndürülmüş olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn birak(p: *mut u8, n: usize) {
-    if n > 0 && !p.is_null() {
-        drop(unsafe { Vec::from_raw_parts(p, 0, n) });
-    }
-}
-
-/// # Safety
-/// `ptr` ve `len`, daha önce `kokek_ayir(len)` / `ayir(len)` ile ayrılmış olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_birak(ptr: usize, len: usize) {
-    unsafe { birak(ptr as *mut u8, len) };
-}
-
-/// Zemberek `.dict` biçimindeki kullanıcı sözlüğü satırlarını ekler; yeni eklenen kök sayısını döner.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sozluk_ekle(p: *const u8, len: usize) -> usize {
-    let girdi = girdi_dilimi(p, len);
-    let satirlar = String::from_utf8_lossy(girdi);
-    cozumleyici().lock().unwrap().sozluk_ekle(&satirlar)
-}
-
-/// `sozluk_ekle` fonksiyonunun `usize` imzalı C ABI karşılığı.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_sozluk_ekle(ptr: usize, len: usize) -> usize {
-    unsafe { sozluk_ekle(ptr as *const u8, len) }
-}
-
-/// Kullanıcı sözlüğü eklemelerini temizleyip varsayılan sözlüğe döner; kök sayısını verir.
-#[unsafe(no_mangle)]
-pub extern "C" fn sozluk_sifirla() -> usize {
-    let mut c = cozumleyici().lock().unwrap();
-    c.sozluk_sifirla();
-    c.kok_sayisi()
-}
-
-/// `sozluk_sifirla` ile aynı; `kokek_` önekli C ABI adı.
-#[unsafe(no_mangle)]
-pub extern "C" fn kokek_sozluk_sifirla() -> usize {
-    sozluk_sifirla()
-}
-
-/// Tek bir kelimenin olası tüm çözümlemelerini JSON dizisi olarak yazar ve işaretçisini döner.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cozumle(p: *const u8, len: usize) -> *const u8 {
-    let girdi = girdi_dilimi(p, len);
-    let kelime = String::from_utf8_lossy(girdi);
-    let json = {
-        let c = cozumleyici().lock().unwrap();
-        kelime_json(&c.cozumle(&kelime))
-    };
-    sonuc_yaz(json)
-}
-
-/// `cozumle` fonksiyonunun `usize` imzalı C ABI karşılığı (geriye uyumlu).
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_cozumle(ptr: usize, len: usize) -> usize {
-    (unsafe { cozumle(ptr as *const u8, len) }) as usize
-}
-
-/// Türkçe harflerin ASCII karşılıklarıyla yazıldığı tek bir kelimenin olası tüm çözümlemelerini
-/// JSON dizisi olarak yazar ve işaretçisini döner.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cozumle_ascii(p: *const u8, len: usize) -> *const u8 {
-    let girdi = girdi_dilimi(p, len);
-    let kelime = String::from_utf8_lossy(girdi);
-    let json = {
-        let c = cozumleyici().lock().unwrap();
-        kelime_json(&c.cozumle_ascii(&kelime))
-    };
-    sonuc_yaz(json)
-}
-
-/// `cozumle_ascii` fonksiyonunun `usize` imzalı C ABI karşılığı.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_cozumle_ascii(ptr: usize, len: usize) -> usize {
-    (unsafe { cozumle_ascii(ptr as *const u8, len) }) as usize
-}
-
-fn tek_terim_sec(girdi_metin: &str, esnek: bool, govde_kipi: bool) -> String {
-    let Some(parca) = bolutleme::parcalar(girdi_metin)
-        .into_iter()
-        .find(|p| matches!(p.kind, ParcaTuru::Word | ParcaTuru::Number))
-    else {
-        return String::new();
-    };
-    let c = cozumleyici().lock().unwrap();
-    match (govde_kipi, esnek) {
-        (false, false) => c.kok(parca.text),
-        (false, true) => c.kok_esnek(parca.text),
-        (true, false) => c.govde(parca.text),
-        (true, true) => c.govde_esnek(parca.text),
-    }
-}
-
-/// Tek bir kelimenin arama kökünü JSON tırnağı olmadan ham UTF-8 baytları olarak `SONUC`
-/// tamponuna yazar ve işaretçisini döner. Kelime veya sayı parçası yoksa boş bayt (`uzunluk = 0`) yazar.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kok(p: *const u8, len: usize) -> *const u8 {
-    let girdi = girdi_dilimi(p, len);
-    let kelime = String::from_utf8_lossy(girdi);
-    sonuc_yaz(tek_terim_sec(&kelime, false, false))
-}
-
-/// `kok` fonksiyonunun `usize` imzalı C ABI karşılığı.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_kok(ptr: usize, len: usize) -> usize {
-    (unsafe { kok(ptr as *const u8, len) }) as usize
-}
-
-/// Tek bir kelimenin klavye / ASCII hoşgörülü (`cumle_esnek`) arama kökünü ham UTF-8 baytları
-/// olarak `SONUC` tamponuna yazar ve işaretçisini döner. Kelime veya sayı parçası yoksa boş bayt yazar.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kok_esnek(p: *const u8, len: usize) -> *const u8 {
-    let girdi = girdi_dilimi(p, len);
-    let kelime = String::from_utf8_lossy(girdi);
-    sonuc_yaz(tek_terim_sec(&kelime, true, false))
-}
-
-/// `kok_esnek` fonksiyonunun `usize` imzalı C ABI karşılığı.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_kok_esnek(ptr: usize, len: usize) -> usize {
-    (unsafe { kok_esnek(ptr as *const u8, len) }) as usize
-}
-
-/// Tek bir kelimenin yapım-koruyan arama gövdesini (`govde`) ham UTF-8 baytları olarak `SONUC`
-/// tamponuna yazar ve işaretçisini döner. Kelime veya sayı parçası yoksa boş bayt (`uzunluk = 0`) yazar.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn govde(p: *const u8, len: usize) -> *const u8 {
-    let girdi = girdi_dilimi(p, len);
-    let kelime = String::from_utf8_lossy(girdi);
-    sonuc_yaz(tek_terim_sec(&kelime, false, true))
-}
-
-/// `govde` fonksiyonunun `usize` imzalı C ABI karşılığı.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_govde(ptr: usize, len: usize) -> usize {
-    (unsafe { govde(ptr as *const u8, len) }) as usize
-}
-
-/// Tek bir kelimenin ASCII hoşgörülü yapım-koruyan arama gövdesini ham UTF-8 baytları olarak yazar.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn govde_esnek(p: *const u8, len: usize) -> *const u8 {
-    let girdi = girdi_dilimi(p, len);
-    let kelime = String::from_utf8_lossy(girdi);
-    sonuc_yaz(tek_terim_sec(&kelime, true, true))
-}
-
-/// `govde_esnek` fonksiyonunun `usize` imzalı C ABI karşılığı.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_govde_esnek(ptr: usize, len: usize) -> usize {
-    (unsafe { govde_esnek(ptr as *const u8, len) }) as usize
-}
-
-/// Ham metni tek geçişte cümlelere ve parçalara ayırır; her parçanın karakter konumlarını, türünü,
-/// bağlamsal seçilmiş çözümlemesini (`secim`), tüm `adaylar` listesini ve sözlük dışı kelimeler
-/// için yedek arama köklerini (`yedek_kok`, `yedek_kokler`) JSON olarak yazar.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_metin(ptr: usize, len: usize) -> usize {
-    let girdi = girdi_dilimi(ptr as *const u8, len);
-    let metin = String::from_utf8_lossy(girdi);
-    sonuc_yaz(metin_cozumle_json(&metin, false)) as usize
-}
-
-/// `kokek_metin` fonksiyonunun ham işaretçi dönen eşdeğeri.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn metin(p: *const u8, len: usize) -> *const u8 {
-    (unsafe { kokek_metin(p as usize, len) }) as *const u8
-}
-
-/// Ham metni klavye / ASCII hoşgörülü (`cumle_esnek`) kipte cümlelere ve parçalara ayırıp JSON yazar.
-///
-/// # Safety
-/// `len > 0` iken `ptr..ptr+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn kokek_metin_esnek(ptr: usize, len: usize) -> usize {
-    let girdi = girdi_dilimi(ptr as *const u8, len);
-    let metin = String::from_utf8_lossy(girdi);
-    sonuc_yaz(metin_cozumle_json(&metin, true)) as usize
-}
-
-/// `kokek_metin_esnek` fonksiyonunun ham işaretçi dönen eşdeğeri.
-///
-/// # Safety
-/// `len > 0` iken `p..p+len` geçerli okunabilir bellek olmalıdır.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn metin_esnek(p: *const u8, len: usize) -> *const u8 {
-    (unsafe { kokek_metin_esnek(p as usize, len) }) as *const u8
-}
-
-/// Son üretilen JSON çıktısının bayt cinsinden uzunluğu.
-#[unsafe(no_mangle)]
-pub extern "C" fn sonuc_uzunluk() -> usize {
-    SONUC.lock().unwrap().len()
-}
-
-/// `sonuc_uzunluk` ile aynı; `kokek_` önekli C ABI adı.
-#[unsafe(no_mangle)]
-pub extern "C" fn kokek_sonuc_uzunluk() -> usize {
-    sonuc_uzunluk()
-}
-
-/// Artan bayt konumlarını tek geçişte karakter konumuna çeviren hafif imleç (`O(1)` ek bellek).
-struct BaytKarakterImleci<'a> {
-    metin: &'a str,
-    bayt: usize,
-    karakter: usize,
-}
-
-impl<'a> BaytKarakterImleci<'a> {
-    fn yeni(metin: &'a str) -> Self {
-        Self {
-            metin,
-            bayt: 0,
-            karakter: 0,
-        }
-    }
-
-    fn cevir(&mut self, hedef_bayt: usize) -> usize {
-        debug_assert!(hedef_bayt >= self.bayt && hedef_bayt <= self.metin.len());
-        if hedef_bayt < self.bayt {
-            self.bayt = 0;
-            self.karakter = 0;
-        }
-        if hedef_bayt > self.bayt {
-            self.karakter += self.metin[self.bayt..hedef_bayt].chars().count();
-            self.bayt = hedef_bayt;
-        }
-        self.karakter
-    }
-}
-
-fn parca_turu_adi(t: ParcaTuru) -> &'static str {
-    t.as_tr_str()
-}
-
-fn legacy_tur_debug(p: Pos) -> &'static str {
-    match p {
-        Pos::Noun => "Isim",
-        Pos::ProperNoun => "OzelIsim",
-        Pos::Abbreviation => "Kisaltma",
-        Pos::Pronoun(PronounKind::Personal) => "Zamir(Kisi)",
-        Pos::Pronoun(PronounKind::Demonstrative) => "Zamir(Isaret)",
-        Pos::Pronoun(PronounKind::Quantifier) => "Zamir(Miktar)",
-        Pos::Pronoun(PronounKind::Question) => "Zamir(Soru)",
-        Pos::Pronoun(PronounKind::Reflexive) => "Zamir(Donus)",
-        Pos::Pronoun(PronounKind::Other) => "Zamir(Diger)",
-        Pos::Verb => "Fiil",
-        Pos::Adjective => "Sifat",
-        Pos::Numeral => "Sayi",
-        Pos::Adverb => "Zarf",
-        Pos::Postposition => "Edat",
-        Pos::Question => "Soru",
-        Pos::Conjunction => "Baglac",
-        Pos::Interjection => "Unlem",
-        Pos::Determiner => "Belirleyici",
-        Pos::Duplicator => "Ikileme",
-    }
-}
-
-fn analiz_yaz(s: &mut String, a: &Analiz) {
-    s.push_str("{\"bolutleme\":");
-    json_kacis(s, &a.bolutleme());
-    s.push_str(",\"kok\":");
-    json_kacis(s, &a.root);
-    s.push_str(",\"lemma\":");
-    json_kacis(s, &a.dictionary_form);
-    s.push_str(",\"tur\":");
-    json_kacis(s, legacy_tur_debug(a.pos));
-    s.push_str(",\"son_tur\":");
-    json_kacis(s, legacy_tur_debug(a.derived_pos()));
-    s.push_str(",\"govde\":");
-    json_kacis(s, &a.govde());
-    s.push_str(",\"ekler\":[");
-    for (j, e) in a.morphemes.iter().enumerate() {
-        if j > 0 {
-            s.push(',');
-        }
-        s.push_str("{\"kimlik\":");
-        json_kacis(s, e.id.as_str());
-        s.push_str(",\"yuzey\":");
-        json_kacis(s, &e.surface);
-        s.push('}');
-    }
-    s.push_str("]}");
-}
-
-fn analiz_dizisi_yaz(s: &mut String, analizler: &[Analiz]) {
-    s.push('[');
-    for (i, a) in analizler.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        analiz_yaz(s, a);
-    }
-    s.push(']');
-}
-
-fn kelime_json(analizler: &[Analiz]) -> String {
-    let mut s = String::new();
-    analiz_dizisi_yaz(&mut s, analizler);
-    s
-}
-
-type KonumluParca<'a> = (
-    bolutleme::Parca<'a>,
-    usize,
-    usize,
-    Option<usize>,
-    Vec<Analiz>,
-);
-
-fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
-    let c = cozumleyici().lock().unwrap();
-    let cumle_listesi = bolutleme::cumle_parcalari(metin);
-    let mut imlec = BaytKarakterImleci::yeni(metin);
-    let mut s = String::with_capacity(metin.len().saturating_mul(6) + 32);
-    s.push_str("{\"cumleler\":[");
-
-    for (ci, (cumle, parcalar)) in cumle_listesi.into_iter().enumerate() {
-        if ci > 0 {
-            s.push(',');
-        }
-        let yuzeyler: Vec<&str> = parcalar.iter().map(|p| p.text).collect();
-        let detaylar = c.cumle_detay(&yuzeyler, esnek);
-
-        let konumlu: Vec<KonumluParca<'_>> = parcalar
-            .into_iter()
-            .zip(detaylar)
-            .map(|(p, (secilen, adaylar))| {
-                let p_bas = imlec.cevir(p.start);
-                let p_son = imlec.cevir(p.end);
-                (p, p_bas, p_son, secilen, adaylar)
-            })
-            .collect();
-        let c_bas = konumlu.first().map_or(0, |x| x.1);
-        let c_son = konumlu.last().map_or(0, |x| x.2);
-
-        s.push_str("{\"metin\":");
-        json_kacis(&mut s, cumle);
-        let _ = write!(s, ",\"bas\":{c_bas},\"son\":{c_son},\"parcalar\":[");
-
-        for (pi, (parca, p_bas, p_son, secilen, mut adaylar)) in konumlu.into_iter().enumerate() {
-            if pi > 0 {
-                s.push(',');
-            }
-            let cozumlenebilir = matches!(parca.kind, ParcaTuru::Word | ParcaTuru::Number);
-            if !cozumlenebilir {
-                adaylar.clear();
-            }
-            let secim = if cozumlenebilir {
-                secilen.and_then(|idx| adaylar.get(idx))
-            } else {
-                None
-            };
-
-            s.push_str("{\"metin\":");
-            json_kacis(&mut s, parca.text);
-            let _ = write!(
-                s,
-                ",\"bas\":{p_bas},\"son\":{p_son},\"tur\":\"{}\",\"secim\":",
-                parca_turu_adi(parca.kind)
-            );
-            match secim {
-                Some(a) => analiz_yaz(&mut s, a),
-                None => s.push_str("null"),
-            }
-            s.push_str(",\"adaylar\":");
-            analiz_dizisi_yaz(&mut s, &adaylar);
-            if cozumlenebilir && adaylar.is_empty() {
-                s.push_str(",\"yedek_kok\":");
-                json_kacis(&mut s, &yedek_arama_koku(parca.text));
-                s.push_str(",\"yedek_kokler\":[");
-                for (yi, yk) in yedek_arama_kokleri(parca.text).iter().enumerate() {
-                    if yi > 0 {
-                        s.push(',');
-                    }
-                    json_kacis(&mut s, yk);
-                }
-                s.push(']');
-            } else {
-                s.push_str(",\"yedek_kok\":null,\"yedek_kokler\":[]");
-            }
-            s.push('}');
-        }
-
-        s.push_str("]}");
-    }
-
-    s.push_str("]}");
-    s
-}
-
-/// JSON dize kaçışı: `"`, `\`, `\n`, `\r`, `\t` ve tüm denetim karakterleri (`< 0x20`).
-fn json_kacis(s: &mut String, d: &str) {
-    s.push('"');
-    for c in d.chars() {
-        match c {
-            '"' => s.push_str("\\\""),
-            '\\' => s.push_str("\\\\"),
-            '\n' => s.push_str("\\n"),
-            '\r' => s.push_str("\\r"),
-            '\t' => s.push_str("\\t"),
-            '\u{08}' => s.push_str("\\b"),
-            '\u{0c}' => s.push_str("\\f"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(s, "\\u{:04x}", c as u32);
-            }
-            c => s.push(c),
-        }
-    }
-    s.push('"');
-}
 
 #[cfg(test)]
-mod testler {
-    use super::*;
+mod tests {
+    use std::sync::Mutex;
 
-    static TEST_KILIDI: Mutex<()> = Mutex::new(());
+    use super::*;
+    use crate::json::escape_json;
+    use crate::service::lock_unpoisoned;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn json_kacis_ozel_karakterler() {
+    fn json_escape_special_characters() {
         let mut s = String::new();
-        json_kacis(&mut s, "İğne \"a\\b\"\n\r\t\u{0007}");
+        escape_json(&mut s, "İğne \"a\\b\"\n\r\t\u{0007}");
         assert_eq!(s, "\"İğne \\\"a\\\\b\\\"\\n\\r\\t\\u0007\"");
     }
 
     #[test]
-    fn kelime_cozumle_ve_son_tur_json_cikti() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        let c = cozumleyici().lock().unwrap();
-        let j = kelime_json(&c.cozumle("kitaplarımızdan"));
+    fn analyze_emits_english_keys_pos_and_ud_feats() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let j = service::analyze("kitaplarımızdan");
         assert!(
-            j.starts_with("[{\"bolutleme\":\"kitap+lar+ımız+dan\""),
+            j.starts_with("[{\"segmentation\":\"kitap+lar+ımız+dan\""),
             "{j}"
         );
-        assert!(j.contains("\"son_tur\":\"Isim\""), "{j}");
+        assert!(j.contains("\"root\":\"kitap\""), "{j}");
+        assert!(j.contains("\"stem\":\"kitap\""), "{j}");
+        assert!(j.contains("\"dictionaryForm\":\"kitap\""), "{j}");
+        assert!(j.contains("\"pos\":\"Noun\""), "{j}");
+        assert!(j.contains("\"derivedPos\":\"Noun\""), "{j}");
+        assert!(
+            j.contains("\"udFeats\":{\"Case\":\"Abl\",\"Number\":\"Plur\",\"Number[psor]\":\"Plur\",\"Person\":\"3\",\"Person[psor]\":\"1\"}"),
+            "{j}"
+        );
+        assert!(
+            j.contains(
+                "\"udFeatsStr\":\"Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1\""
+            ),
+            "{j}"
+        );
 
-        let j_onemli = kelime_json(&c.cozumle("önemli"));
+        let j_onemli = service::analyze("önemli");
         assert!(
             j_onemli.contains(
-                "\"kok\":\"önem\",\"lemma\":\"önem\",\"tur\":\"Isim\",\"son_tur\":\"Sifat\""
+                "\"root\":\"önem\",\"stem\":\"önemli\",\"dictionaryForm\":\"önem\",\"pos\":\"Noun\",\"derivedPos\":\"Adjective\""
             ),
             "{j_onemli}"
         );
+        assert!(j_onemli.contains("\"udFeats\":{}"), "{j_onemli}");
+        assert!(j_onemli.contains("\"udFeatsStr\":\"_\""), "{j_onemli}");
     }
 
     #[test]
-    fn metin_json_cumle_parca_ve_secim() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        let girdi =
+    fn analyze_text_emits_english_sentences_spans_and_fallbacks() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let _ = kokek_reset_dictionary();
+        let input =
             "Doğadan ilham alan bakanlık, 1923'te kuruldu.\n\"İğne\" https://ornek.tr adresinde.";
-        let b = girdi.as_bytes();
-        let p = ayir(b.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
-            let cikti_ptr = kokek_metin(p as usize, b.len()) as *const u8;
-            let uz = sonuc_uzunluk();
-            let j = std::str::from_utf8(std::slice::from_raw_parts(cikti_ptr, uz)).unwrap();
-            assert!(j.starts_with("{\"cumleler\":["));
-            assert!(j.contains("\"metin\":\"Doğadan\",\"bas\":0,\"son\":7,\"tur\":\"kelime\""));
-            assert!(j.contains("\"metin\":\"1923'te\""));
-            assert!(j.contains("\"tur\":\"sayi\""));
-            assert!(j.contains("\"kok\":\"1923\""));
-            assert!(j.contains("\"tur\":\"adres\""));
-            assert!(j.contains("\"tur\":\"noktalama\""));
-            assert!(j.contains("\\\"İğne\\\""));
-            birak(p, b.len());
-        }
+        let j = service::analyze_text(input, false);
+        assert!(j.starts_with("{\"sentences\":["), "{j}");
+        assert!(
+            j.contains("\"text\":\"Doğadan\",\"start\":0,\"end\":7,\"kind\":\"word\""),
+            "{j}"
+        );
+        assert!(j.contains("\"text\":\"1923'te\""), "{j}");
+        assert!(j.contains("\"kind\":\"number\""), "{j}");
+        assert!(j.contains("\"root\":\"1923\""), "{j}");
+        assert!(j.contains("\"kind\":\"address\""), "{j}");
+        assert!(j.contains("\"kind\":\"punctuation\""), "{j}");
+        assert!(j.contains("\\\"İğne\\\""), "{j}");
+
+        let oov = service::analyze_text("Dockerdan podcastleri Toggun okudu.", false);
+        assert!(
+            oov.contains(
+                "\"text\":\"Dockerdan\",\"start\":0,\"end\":9,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"docker\",\"fallbackRoots\":[\"dockerdan\",\"docker\"]"
+            ),
+            "{oov}"
+        );
+        assert!(
+            oov.contains(
+                "\"text\":\"podcastleri\",\"start\":10,\"end\":21,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"podcast\",\"fallbackRoots\":[\"podcastleri\",\"podcast\"]"
+            ),
+            "{oov}"
+        );
+        assert!(
+            oov.contains(
+                "\"text\":\"Toggun\",\"start\":22,\"end\":28,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"toggun\",\"fallbackRoots\":[\"toggun\",\"togg\"]"
+            ),
+            "{oov}"
+        );
+        assert!(
+            oov.contains("\"text\":\"okudu\"")
+                && oov.contains("\"fallbackRoot\":null,\"fallbackRoots\":[]"),
+            "{oov}"
+        );
     }
 
     #[test]
-    fn ascii_cozumle_ve_esnek_metin_json() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        let k = "gonlumuzden";
-        let kb = k.as_bytes();
-        let kp = ayir(kb.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(kb.as_ptr(), kp, kb.len());
-            let ptr = kokek_cozumle_ascii(kp as usize, kb.len()) as *const u8;
-            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
-            assert!(j.contains("\"bolutleme\":\"gönül+ümüz+den\""), "{j}");
-            birak(kp, kb.len());
+    fn ascii_analyze_and_flexible_text() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let j = service::analyze_ascii("gonlumuzden");
+        assert!(j.contains("\"segmentation\":\"gönül+ümüz+den\""), "{j}");
+
+        let text = "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.";
+        let jt = service::analyze_text(text, true);
+        for expected in [
+            "\"root\":\"öğrenci\"",
+            "\"root\":\"şirket\"",
+            "\"root\":\"eposta\"",
+            "\"root\":\"kısa\"",
+            "\"root\":\"yanıt\"",
+            "\"root\":\"kitap\"",
+            "\"root\":\"ışık\"",
+        ] {
+            assert!(jt.contains(expected), "missing {expected}: {jt}");
         }
 
-        let metin = "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.";
-        let mb = metin.as_bytes();
-        let mp = ayir(mb.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(mb.as_ptr(), mp, mb.len());
-            let ptr = kokek_metin_esnek(mp as usize, mb.len()) as *const u8;
-            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
-            for beklenen in [
-                "\"kok\":\"öğrenci\"",
-                "\"kok\":\"şirket\"",
-                "\"kok\":\"eposta\"",
-                "\"kok\":\"kısa\"",
-                "\"kok\":\"yanıt\"",
-                "\"kok\":\"kitap\"",
-                "\"kok\":\"ışık\"",
-            ] {
-                assert!(j.contains(beklenen), "eksik {beklenen}: {j}");
-            }
-            birak(mp, mb.len());
-        }
+        let jg = service::analyze_text("yeni gozluk aldi.", true);
+        assert!(
+            jg.contains("\"text\":\"gozluk\"")
+                && jg.contains("\"selection\":{\"segmentation\":\"gözlük\""),
+            "{jg}"
+        );
     }
 
     #[test]
-    fn ozel_sozluk_ekle_ve_sifirla() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        let baslangic = kokek_sozluk_sifirla();
-        let satirlar = "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\n";
-        let sb = satirlar.as_bytes();
-        let sp = ayir(sb.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(sb.as_ptr(), sp, sb.len());
-            let eklenen = kokek_sozluk_ekle(sp as usize, sb.len());
-            assert_eq!(eklenen, 3);
-            assert_eq!(kokek_kok_sayisi(), baslangic + 3);
-            birak(sp, sb.len());
+    fn custom_dictionary_overlay_and_fast_reset() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let base = kokek_reset_dictionary();
+        let lines = "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\n";
+        let added = service::add_dictionary(lines).unwrap();
+        assert_eq!(added, 3);
+        assert_eq!(kokek_root_count(), base + 3);
+        assert_eq!(kokek_kok_sayisi(), base + 3);
 
-            let k = "Labra";
-            let kp = ayir(k.len());
-            std::ptr::copy_nonoverlapping(k.as_ptr(), kp, k.len());
-            let ptr = kokek_cozumle(kp as usize, k.len()) as *const u8;
-            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
-            assert!(j.contains("\"kok\":\"labra\""), "{j}");
-            birak(kp, k.len());
-        }
-        assert_eq!(kokek_sozluk_sifirla(), baslangic);
+        let j = service::analyze("Labra");
+        assert!(
+            j.contains("\"root\":\"labra\"") && j.contains("\"pos\":\"ProperNoun\""),
+            "{j}"
+        );
+
+        // Malformed dictionary line returns structured error without mutating overlay.
+        assert!(service::add_dictionary("[P:Prop]").is_err());
+        assert_eq!(kokek_root_count(), base + 3);
+
+        assert_eq!(kokek_reset_dictionary(), base);
+        assert_eq!(service::analyze("Labra"), "[]");
     }
 
     #[test]
-    fn bos_girdi_guvenli() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        unsafe {
-            let p = kokek_metin(0, 0) as *const u8;
-            let j = std::str::from_utf8(std::slice::from_raw_parts(p, sonuc_uzunluk())).unwrap();
-            assert_eq!(j, "{\"cumleler\":[]}");
+    fn single_term_root_and_stem_and_empty_inputs() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let _ = kokek_reset_dictionary();
 
-            let pe = kokek_metin_esnek(0, 0) as *const u8;
-            let je = std::str::from_utf8(std::slice::from_raw_parts(pe, sonuc_uzunluk())).unwrap();
-            assert_eq!(je, "{\"cumleler\":[]}");
+        assert_eq!(
+            service::single_term("kitaplarımızdan", false, false),
+            "kitap"
+        );
+        assert_eq!(service::single_term("Dockerdan", false, false), "docker");
+        assert_eq!(service::single_term("claude", false, false), "claude");
+        assert_eq!(service::single_term("1923'te", false, false), "1923");
+        assert_eq!(service::single_term("isiktan", true, false), "ışık");
+        assert_eq!(service::single_term("gonlumuzden", true, false), "gönül");
+        assert_eq!(service::single_term("...", false, false), "");
+        assert_eq!(service::single_term("", false, false), "");
+        assert_eq!(service::single_term("   ", false, false), "");
+        assert_eq!(service::single_term("https://ornek.tr", false, false), "");
+        assert_eq!(service::single_term("iletisim@ornek.tr", true, false), "");
 
-            let p2 = kokek_cozumle(0, 0) as *const u8;
-            let j2 = std::str::from_utf8(std::slice::from_raw_parts(p2, sonuc_uzunluk())).unwrap();
-            assert_eq!(j2, "[]");
-
-            let p3 = kokek_cozumle_ascii(0, 0) as *const u8;
-            let j3 = std::str::from_utf8(std::slice::from_raw_parts(p3, sonuc_uzunluk())).unwrap();
-            assert_eq!(j3, "[]");
-        }
+        assert_eq!(service::single_term("kulaklığım", false, true), "kulaklık");
+        assert_eq!(
+            service::single_term("başkanlıktan", false, true),
+            "başkanlık"
+        );
+        assert_eq!(service::single_term("baskanligin", true, true), "başkanlık");
+        assert_eq!(
+            service::single_term("kitaplarımızdan", false, true),
+            "kitap"
+        );
     }
 
     #[test]
-    fn yedek_kok_ve_esnek_yuzey_onarimi_json() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        let _ = kokek_sozluk_sifirla();
+    fn v03_generate_attach_restore_syllabify_split_compound() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let _ = kokek_reset_dictionary();
 
-        let girdi = "Dockerdan podcastleri Toggun okudu.";
-        let gb = girdi.as_bytes();
-        let gp = ayir(gb.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(gb.as_ptr(), gp, gb.len());
-            let ptr = kokek_metin(gp as usize, gb.len()) as *const u8;
-            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
-            assert!(
-                j.contains(
-                    "\"metin\":\"Dockerdan\",\"bas\":0,\"son\":9,\"tur\":\"kelime\",\"secim\":null,\"adaylar\":[],\"yedek_kok\":\"docker\",\"yedek_kokler\":[\"dockerdan\",\"docker\"]"
-                ),
-                "{j}"
-            );
-            assert!(
-                j.contains(
-                    "\"metin\":\"podcastleri\",\"bas\":10,\"son\":21,\"tur\":\"kelime\",\"secim\":null,\"adaylar\":[],\"yedek_kok\":\"podcast\",\"yedek_kokler\":[\"podcastleri\",\"podcast\"]"
-                ),
-                "{j}"
-            );
-            assert!(
-                j.contains(
-                    "\"metin\":\"Toggun\",\"bas\":22,\"son\":28,\"tur\":\"kelime\",\"secim\":null,\"adaylar\":[],\"yedek_kok\":\"toggun\",\"yedek_kokler\":[\"toggun\",\"togg\"]"
-                ),
-                "{j}"
-            );
-            assert!(
-                j.contains("\"metin\":\"okudu\"")
-                    && j.contains("\"yedek_kok\":null,\"yedek_kokler\":[]"),
-                "{j}"
-            );
-            birak(gp, gb.len());
-        }
+        // generate
+        assert_eq!(
+            service::generate("kitap\0Noun\0A3pl,P1pl,Abl").unwrap(),
+            "[\"kitaplarımızdan\"]"
+        );
+        assert_eq!(
+            service::generate("git\0Verb\0Prog1+A1sg").unwrap(),
+            "[\"gidiyorum\"]"
+        );
+        assert_eq!(
+            service::generate("ben\0Pronoun\0Dat").unwrap(),
+            "[\"bana\"]"
+        );
+        assert!(service::generate("olmayankokxyz\0Noun\0Loc").is_err());
+        assert!(service::generate("kitap\0Noun\0Prog1").is_err());
+        assert!(service::generate("kitap\0BogusPos\0Loc").is_err());
 
-        let esnek_girdi = "yeni gozluk aldi.";
-        let eb = esnek_girdi.as_bytes();
-        let ep = ayir(eb.len());
-        unsafe {
-            std::ptr::copy_nonoverlapping(eb.as_ptr(), ep, eb.len());
-            let ptr = kokek_metin_esnek(ep as usize, eb.len()) as *const u8;
-            let j = std::str::from_utf8(std::slice::from_raw_parts(ptr, sonuc_uzunluk())).unwrap();
-            assert!(
-                j.contains("\"metin\":\"gozluk\"")
-                    && j.contains("\"secim\":{\"bolutleme\":\"gözlük\""),
-                "{j}"
-            );
-            birak(ep, eb.len());
-        }
+        // attach
+        assert_eq!(service::attach("1923\0Loc").unwrap(), "1923'te");
+        assert_eq!(service::attach("TBMM\0Dat").unwrap(), "TBMM'ye");
+        assert_eq!(
+            service::attach("Tokat\0a\0auto\0ProperNoun").unwrap(),
+            "Tokat'a"
+        );
+        assert_eq!(service::attach("ev\0da\0always").unwrap(), "ev'de");
+        assert_eq!(service::attach("Ankara\0da\0never").unwrap(), "Ankarada");
+        assert!(service::attach("ev\0BogusMorph").is_err());
+        assert!(service::attach("ev\0Loc\0invalid_policy").is_err());
+
+        // restore_diacritics
+        assert_eq!(
+            service::restore_diacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+            "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+        );
+        assert_eq!(service::restore_diacritics(""), "");
+
+        // syllabify & syllabify_strict
+        assert_eq!(
+            service::syllabify("kitaplarımızdan"),
+            "[\"ki\",\"tap\",\"la\",\"rı\",\"mız\",\"dan\"]"
+        );
+        assert_eq!(service::syllabify_strict("tren"), "null");
+        assert_eq!(service::syllabify_strict("kitap"), "[\"ki\",\"tap\"]");
+
+        // split_compound
+        assert_eq!(
+            service::split_compound("zeytinyağından"),
+            "[\"zeytin\",\"yağ\"]"
+        );
+        assert_eq!(service::split_compound("ayakkabı"), "[\"ayak\",\"kap\"]");
+        assert_eq!(service::split_compound("kitap"), "null");
     }
 
     #[test]
-    fn tek_terim_ham_utf8_kok_ve_kok_esnek() {
-        let _kilit = TEST_KILIDI.lock().unwrap();
-        let _ = kokek_sozluk_sifirla();
-
-        fn cagir(girdi: &str, esnek: bool) -> String {
-            let b = girdi.as_bytes();
-            let p = ayir(b.len());
-            unsafe {
-                if !b.is_empty() {
-                    std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
-                }
-                let cikti_ptr = if esnek {
-                    kokek_kok_esnek(p as usize, b.len()) as *const u8
-                } else {
-                    kokek_kok(p as usize, b.len()) as *const u8
-                };
-                let uz = sonuc_uzunluk();
-                let metin = std::str::from_utf8(std::slice::from_raw_parts(cikti_ptr, uz))
-                    .unwrap()
-                    .to_string();
-                birak(p, b.len());
-                metin
-            }
-        }
-
-        assert_eq!(cagir("kitaplarımızdan", false), "kitap");
-        assert_eq!(cagir("Dockerdan", false), "docker");
-        assert_eq!(cagir("claude", false), "claude");
-        assert_eq!(cagir("1923'te", false), "1923");
-        assert_eq!(cagir("isiktan", true), "ışık");
-        assert_eq!(cagir("gonlumuzden", true), "gönül");
-        assert_eq!(cagir("...", false), "");
-        assert_eq!(cagir("...", true), "");
-        assert_eq!(cagir("", false), "");
-        assert_eq!(cagir("", true), "");
-        assert_eq!(cagir("   ", false), "");
-        assert_eq!(cagir("https://ornek.tr", false), "");
-        assert_eq!(cagir("iletisim@ornek.tr", true), "");
-
-        unsafe {
-            let _ = kok(std::ptr::null(), 0);
-            assert_eq!(sonuc_uzunluk(), 0);
-            let _ = kok_esnek(std::ptr::null(), 0);
-            assert_eq!(sonuc_uzunluk(), 0);
-            let _ = govde(std::ptr::null(), 0);
-            assert_eq!(sonuc_uzunluk(), 0);
-            let _ = govde_esnek(std::ptr::null(), 0);
-            assert_eq!(sonuc_uzunluk(), 0);
-        }
-
-        fn cagir_govde(girdi: &str, esnek: bool) -> String {
-            let b = girdi.as_bytes();
-            let p = ayir(b.len());
-            unsafe {
-                if !b.is_empty() {
-                    std::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len());
-                }
-                let cikti_ptr = if esnek {
-                    kokek_govde_esnek(p as usize, b.len()) as *const u8
-                } else {
-                    kokek_govde(p as usize, b.len()) as *const u8
-                };
-                let uz = sonuc_uzunluk();
-                let metin = std::str::from_utf8(std::slice::from_raw_parts(cikti_ptr, uz))
-                    .unwrap()
-                    .to_string();
-                birak(p, b.len());
-                metin
-            }
-        }
-
-        assert_eq!(cagir_govde("başkanlıktan", false), "başkanlık");
-        assert_eq!(cagir_govde("kulaklığım", false), "kulaklık");
-        assert_eq!(cagir_govde("okuyucular", false), "okuyucu");
-        assert_eq!(cagir_govde("önemlidir", false), "önemli");
-        assert_eq!(cagir_govde("temizleşti", false), "temizleş");
-        assert_eq!(cagir_govde("kitaplarımızdan", false), "kitap");
-        assert_eq!(cagir_govde("baskanligin", true), "başkanlık");
-        assert_eq!(cagir_govde("gozlugum", true), "gözlük");
-        assert_eq!(cagir_govde("Turkiye'den", true), "türkiye");
-        assert_eq!(cagir_govde("...", false), "");
+    fn c_abi_init_and_empty_error_boundaries() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let count = kokek_init();
+        assert!(count >= 66_769);
+        assert_eq!(hazirla(), count);
+        assert_eq!(kokek_hazirla(), count);
+        assert_eq!(kokek_last_error_code(), ERR_NONE);
+        assert_eq!(service::analyze_text("", false), "{\"sentences\":[]}");
+        assert_eq!(service::analyze(""), "[]");
+        assert_eq!(service::analyze_ascii(""), "[]");
     }
 }

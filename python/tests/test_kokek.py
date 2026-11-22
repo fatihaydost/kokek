@@ -242,6 +242,8 @@ def test_pep561_tip_bildirimleri():
         "tokenize",
         "sentences",
         "fallback_root",
+        "syllabify",
+        "syllabify_strict",
         "Analiz",
         "Parca",
         "Kelime",
@@ -252,6 +254,7 @@ def test_pep561_tip_bildirimleri():
     } <= ust_adlar
     assert "fallback_root" in kokek.__all__
     assert "yedek_arama_koku" in kokek.__all__
+    assert "syllabify" in kokek.__all__
 
     analiz_sinif = next(
         d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Analysis"
@@ -266,6 +269,8 @@ def test_pep561_tip_bildirimleri():
         "derived_pos",
         "morphemes",
         "segmentation",
+        "ud_feats",
+        "ud_feats_str",
         "kok",
         "govde",
         "sozluk",
@@ -281,8 +286,10 @@ def test_pep561_tip_bildirimleri():
     metotlar = {d.name for d in coz_sinif.body if isinstance(d, ast.FunctionDef)}
     assert {
         "__init__",
+        "mode",
         "root_count",
         "add_dictionary",
+        "reset_dictionary",
         "analyze",
         "analyze_ascii",
         "analyze_batch",
@@ -294,8 +301,14 @@ def test_pep561_tip_bildirimleri():
         "search_roots_batch",
         "search_stems",
         "search_stems_batch",
+        "generate",
+        "attach",
+        "syllabify",
+        "split_compound",
+        "restore_diacritics",
         "kok_sayisi",
         "sozluk_ekle",
+        "sozluk_sifirla",
         "cozumle",
         "cozumle_ascii",
         "cozumle_toplu",
@@ -325,14 +338,15 @@ def test_ingilizce_birincil_api_ve_govde_kipi():
         "1. Dünya Savaşı bitti.",
         "Yeni dönem başladı.",
     ]
-    assert spans[0].text == "1." and spans[0].kind == "sayi"
+    assert spans[0].text == "1." and spans[0].kind == "number" and spans[0].tur == "sayi"
     assert kokek.fallback_root("Angular'da") == "angular"
     assert kokek.fallback_root("Docker'la") == "docker"
 
     analyses = analyzer.analyze("gözlüğüm")
     gozluk = next(a for a in analyses if a.root == "göz" and ("P1sg", "üm") in a.morphemes)
     assert gozluk.stem == gozluk.govde == "gözlük"
-    assert gozluk.pos == "Isim" and gozluk.derived_pos == "Isim"
+    assert gozluk.pos == "Noun" and gozluk.derived_pos == "Noun"
+    assert gozluk.tur == "Isim" and gozluk.son_tur == "Isim"
     assert gozluk.segmentation == "göz+lüğ+üm"
     assert gozluk.morphemes == [("Ness", "lüğ"), ("P1sg", "üm")]
 
@@ -491,3 +505,114 @@ def test_is_parcaciklari():
     [x.start() for x in t]
     [x.join() for x in t]
     assert sonuc == ["ev"] * 8
+
+
+def test_v03_english_literals_and_tr_compat():
+    text = "Ankara'ya 1923'te https://ornek.tr adresinden geldi!"
+    spans = kokek.tokenize(text)
+    by_text = {s.text: s for s in spans}
+    assert by_text["Ankara'ya"].kind == "word" and by_text["Ankara'ya"].tur == "kelime"
+    assert by_text["1923'te"].kind == "number" and by_text["1923'te"].tur == "sayi"
+    assert by_text["https://ornek.tr"].kind == "address" and by_text["https://ornek.tr"].tur == "adres"
+    assert by_text["!"].kind == "punctuation" and by_text["!"].tur == "noktalama"
+
+    toks = {t.text: t for t in c.analyze_text(text)[0]}
+    assert toks["Ankara'ya"].kind == "word" and toks["Ankara'ya"].tur == "kelime"
+    assert toks["1923'te"].kind == "number" and toks["1923'te"].tur == "sayi"
+    assert toks["https://ornek.tr"].kind == "address" and toks["https://ornek.tr"].tur == "adres"
+    assert toks["!"].kind == "punctuation" and toks["!"].tur == "noktalama"
+
+    onemli = next(a for a in c.analyze("önemli") if a.root == "önem")
+    assert onemli.pos == "Noun" and onemli.derived_pos == "Adjective"
+    assert onemli.tur == "Isim" and onemli.son_tur == "Sifat"
+
+    ankara = next(a for a in c.analyze("Ankara'ya") if a.root == "ankara")
+    assert ankara.pos == "ProperNoun" and ankara.tur == "Ozel"
+
+    geldi = next(a for a in c.analyze("geldi") if a.root == "gel")
+    assert geldi.pos == "Verb" and geldi.tur == "Fiil"
+    assert geldi.ud_feats["Tense"] == "Past"
+    assert geldi.ud_feats["Polarity"] == "Pos"
+    assert "Tense=Past" in geldi.ud_feats_str
+
+    kitap = c.analyze("kitaplarımızdan")[0]
+    assert kitap.ud_feats == {
+        "Case": "Abl",
+        "Number": "Plur",
+        "Number[psor]": "Plur",
+        "Person": "3",
+        "Person[psor]": "1",
+    }
+    assert kitap.ud_feats_str == "Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1"
+
+
+def test_v03_generate_attach_helpers_mode_and_reset():
+    strict = kokek.Analyzer()
+    flex = kokek.Analyzer(mode="flexible")
+    assert strict.mode == "strict"
+    assert flex.mode == "flexible"
+    assert any(a.root == "ışık" for a in flex.analyze("isiktan"))
+    assert flex.root("baskanliktan") == "başkan"
+    assert flex.stem("baskanliktan") == "başkanlık"
+    assert flex.stem("gozlugum") == "gözlük"
+    assert strict.analyze("isiktan", mode="flexible") != []
+
+    # Bidirectional morphological generation
+    assert strict.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]) == ["kitaplarımızdan"]
+    assert strict.generate("kitap", "Noun", ["Acc"]) == ["kitabı"]
+    assert strict.generate("git", "Verb", ["Prog1", "A1sg"]) == ["gidiyorum"]
+    assert strict.generate("ben", "Pronoun", ["Dat"]) == ["bana"]
+    assert strict.generate("kendi", "Pronoun", ["P1sg"]) == ["kendim"]
+
+    # Smart Turkish dynamic suffixing (`attach`)
+    assert strict.attach("1923", "Loc") == "1923'te"
+    assert strict.attach("TBMM", "Dat") == "TBMM'ye"
+    assert strict.attach("kitap", "A3pl+P1pl+Abl") == "kitaplarımızdan"
+    assert strict.attach("kitap", ["A3pl", "P1pl", "Abl"]) == "kitaplarımızdan"
+    assert strict.attach("Ankara", "da") == "Ankara'da"
+    assert strict.attach("Ankara", "da", apostrophe="never") == "Ankarada"
+    assert strict.attach("ev", "Loc", apostrophe="always") == "ev'de"
+    assert strict.attach("Van", "Loc", pos="ProperNoun") == "Van'da"
+
+    # Syllabification, compound splitting, diacritic restoration
+    assert kokek.syllabify("kitaplarımızdan") == ["ki", "tap", "la", "rı", "mız", "dan"]
+    assert strict.syllabify("kitaplarımızdan") == ["ki", "tap", "la", "rı", "mız", "dan"]
+    assert kokek.syllabify_strict("kitap") == ["ki", "tap"]
+    assert strict.split_compound("zeytinyağından") == ["zeytin", "yağ"]
+    assert strict.split_compound("bilgisayar") == ["bilgi", "sayar"]
+    assert strict.split_compound("kitap") is None
+    restored = strict.restore_diacritics("Ogrenciler kitabini isikta okudu.")
+    assert "Öğrenciler" in restored and "ışıkta" in restored
+
+    # O(1) dictionary overlay reset
+    custom = kokek.Analyzer(dictionary="fintek\nLabra [P:Prop]")
+    base_count = strict.root_count
+    assert custom.root_count == base_count + 2
+    assert custom.analyze("finteği") != []
+    custom.reset_dictionary()
+    assert custom.root_count == base_count
+    assert custom.analyze("finteği") == []
+
+
+def test_v03_error_mapping_value_errors():
+    def expect_value_error(fn):
+        try:
+            fn()
+        except ValueError:
+            return
+        raise AssertionError("expected ValueError")
+
+    expect_value_error(lambda: kokek.Analyzer(mode="bogus"))
+    expect_value_error(lambda: kokek.Analyzer(dictionary="foo", sozluk="bar"))
+    expect_value_error(lambda: kokek.Analyzer(dictionary="broken [P:NoSuchPos]"))
+    expect_value_error(lambda: c.add_dictionary("broken [unclosed"))
+    expect_value_error(lambda: c.analyze("kitap", mode="bogus"))
+    expect_value_error(lambda: c.analyze_text("kitap", flexible=True, mode="strict"))
+    expect_value_error(lambda: c.analyze_text("kitap", flexible=True, esnek=False))
+    expect_value_error(lambda: c.generate("qwrtzxyz", "Noun", ["Loc"]))
+    expect_value_error(lambda: c.generate("kitap", "NoSuchPos", ["Loc"]))
+    expect_value_error(lambda: c.generate("kitap", "Noun", ["NoSuchMorpheme"]))
+    expect_value_error(lambda: c.generate("kitap", "Noun", ["Prog1"]))
+    expect_value_error(lambda: c.attach("kitap", "NoSuchSuffix"))
+    expect_value_error(lambda: c.attach("kitap", "Loc", apostrophe="maybe"))
+    expect_value_error(lambda: c.attach("kitap", "Loc", pos="NoSuchPos"))

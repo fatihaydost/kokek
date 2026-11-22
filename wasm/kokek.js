@@ -1,217 +1,256 @@
 /**
  * kokek WebAssembly ES module wrapper (zero dependencies, Browser + Node.js compatible).
  * Primary API is English (`Analyzer`, `load`, `analyze`, `analyzeText`, `root`, `stem`,
- * `searchRoots`, `searchStems`); all Turkish names (`Cozumleyici`, `yukle`, `cozumle`, `metin`,
- * `kok`, `govde`, `aramaKokleri`, `aramaGovdeleri`, `aramaTerimleri`, `kokler`) are 100%
- * backward-compatible aliases.
+ * `searchRoots`, `searchStems`, `generate`, `attach`, `restoreDiacritics`, `syllabify`,
+ * `splitCompound`); all Turkish names (`Cozumleyici`, `yukle`, `cozumle`, `metin`, `kok`,
+ * `govde`, `aramaKokleri`, `aramaGovdeleri`, `aramaTerimleri`, `kokler`, `uret`, `ekle`,
+ * `turkcelestir`, `hecele`, `bilesikAyir`) are 100% backward-compatible aliases.
  * License: MIT OR Apache-2.0
  */
 
-const kodlayici = new TextEncoder();
-const cozucu = new TextDecoder();
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
-const EK_GETTERS = {
-  id: { get() { return this.kimlik; } },
-  surface: { get() { return this.yuzey; } },
+const POS_EN_TO_TR = Object.freeze({
+  Noun: "Isim",
+  ProperNoun: "OzelIsim",
+  Abbreviation: "Kisaltma",
+  Pronoun: "Zamir",
+  Verb: "Fiil",
+  Adjective: "Sifat",
+  Numeral: "Sayi",
+  Adverb: "Zarf",
+  Postposition: "Edat",
+  Question: "Soru",
+  Conjunction: "Baglac",
+  Interjection: "Unlem",
+  Determiner: "Belirleyici",
+  Duplicator: "Ikileme",
+});
+
+const KIND_EN_TO_TR = Object.freeze({
+  word: "kelime",
+  number: "sayi",
+  punctuation: "noktalama",
+  address: "adres",
+});
+
+const MORPHEME_TR_GETTERS = {
+  kimlik: { get() { return this.id; } },
+  yuzey: { get() { return this.surface; } },
 };
 
-const ANALIZ_GETTERS = {
-  segmentation: { get() { return this.bolutleme; } },
-  root: { get() { return this.kok; } },
-  stem: { get() { return this.govde; } },
-  dictionaryForm: { get() { return this.lemma; } },
-  pos: { get() { return this.tur; } },
-  derivedPos: { get() { return this.son_tur; } },
-  morphemes: { get() { return this.ekler; } },
+const ANALYSIS_TR_GETTERS = {
+  bolutleme: { get() { return this.segmentation; } },
+  kok: { get() { return this.root; } },
+  govde: { get() { return this.stem; } },
+  lemma: { get() { return this.dictionaryForm; } },
+  tur: { get() { return POS_EN_TO_TR[this.pos] ?? this.pos; } },
+  son_tur: { get() { return POS_EN_TO_TR[this.derivedPos] ?? this.derivedPos; } },
+  ekler: { get() { return this.morphemes; } },
 };
 
-const PARCA_GETTERS = {
-  text: { get() { return this.metin; } },
-  start: { get() { return this.bas; } },
-  end: { get() { return this.son; } },
-  kind: { get() { return this.tur; } },
-  selection: { get() { return this.secim; } },
-  candidates: { get() { return this.adaylar; } },
-  fallbackRoot: { get() { return this.yedek_kok; } },
-  fallbackRoots: { get() { return this.yedek_kokler; } },
+const TOKEN_TR_GETTERS = {
+  metin: { get() { return this.text; } },
+  bas: { get() { return this.start; } },
+  son: { get() { return this.end; } },
+  tur: { get() { return KIND_EN_TO_TR[this.kind] ?? this.kind; } },
+  secim: { get() { return this.selection; } },
+  adaylar: { get() { return this.candidates; } },
+  yedek_kok: { get() { return this.fallbackRoot; } },
+  yedek_kokler: { get() { return this.fallbackRoots; } },
 };
 
-const CUMLE_GETTERS = {
-  text: { get() { return this.metin; } },
-  start: { get() { return this.bas; } },
-  end: { get() { return this.son; } },
-  tokens: { get() { return this.parcalar; } },
+const SENTENCE_TR_GETTERS = {
+  metin: { get() { return this.text; } },
+  bas: { get() { return this.start; } },
+  son: { get() { return this.end; } },
+  parcalar: { get() { return this.tokens; } },
 };
 
-const METIN_SONUCU_GETTERS = {
-  sentences: { get() { return this.cumleler; } },
+const TEXT_RESULT_TR_GETTERS = {
+  cumleler: { get() { return this.sentences; } },
 };
 
-function analizSusle(a) {
+function decorateAnalysis(a) {
   if (!a) return a;
-  if (Array.isArray(a.ekler)) {
-    for (const ek of a.ekler) {
-      Object.defineProperties(ek, EK_GETTERS);
+  if (Array.isArray(a.morphemes)) {
+    for (const m of a.morphemes) {
+      Object.defineProperties(m, MORPHEME_TR_GETTERS);
     }
   }
-  return Object.defineProperties(a, ANALIZ_GETTERS);
+  return Object.defineProperties(a, ANALYSIS_TR_GETTERS);
 }
 
-function analizDizisiSusle(dizi) {
-  if (Array.isArray(dizi)) {
-    for (const a of dizi) analizSusle(a);
+function decorateAnalysisList(list) {
+  if (Array.isArray(list)) {
+    for (const a of list) decorateAnalysis(a);
   }
-  return dizi;
+  return list;
 }
 
-function metinSonucuSusle(sonuc) {
-  if (!sonuc || !Array.isArray(sonuc.cumleler)) return sonuc;
-  for (const cumle of sonuc.cumleler) {
-    if (Array.isArray(cumle.parcalar)) {
-      for (const parca of cumle.parcalar) {
-        if (parca.secim) analizSusle(parca.secim);
-        analizDizisiSusle(parca.adaylar);
-        Object.defineProperties(parca, PARCA_GETTERS);
+function decorateTextResult(result) {
+  if (!result || !Array.isArray(result.sentences)) return result;
+  for (const sentence of result.sentences) {
+    if (Array.isArray(sentence.tokens)) {
+      for (const token of sentence.tokens) {
+        if (token.selection) decorateAnalysis(token.selection);
+        decorateAnalysisList(token.candidates);
+        Object.defineProperties(token, TOKEN_TR_GETTERS);
       }
     }
-    Object.defineProperties(cumle, CUMLE_GETTERS);
+    Object.defineProperties(sentence, SENTENCE_TR_GETTERS);
   }
-  return Object.defineProperties(sonuc, METIN_SONUCU_GETTERS);
+  return Object.defineProperties(result, TEXT_RESULT_TR_GETTERS);
 }
 
-function nodeOrtamiMi() {
+function isNodeEnv() {
   return typeof process !== "undefined" && Boolean(process.versions && process.versions.node);
 }
 
-function agAdresiMi(deger) {
-  return /^(https?:|blob:|data:)/i.test(deger);
+function isNetworkUrl(value) {
+  return /^(https?:|blob:|data:)/i.test(value);
 }
 
-async function wasmOrnegiKur(kaynak) {
-  if (kaynak instanceof WebAssembly.Module) {
-    return WebAssembly.instantiate(kaynak, {});
+async function instantiateWasm(source) {
+  if (source instanceof WebAssembly.Module) {
+    return WebAssembly.instantiate(source, {});
   }
 
-  if (kaynak instanceof ArrayBuffer || ArrayBuffer.isView(kaynak)) {
-    const gorunum = ArrayBuffer.isView(kaynak)
-      ? new Uint8Array(kaynak.buffer, kaynak.byteOffset, kaynak.byteLength)
-      : kaynak;
-    const sonuc = await WebAssembly.instantiate(gorunum, {});
-    return sonuc.instance;
+  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
+    const view = ArrayBuffer.isView(source)
+      ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+      : source;
+    const result = await WebAssembly.instantiate(view, {});
+    return result.instance;
   }
 
   if (
-    kaynak &&
-    typeof kaynak === "object" &&
-    (typeof kaynak.arrayBuffer === "function" || typeof kaynak.then === "function")
+    source &&
+    typeof source === "object" &&
+    (typeof source.arrayBuffer === "function" || typeof source.then === "function")
   ) {
-    const cozulmus = typeof kaynak.then === "function" ? await kaynak : kaynak;
-    if (cozulmus && typeof cozulmus.arrayBuffer === "function") {
-      if ("ok" in cozulmus && !cozulmus.ok) {
-        throw new Error(`kokek WASM yüklenemedi (HTTP ${cozulmus.status})`);
+    const resolved = typeof source.then === "function" ? await source : source;
+    if (resolved && typeof resolved.arrayBuffer === "function") {
+      if ("ok" in resolved && !resolved.ok) {
+        throw new Error(`kokek WASM failed to load (HTTP ${resolved.status})`);
       }
-      const tampon = await cozulmus.arrayBuffer();
-      const { instance } = await WebAssembly.instantiate(tampon, {});
+      const buf = await resolved.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(buf, {});
       return instance;
     }
   }
 
-  if (kaynak === undefined || kaynak === null) {
-    const paketIciUrl = new URL("./kokek_wasm.wasm", import.meta.url);
-    if (nodeOrtamiMi() && paketIciUrl.protocol === "file:") {
+  if (source === undefined || source === null) {
+    const pkgUrl = new URL("./kokek_wasm.wasm", import.meta.url);
+    if (isNodeEnv() && pkgUrl.protocol === "file:") {
       const { readFile } = await import("node:fs/promises");
       try {
-        const baytlar = await readFile(paketIciUrl);
-        const { instance } = await WebAssembly.instantiate(baytlar, {});
+        const bytes = await readFile(pkgUrl);
+        const { instance } = await WebAssembly.instantiate(bytes, {});
         return instance;
-      } catch (ilkHata) {
-        if (ilkHata && ilkHata.code === "ENOENT") {
+      } catch (firstErr) {
+        if (firstErr && firstErr.code === "ENOENT") {
           const demoUrl = new URL("../demo/kokek_wasm.wasm", import.meta.url);
-          const baytlar = await readFile(demoUrl);
-          const { instance } = await WebAssembly.instantiate(baytlar, {});
+          const bytes = await readFile(demoUrl);
+          const { instance } = await WebAssembly.instantiate(bytes, {});
           return instance;
         }
-        throw ilkHata;
+        throw firstErr;
       }
     }
-    const yanit = await fetch(paketIciUrl);
-    if (!yanit.ok) {
-      throw new Error(`kokek WASM yüklenemedi (HTTP ${yanit.status})`);
+    const response = await fetch(pkgUrl);
+    if (!response.ok) {
+      throw new Error(`kokek WASM failed to load (HTTP ${response.status})`);
     }
-    const { instance } = await WebAssembly.instantiate(await yanit.arrayBuffer(), {});
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
     return instance;
   }
 
-  if (kaynak instanceof URL) {
-    if (nodeOrtamiMi() && kaynak.protocol === "file:") {
+  if (source instanceof URL) {
+    if (isNodeEnv() && source.protocol === "file:") {
       const { readFile } = await import("node:fs/promises");
-      const baytlar = await readFile(kaynak);
-      const { instance } = await WebAssembly.instantiate(baytlar, {});
+      const bytes = await readFile(source);
+      const { instance } = await WebAssembly.instantiate(bytes, {});
       return instance;
     }
-    const yanit = await fetch(kaynak);
-    if (!yanit.ok) {
-      throw new Error(`kokek WASM yüklenemedi (HTTP ${yanit.status})`);
+    const response = await fetch(source);
+    if (!response.ok) {
+      throw new Error(`kokek WASM failed to load (HTTP ${response.status})`);
     }
-    const { instance } = await WebAssembly.instantiate(await yanit.arrayBuffer(), {});
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
     return instance;
   }
 
-  if (typeof kaynak === "string") {
-    if (nodeOrtamiMi() && !agAdresiMi(kaynak)) {
+  if (typeof source === "string") {
+    if (isNodeEnv() && !isNetworkUrl(source)) {
       const { readFile } = await import("node:fs/promises");
-      const hedef = kaynak.startsWith("file://") ? new URL(kaynak) : kaynak;
-      const baytlar = await readFile(hedef);
-      const { instance } = await WebAssembly.instantiate(baytlar, {});
+      const target = source.startsWith("file://") ? new URL(source) : source;
+      const bytes = await readFile(target);
+      const { instance } = await WebAssembly.instantiate(bytes, {});
       return instance;
     }
-    const yanit = await fetch(kaynak);
-    if (!yanit.ok) {
-      throw new Error(`kokek WASM yüklenemedi (HTTP ${yanit.status})`);
+    const response = await fetch(source);
+    if (!response.ok) {
+      throw new Error(`kokek WASM failed to load (HTTP ${response.status})`);
     }
-    const { instance } = await WebAssembly.instantiate(await yanit.arrayBuffer(), {});
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
     return instance;
   }
 
-  throw new TypeError("Desteklenmeyen WASM kaynağı: yol, URL, Response, ArrayBuffer, Uint8Array veya WebAssembly.Module bekleniyor.");
+  throw new TypeError(
+    "Unsupported WASM source: expected path, URL, Response, ArrayBuffer, Uint8Array, or WebAssembly.Module."
+  );
 }
 
-function yedekAramaGovdesi(metin) {
-  const kesmesiz = metin.replace(/['’].*$/, "");
-  return (kesmesiz || metin)
+function fallbackSearchStem(text) {
+  const stripped = text.replace(/['’].*$/, "");
+  return (stripped || text)
     .toLocaleLowerCase("tr-TR")
     .replace(/â/g, "a")
     .replace(/î/g, "i")
     .replace(/û/g, "u");
 }
 
-function esnekMi(secenekler) {
-  if (typeof secenekler === "boolean") return secenekler;
-  return Boolean(secenekler && (secenekler.flexible || secenekler.esnek));
+function isFlexible(options) {
+  if (typeof options === "boolean") return options;
+  return Boolean(options && (options.flexible || options.esnek));
+}
+
+function isStrictSyllabify(options) {
+  if (typeof options === "boolean") return options;
+  return Boolean(options && (options.strict || options.kati));
 }
 
 export class Analyzer {
-  #ihrac;
-  #kokSayisi;
+  #exports;
+  #rootCount;
 
-  constructor(ihrac, kokSayisi) {
-    if (!ihrac || typeof ihrac.kokek_metin !== "function") {
-      throw new Error("Analyzer doğrudan new ile değil, await Analyzer.load() / Cozumleyici.yukle() ile oluşturulmalıdır.");
+  constructor(exports, rootCount) {
+    if (
+      !exports ||
+      (typeof exports.kokek_analyze_text !== "function" &&
+        typeof exports.kokek_metin !== "function")
+    ) {
+      throw new Error(
+        "Analyzer must be constructed via await Analyzer.load() / Cozumleyici.yukle()."
+      );
     }
-    this.#ihrac = ihrac;
-    this.#kokSayisi = kokSayisi;
+    this.#exports = exports;
+    this.#rootCount = rootCount;
   }
 
   static async load(source, options) {
-    const ornek = await wasmOrnegiKur(source);
-    const ihrac = ornek.exports;
-    const kokSayisi = ihrac.kokek_hazirla ? ihrac.kokek_hazirla() : ihrac.hazirla();
-    const coz = new Analyzer(ihrac, kokSayisi);
-    const ozelSozluk = options && (options.dictionary ?? options.sozluk);
-    if (typeof ozelSozluk === "string" && ozelSozluk.length > 0) {
-      coz.addDictionary(ozelSozluk);
+    const instance = await instantiateWasm(source);
+    const exports = instance.exports;
+    const initFn = exports.kokek_init || exports.kokek_hazirla || exports.hazirla;
+    const rootCount = initFn() >>> 0;
+    const analyzer = new Analyzer(exports, rootCount);
+    const customDict = options && (options.dictionary ?? options.sozluk);
+    if (typeof customDict === "string" && customDict.length > 0) {
+      analyzer.addDictionary(customDict);
     }
-    return coz;
+    return analyzer;
   }
 
   static async yukle(kaynak, secenekler) {
@@ -219,56 +258,88 @@ export class Analyzer {
   }
 
   get rootCount() {
-    return this.#kokSayisi;
+    return this.#rootCount;
   }
 
   get kokSayisi() {
-    return this.#kokSayisi;
+    return this.#rootCount;
   }
 
-  #utf8IleCagir(islev, girdi) {
-    const dizge = String(girdi);
-    const baytlar = kodlayici.encode(dizge);
-    const uzunluk = baytlar.length;
-    const ayir = this.#ihrac.kokek_ayir || this.#ihrac.ayir;
-    const birak = this.#ihrac.kokek_birak || this.#ihrac.birak;
+  #throwIfLastError() {
+    const codeFn = this.#exports.kokek_last_error_code;
+    if (typeof codeFn !== "function") return;
+    const code = codeFn() >>> 0;
+    if (code === 0) return;
+    const ptr = this.#exports.kokek_last_error_ptr() >>> 0;
+    const len = this.#exports.kokek_last_error_len() >>> 0;
+    const message =
+      len > 0
+        ? decoder.decode(new Uint8Array(this.#exports.memory.buffer, ptr, len))
+        : `kokek WASM error code ${code}`;
+    throw new Error(message);
+  }
 
-    const ptr = uzunluk > 0 ? ayir(uzunluk) : 0;
+  #withUtf8(fn, input) {
+    const str = String(input);
+    const bytes = encoder.encode(str);
+    const len = bytes.length;
+    const alloc = this.#exports.kokek_alloc || this.#exports.kokek_ayir || this.#exports.ayir;
+    const free = this.#exports.kokek_free || this.#exports.kokek_birak || this.#exports.birak;
+
+    const ptr = len > 0 ? alloc(len) >>> 0 : 0;
+    if (len > 0 && ptr === 0) {
+      this.#throwIfLastError();
+      throw new RangeError(`kokek WASM allocation failed for ${len} bytes`);
+    }
     try {
-      if (uzunluk > 0) {
-        new Uint8Array(this.#ihrac.memory.buffer, ptr, uzunluk).set(baytlar);
+      if (len > 0) {
+        new Uint8Array(this.#exports.memory.buffer, ptr, len).set(bytes);
       }
-      return islev(ptr, uzunluk);
+      return fn(ptr, len);
     } finally {
-      if (uzunluk > 0) {
-        birak(ptr, uzunluk);
+      if (len > 0) {
+        free(ptr, len);
       }
     }
   }
 
-  #jsonCagri(islev, girdi) {
-    const sonucUzunluk = this.#ihrac.kokek_sonuc_uzunluk || this.#ihrac.sonuc_uzunluk;
-    const sonucPtr = this.#utf8IleCagir(islev, girdi);
-    const ciktiBayt = sonucUzunluk();
-    const jsonMetni = cozucu.decode(new Uint8Array(this.#ihrac.memory.buffer, sonucPtr, ciktiBayt));
-    return JSON.parse(jsonMetni);
+  #resultLen() {
+    const fn =
+      this.#exports.kokek_result_len ||
+      this.#exports.kokek_sonuc_uzunluk ||
+      this.#exports.sonuc_uzunluk;
+    return fn() >>> 0;
   }
 
-  #tekTerimCagri(islev, kelime) {
-    if (kelime === null || kelime === undefined) return null;
-    const sonucUzunluk = this.#ihrac.kokek_sonuc_uzunluk || this.#ihrac.sonuc_uzunluk;
-    const sonucPtr = this.#utf8IleCagir(islev, kelime) >>> 0;
-    const ciktiBayt = sonucUzunluk() >>> 0;
-    if (ciktiBayt === 0) return null;
-    return cozucu.decode(new Uint8Array(this.#ihrac.memory.buffer, sonucPtr, ciktiBayt));
+  #jsonCall(fn, input) {
+    const resultPtr = this.#withUtf8(fn, input) >>> 0;
+    this.#throwIfLastError();
+    const byteLen = this.#resultLen();
+    const jsonText = decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));
+    return JSON.parse(jsonText);
+  }
+
+  #rawStringCall(fn, input) {
+    const resultPtr = this.#withUtf8(fn, input) >>> 0;
+    this.#throwIfLastError();
+    const byteLen = this.#resultLen();
+    if (byteLen === 0) return "";
+    return decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));
+  }
+
+  #singleTermCall(fn, word) {
+    if (word === null || word === undefined) return null;
+    const result = this.#rawStringCall(fn, word);
+    return result.length === 0 ? null : result;
   }
 
   addDictionary(lines) {
-    const eklenen = this.#utf8IleCagir(this.#ihrac.kokek_sozluk_ekle, lines) >>> 0;
-    this.#kokSayisi = this.#ihrac.kokek_kok_sayisi
-      ? this.#ihrac.kokek_kok_sayisi() >>> 0
-      : this.#kokSayisi + eklenen;
-    return eklenen;
+    const fn = this.#exports.kokek_add_dictionary || this.#exports.kokek_sozluk_ekle;
+    const added = this.#withUtf8(fn, lines) >>> 0;
+    this.#throwIfLastError();
+    const countFn = this.#exports.kokek_root_count || this.#exports.kokek_kok_sayisi;
+    this.#rootCount = countFn ? countFn() >>> 0 : this.#rootCount + added;
+    return added;
   }
 
   sozlukEkle(satirlar) {
@@ -276,9 +347,12 @@ export class Analyzer {
   }
 
   resetDictionary() {
-    const sifirla = this.#ihrac.kokek_sozluk_sifirla || this.#ihrac.sozluk_sifirla;
-    this.#kokSayisi = sifirla() >>> 0;
-    return this.#kokSayisi;
+    const fn =
+      this.#exports.kokek_reset_dictionary ||
+      this.#exports.kokek_sozluk_sifirla ||
+      this.#exports.sozluk_sifirla;
+    this.#rootCount = fn() >>> 0;
+    return this.#rootCount;
   }
 
   sozlukSifirla() {
@@ -286,7 +360,8 @@ export class Analyzer {
   }
 
   analyze(word) {
-    return analizDizisiSusle(this.#jsonCagri(this.#ihrac.kokek_cozumle, word));
+    const fn = this.#exports.kokek_analyze || this.#exports.kokek_cozumle;
+    return decorateAnalysisList(this.#jsonCall(fn, word));
   }
 
   cozumle(kelime) {
@@ -294,7 +369,8 @@ export class Analyzer {
   }
 
   analyzeAscii(word) {
-    return analizDizisiSusle(this.#jsonCagri(this.#ihrac.kokek_cozumle_ascii, word));
+    const fn = this.#exports.kokek_analyze_ascii || this.#exports.kokek_cozumle_ascii;
+    return decorateAnalysisList(this.#jsonCall(fn, word));
   }
 
   cozumleAscii(kelime) {
@@ -302,12 +378,12 @@ export class Analyzer {
   }
 
   analyzeBatch(words, options) {
-    const esnek = esnekMi(options);
-    const sonuc = [];
-    for (const kelime of words) {
-      sonuc.push(esnek ? this.analyzeAscii(kelime) : this.analyze(kelime));
+    const flexible = isFlexible(options);
+    const out = [];
+    for (const word of words) {
+      out.push(flexible ? this.analyzeAscii(word) : this.analyze(word));
     }
-    return sonuc;
+    return out;
   }
 
   cozumleToplu(kelimeler, secenekler) {
@@ -315,10 +391,10 @@ export class Analyzer {
   }
 
   analyzeText(input, options) {
-    const islev = esnekMi(options)
-      ? this.#ihrac.kokek_metin_esnek
-      : this.#ihrac.kokek_metin;
-    return metinSonucuSusle(this.#jsonCagri(islev, input));
+    const fn = isFlexible(options)
+      ? this.#exports.kokek_analyze_text_flexible || this.#exports.kokek_metin_esnek
+      : this.#exports.kokek_analyze_text || this.#exports.kokek_metin;
+    return decorateTextResult(this.#jsonCall(fn, input));
   }
 
   metin(girdi, secenekler) {
@@ -330,11 +406,11 @@ export class Analyzer {
   }
 
   analyzeTextBatch(texts, options) {
-    const sonuc = [];
-    for (const m of texts) {
-      sonuc.push(this.analyzeText(m, options));
+    const out = [];
+    for (const text of texts) {
+      out.push(this.analyzeText(text, options));
     }
-    return sonuc;
+    return out;
   }
 
   metinToplu(metinler, secenekler) {
@@ -342,10 +418,10 @@ export class Analyzer {
   }
 
   root(word, options) {
-    const islev = esnekMi(options)
-      ? this.#ihrac.kokek_kok_esnek || this.#ihrac.kok_esnek
-      : this.#ihrac.kokek_kok || this.#ihrac.kok;
-    return this.#tekTerimCagri(islev, word);
+    const fn = isFlexible(options)
+      ? this.#exports.kokek_root_flexible || this.#exports.kokek_kok_esnek || this.#exports.kok_esnek
+      : this.#exports.kokek_root || this.#exports.kokek_kok || this.#exports.kok;
+    return this.#singleTermCall(fn, word);
   }
 
   kok(kelime, secenekler) {
@@ -353,30 +429,95 @@ export class Analyzer {
   }
 
   stem(word, options) {
-    const islev = esnekMi(options)
-      ? this.#ihrac.kokek_govde_esnek || this.#ihrac.govde_esnek
-      : this.#ihrac.kokek_govde || this.#ihrac.govde;
-    return this.#tekTerimCagri(islev, word);
+    const fn = isFlexible(options)
+      ? this.#exports.kokek_stem_flexible ||
+        this.#exports.kokek_govde_esnek ||
+        this.#exports.govde_esnek
+      : this.#exports.kokek_stem || this.#exports.kokek_govde || this.#exports.govde;
+    return this.#singleTermCall(fn, word);
   }
 
   govde(kelime, secenekler) {
     return this.stem(kelime, secenekler);
   }
 
+  generate(root, pos, morphemes = []) {
+    const morphList =
+      typeof morphemes === "string"
+        ? morphemes
+        : Array.isArray(morphemes)
+          ? morphemes.join(",")
+          : Array.from(morphemes ?? []).join(",");
+    const payload = `${String(root)}\0${String(pos)}\0${morphList}`;
+    return this.#jsonCall(this.#exports.kokek_generate, payload);
+  }
+
+  uret(kok, tur, ekler = []) {
+    return this.generate(kok, tur, ekler);
+  }
+
+  attach(word, suffix, options) {
+    const suffixSpec =
+      typeof suffix === "string"
+        ? suffix
+        : Array.isArray(suffix)
+          ? suffix.join("+")
+          : Array.from(suffix ?? []).join("+");
+    const apostrophe = (options && (options.apostrophe ?? options.kesme)) ?? "";
+    const posHint = (options && (options.pos ?? options.tur)) ?? "";
+    const payload = `${String(word)}\0${suffixSpec}\0${String(apostrophe)}\0${String(posHint)}`;
+    return this.#rawStringCall(this.#exports.kokek_attach, payload);
+  }
+
+  ekle(kelime, ek, secenekler) {
+    return this.attach(kelime, ek, secenekler);
+  }
+
+  restoreDiacritics(text) {
+    return this.#rawStringCall(this.#exports.kokek_restore_diacritics, text);
+  }
+
+  diyakritikOnar(metin) {
+    return this.restoreDiacritics(metin);
+  }
+
+  turkcelestir(metin) {
+    return this.restoreDiacritics(metin);
+  }
+
+  syllabify(word, options) {
+    const fn = isStrictSyllabify(options)
+      ? this.#exports.kokek_syllabify_strict
+      : this.#exports.kokek_syllabify;
+    return this.#jsonCall(fn, word);
+  }
+
+  hecele(kelime, secenekler) {
+    return this.syllabify(kelime, secenekler);
+  }
+
+  splitCompound(word) {
+    return this.#jsonCall(this.#exports.kokek_split_compound, word);
+  }
+
+  bilesikAyir(kelime) {
+    return this.splitCompound(kelime);
+  }
+
   searchRoots(input, options) {
-    const { cumleler } = this.analyzeText(input, options);
-    const terimler = [];
-    for (const cumle of cumleler) {
-      for (const parca of cumle.parcalar) {
-        if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
-        terimler.push(
-          parca.secim
-            ? parca.secim.kok
-            : parca.yedek_kok || yedekAramaGovdesi(parca.metin)
+    const { sentences } = this.analyzeText(input, options);
+    const terms = [];
+    for (const sentence of sentences) {
+      for (const token of sentence.tokens) {
+        if (token.kind !== "word" && token.kind !== "number") continue;
+        terms.push(
+          token.selection
+            ? token.selection.root
+            : token.fallbackRoot || fallbackSearchStem(token.text)
         );
       }
     }
-    return terimler;
+    return terms;
   }
 
   searchTerms(input, options) {
@@ -392,113 +533,113 @@ export class Analyzer {
   }
 
   searchStems(input, options) {
-    const { cumleler } = this.analyzeText(input, options);
-    const terimler = [];
-    for (const cumle of cumleler) {
-      for (const parca of cumle.parcalar) {
-        if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
-        terimler.push(
-          parca.secim
-            ? parca.secim.govde
-            : parca.yedek_kok || yedekAramaGovdesi(parca.metin)
+    const { sentences } = this.analyzeText(input, options);
+    const terms = [];
+    for (const sentence of sentences) {
+      for (const token of sentence.tokens) {
+        if (token.kind !== "word" && token.kind !== "number") continue;
+        terms.push(
+          token.selection
+            ? token.selection.stem
+            : token.fallbackRoot || fallbackSearchStem(token.text)
         );
       }
     }
-    return terimler;
+    return terms;
   }
 
   aramaGovdeleri(girdi, secenekler) {
     return this.searchStems(girdi, secenekler);
   }
 
-  roots(input, mode = "secimli", options) {
-    let etkinKip = mode;
-    let etkinSecenekler = options;
+  roots(input, mode = "selective", options) {
+    let activeMode = mode;
+    let activeOptions = options;
     if (typeof mode === "object" && mode !== null && !Array.isArray(mode)) {
-      etkinSecenekler = mode;
-      etkinKip = mode.mode ?? mode.kip ?? "secimli";
+      activeOptions = mode;
+      activeMode = mode.mode ?? mode.kip ?? "selective";
     }
-    const secimliMi = etkinKip === "secimli" || etkinKip === "selective";
-    const tumuMu = etkinKip === "tum_kokler" || etkinKip === "all_roots";
-    if (!secimliMi && !tumuMu) {
+    const isSelective = activeMode === "selective" || activeMode === "secimli";
+    const isAll = activeMode === "all_roots" || activeMode === "tum_kokler";
+    if (!isSelective && !isAll) {
       throw new RangeError(
-        `Geçersiz arama kipi: "${etkinKip}". "selective"/"secimli" veya "all_roots"/"tum_kokler" bekleniyor.`
+        `Invalid search mode: "${activeMode}". Expected "selective"/"secimli" or "all_roots"/"tum_kokler".`
       );
     }
-    const { cumleler } = this.analyzeText(input, etkinSecenekler);
-    const kume = new Set();
-    for (const cumle of cumleler) {
-      for (const parca of cumle.parcalar) {
-        if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
-        if (secimliMi) {
-          kume.add(
-            parca.secim
-              ? parca.secim.kok
-              : parca.yedek_kok || yedekAramaGovdesi(parca.metin)
+    const { sentences } = this.analyzeText(input, activeOptions);
+    const set = new Set();
+    for (const sentence of sentences) {
+      for (const token of sentence.tokens) {
+        if (token.kind !== "word" && token.kind !== "number") continue;
+        if (isSelective) {
+          set.add(
+            token.selection
+              ? token.selection.root
+              : token.fallbackRoot || fallbackSearchStem(token.text)
           );
-        } else if (parca.adaylar.length > 0) {
-          for (const aday of parca.adaylar) {
-            kume.add(aday.kok);
+        } else if (token.candidates.length > 0) {
+          for (const candidate of token.candidates) {
+            set.add(candidate.root);
           }
-        } else if (Array.isArray(parca.yedek_kokler) && parca.yedek_kokler.length > 0) {
-          for (const yedek of parca.yedek_kokler) {
-            kume.add(yedek);
+        } else if (Array.isArray(token.fallbackRoots) && token.fallbackRoots.length > 0) {
+          for (const fallback of token.fallbackRoots) {
+            set.add(fallback);
           }
         } else {
-          kume.add(parca.yedek_kok || yedekAramaGovdesi(parca.metin));
+          set.add(token.fallbackRoot || fallbackSearchStem(token.text));
         }
       }
     }
-    return [...kume];
+    return [...set];
   }
 
   kokler(girdi, kip = "secimli", secenekler) {
     return this.roots(girdi, kip, secenekler);
   }
 
-  stems(input, mode = "secimli", options) {
-    let etkinKip = mode;
-    let etkinSecenekler = options;
+  stems(input, mode = "selective", options) {
+    let activeMode = mode;
+    let activeOptions = options;
     if (typeof mode === "object" && mode !== null && !Array.isArray(mode)) {
-      etkinSecenekler = mode;
-      etkinKip = mode.mode ?? mode.kip ?? "secimli";
+      activeOptions = mode;
+      activeMode = mode.mode ?? mode.kip ?? "selective";
     }
-    const secimliMi = etkinKip === "secimli" || etkinKip === "selective";
-    const tumuMu =
-      etkinKip === "tum_govdeler" ||
-      etkinKip === "all_stems" ||
-      etkinKip === "tum_kokler" ||
-      etkinKip === "all_roots";
-    if (!secimliMi && !tumuMu) {
+    const isSelective = activeMode === "selective" || activeMode === "secimli";
+    const isAll =
+      activeMode === "all_stems" ||
+      activeMode === "tum_govdeler" ||
+      activeMode === "all_roots" ||
+      activeMode === "tum_kokler";
+    if (!isSelective && !isAll) {
       throw new RangeError(
-        `Geçersiz gövde kipi: "${etkinKip}". "selective"/"secimli" veya "all_stems"/"tum_govdeler" bekleniyor.`
+        `Invalid stem mode: "${activeMode}". Expected "selective"/"secimli" or "all_stems"/"tum_govdeler".`
       );
     }
-    const { cumleler } = this.analyzeText(input, etkinSecenekler);
-    const kume = new Set();
-    for (const cumle of cumleler) {
-      for (const parca of cumle.parcalar) {
-        if (parca.tur !== "kelime" && parca.tur !== "sayi") continue;
-        if (secimliMi) {
-          kume.add(
-            parca.secim
-              ? parca.secim.govde
-              : parca.yedek_kok || yedekAramaGovdesi(parca.metin)
+    const { sentences } = this.analyzeText(input, activeOptions);
+    const set = new Set();
+    for (const sentence of sentences) {
+      for (const token of sentence.tokens) {
+        if (token.kind !== "word" && token.kind !== "number") continue;
+        if (isSelective) {
+          set.add(
+            token.selection
+              ? token.selection.stem
+              : token.fallbackRoot || fallbackSearchStem(token.text)
           );
-        } else if (parca.adaylar.length > 0) {
-          for (const aday of parca.adaylar) {
-            kume.add(aday.govde);
+        } else if (token.candidates.length > 0) {
+          for (const candidate of token.candidates) {
+            set.add(candidate.stem);
           }
-        } else if (Array.isArray(parca.yedek_kokler) && parca.yedek_kokler.length > 0) {
-          for (const yedek of parca.yedek_kokler) {
-            kume.add(yedek);
+        } else if (Array.isArray(token.fallbackRoots) && token.fallbackRoots.length > 0) {
+          for (const fallback of token.fallbackRoots) {
+            set.add(fallback);
           }
         } else {
-          kume.add(parca.yedek_kok || yedekAramaGovdesi(parca.metin));
+          set.add(token.fallbackRoot || fallbackSearchStem(token.text));
         }
       }
     }
-    return [...kume];
+    return [...set];
   }
 
   govdeler(girdi, kip = "secimli", secenekler) {

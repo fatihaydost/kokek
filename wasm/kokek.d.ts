@@ -6,6 +6,40 @@
  * License: MIT OR Apache-2.0
  */
 
+/** Canonical English lexical part-of-speech tags (14 variants). */
+export type PosTag =
+  | "Noun"
+  | "ProperNoun"
+  | "Abbreviation"
+  | "Pronoun"
+  | "Verb"
+  | "Adjective"
+  | "Numeral"
+  | "Adverb"
+  | "Postposition"
+  | "Question"
+  | "Conjunction"
+  | "Interjection"
+  | "Determiner"
+  | "Duplicator";
+
+/** Backward-compatible Turkish part-of-speech tags exposed by `Analysis.tur` / `son_tur`. */
+export type TrPosTag =
+  | "Isim"
+  | "OzelIsim"
+  | "Kisaltma"
+  | "Zamir"
+  | "Fiil"
+  | "Sifat"
+  | "Sayi"
+  | "Zarf"
+  | "Edat"
+  | "Soru"
+  | "Baglac"
+  | "Unlem"
+  | "Belirleyici"
+  | "Ikileme";
+
 /** A morpheme ID and its surface realization in the word. */
 export interface Morpheme {
   readonly id: string;
@@ -30,22 +64,30 @@ export interface Analysis {
   /** Original headword spelling in dictionary (e.g. 'kâğıt'). */
   readonly dictionaryForm: string;
   readonly lemma: string;
-  /** Root part-of-speech ('Isim', 'Fiil', 'Sifat', 'Sayi', 'OzelIsim'…). */
-  readonly pos: string;
-  readonly tur: string;
-  /** Derived part-of-speech after derivational suffixes (e.g. 'Sifat' for 'önem+li'). */
-  readonly derivedPos: string;
-  readonly son_tur: string;
+  /** Canonical English root part-of-speech ('Noun', 'Verb', 'Adjective', 'ProperNoun', ...). */
+  readonly pos: PosTag;
+  /** Backward-compatible Turkish root part-of-speech ('Isim', 'Fiil', 'Sifat', 'OzelIsim', ...). */
+  readonly tur: TrPosTag;
+  /** Canonical English derived part-of-speech after derivational suffixes (e.g. 'Adjective' for 'önem+li'). */
+  readonly derivedPos: PosTag;
+  /** Backward-compatible Turkish derived part-of-speech ('Sifat' for 'önem+li'). */
+  readonly son_tur: TrPosTag;
   /** Chain of morphemes attached to the root. */
   readonly morphemes: readonly Morpheme[];
   readonly ekler: readonly Ek[];
+  /** Deterministic Universal Dependencies v2 morphological features as a key-value map. */
+  readonly udFeats: Readonly<Record<string, string>>;
+  /** Canonical UD v2 `FEATS` string (e.g. `'Case=Abl|Number=Plur|...'`, or `'_'` when empty). */
+  readonly udFeatsStr: string;
 }
 
 export type Analiz = Analysis;
 
-/** Token span kinds produced by the tokenizer. */
-export type SpanKind = "kelime" | "sayi" | "noktalama" | "adres";
-export type ParcaTuru = SpanKind;
+/** Canonical English token span kinds produced by the tokenizer. */
+export type SpanKind = "word" | "number" | "punctuation" | "address";
+/** Backward-compatible Turkish token span kinds exposed by `Token.tur`. */
+export type TrSpanKind = "kelime" | "sayi" | "noktalama" | "adres";
+export type ParcaTuru = TrSpanKind;
 
 /** A single sentence token with contextual selection and candidate analyses. */
 export interface Token {
@@ -56,7 +98,7 @@ export interface Token {
   readonly end: number;
   readonly son: number;
   readonly kind: SpanKind;
-  readonly tur: ParcaTuru;
+  readonly tur: TrSpanKind;
   readonly selection: Analysis | null;
   readonly secim: Analiz | null;
   readonly candidates: readonly Analysis[];
@@ -99,6 +141,28 @@ export interface TextOptions {
 }
 
 export type MetinSecenekleri = TextOptions;
+
+/** Apostrophe insertion policy for `Analyzer.attach` / `Cozumleyici.ekle`. */
+export type ApostrophePolicy = "auto" | "always" | "never";
+
+/** Options for `Analyzer.attach` / `Cozumleyici.ekle`. */
+export interface AttachOptions {
+  readonly apostrophe?: ApostrophePolicy;
+  readonly kesme?: ApostrophePolicy;
+  readonly pos?: PosTag | (string & {});
+  readonly tur?: PosTag | TrPosTag | (string & {});
+}
+
+export type EkleSecenekleri = AttachOptions;
+
+/** Options for `Analyzer.syllabify` / `Cozumleyici.hecele`. */
+export interface SyllabifyOptions {
+  /** Enforce strict Zemberek syllabification rules (returns `null` for consonant clusters like `"tren"`). */
+  readonly strict?: boolean;
+  readonly kati?: boolean;
+}
+
+export type HeceleSecenekleri = SyllabifyOptions;
 
 /** Options for loading the WASM analyzer. */
 export interface LoadOptions {
@@ -188,6 +252,51 @@ export declare class Analyzer {
 
   stem(word: string, options?: TextOptions | boolean): string | null;
   govde(kelime: string, secenekler?: MetinSecenekleri | boolean): string | null;
+
+  /** Forward morphological generation (`generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"])` -> `["kitaplarımızdan"]`). */
+  generate(
+    root: string,
+    pos: PosTag | TrPosTag | (string & {}),
+    morphemes?: Iterable<string> | string,
+  ): string[];
+  uret(
+    kok: string,
+    tur: PosTag | TrPosTag | (string & {}),
+    ekler?: Iterable<string> | string,
+  ): string[];
+
+  /** Smart Turkish dynamic suffixer (`attach("1923", "Loc")` -> `"1923'te"`, `attach("TBMM", "Dat")` -> `"TBMM'ye"`). */
+  attach(word: string, suffix: string | Iterable<string>, options?: AttachOptions): string;
+  ekle(kelime: string, ek: string | Iterable<string>, secenekler?: EkleSecenekleri): string;
+
+  /** Restores missing Turkish diacritics across text preserving casing, apostrophes, and punctuation. */
+  restoreDiacritics(text: string): string;
+  diyakritikOnar(metin: string): string;
+  turkcelestir(metin: string): string;
+
+  /** Splits a Turkish word into syllables (pass `{ strict: true }` for strict Zemberek rules). */
+  syllabify(
+    word: string,
+    options?: false | { readonly strict?: false; readonly kati?: false },
+  ): string[];
+  syllabify(
+    word: string,
+    options: true | { readonly strict: true } | { readonly kati: true },
+  ): string[] | null;
+  syllabify(word: string, options?: SyllabifyOptions | boolean): string[] | null;
+  hecele(
+    kelime: string,
+    secenekler?: false | { readonly strict?: false; readonly kati?: false },
+  ): string[];
+  hecele(
+    kelime: string,
+    secenekler: true | { readonly strict: true } | { readonly kati: true },
+  ): string[] | null;
+  hecele(kelime: string, secenekler?: HeceleSecenekleri | boolean): string[] | null;
+
+  /** Splits a Turkish compound word into its constituent roots (`"zeytinyağından"` -> `["zeytin", "yağ"]`), or `null`. */
+  splitCompound(word: string): string[] | null;
+  bilesikAyir(kelime: string): string[] | null;
 
   searchRoots(input: string, options?: TextOptions | boolean): string[];
   searchTerms(input: string, options?: TextOptions | boolean): string[];

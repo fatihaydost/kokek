@@ -1,4 +1,4 @@
-"""kokek: Turkish morphological analyzer, tokenizer, stemmer, and contextual disambiguator."""
+"""kokek: Turkish morphological analyzer, generator, tokenizer, stemmer, and disambiguator."""
 
 from .kokek import (
     Analiz,
@@ -13,6 +13,8 @@ from .kokek import (
     fallback_root,
     parcalar,
     sentences,
+    syllabify,
+    syllabify_strict,
     tokenize,
     yedek_arama_koku,
 )
@@ -25,6 +27,8 @@ __all__ = [
     "tokenize",
     "sentences",
     "fallback_root",
+    "syllabify",
+    "syllabify_strict",
     "Analiz",
     "Cozumleyici",
     "Kelime",

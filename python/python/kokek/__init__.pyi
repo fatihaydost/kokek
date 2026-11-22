@@ -1,10 +1,47 @@
-"""PEP 561 static type declarations for kokek (English primary API + Turkish aliases)."""
+"""PEP 561 static type declarations for kokek (English primary API + Turkish compat aliases)."""
 
 from collections.abc import Sequence
 from typing import Literal, TypeAlias, final
 
-SpanKind: TypeAlias = Literal["kelime", "sayi", "noktalama", "adres"]
-ParcaTuru: TypeAlias = SpanKind
+AnalysisMode: TypeAlias = Literal["strict", "flexible", "informal"]
+ApostrophePolicy: TypeAlias = Literal["auto", "always", "never"]
+
+SpanKind: TypeAlias = Literal["word", "number", "punctuation", "address"]
+TrSpanKind: TypeAlias = Literal["kelime", "sayi", "noktalama", "adres"]
+ParcaTuru: TypeAlias = TrSpanKind
+
+PosTag: TypeAlias = Literal[
+    "Noun",
+    "ProperNoun",
+    "Abbreviation",
+    "Pronoun",
+    "Verb",
+    "Adjective",
+    "Numeral",
+    "Adverb",
+    "Postposition",
+    "Question",
+    "Conjunction",
+    "Interjection",
+    "Determiner",
+    "Duplicator",
+]
+TrPosTag: TypeAlias = Literal[
+    "Isim",
+    "Ozel",
+    "Kisa",
+    "Zamir",
+    "Fiil",
+    "Sifat",
+    "Sayi",
+    "Zarf",
+    "Edat",
+    "Soru",
+    "Baglac",
+    "Unlem",
+    "Bel",
+    "Ik",
+]
 
 @final
 class Analysis:
@@ -28,7 +65,7 @@ class Analysis:
 
     @property
     def dictionary_form(self) -> str:
-        """Original headword spelling in dictionary (e.g. 'kâğıt')."""
+        """Original headword spelling in dictionary (e.g. 'kâğıt', 'gelmek')."""
         ...
 
     @property
@@ -38,20 +75,24 @@ class Analysis:
     def sozluk(self) -> str: ...
 
     @property
-    def pos(self) -> str:
-        """Root part-of-speech tag (e.g. 'Isim', 'Fiil', 'Sifat', 'Ozel')."""
+    def pos(self) -> PosTag:
+        """Canonical English root part-of-speech tag (e.g. 'Noun', 'Verb', 'Adjective', 'ProperNoun')."""
         ...
 
     @property
-    def tur(self) -> str: ...
-
-    @property
-    def derived_pos(self) -> str:
-        """Part-of-speech tag after derivational suffixes (e.g. 'Sifat' for 'önem+li')."""
+    def tur(self) -> TrPosTag:
+        """Legacy Turkish root part-of-speech tag (e.g. 'Isim', 'Fiil', 'Sifat', 'Ozel')."""
         ...
 
     @property
-    def son_tur(self) -> str: ...
+    def derived_pos(self) -> PosTag:
+        """Canonical English part-of-speech tag after derivational suffixes (e.g. 'Adjective' for 'önem+li')."""
+        ...
+
+    @property
+    def son_tur(self) -> TrPosTag:
+        """Legacy Turkish part-of-speech tag after derivational suffixes (e.g. 'Sifat' for 'önem+li')."""
+        ...
 
     @property
     def morphemes(self) -> list[tuple[str, str]]:
@@ -68,6 +109,16 @@ class Analysis:
 
     @property
     def bolutleme(self) -> str: ...
+
+    @property
+    def ud_feats(self) -> dict[str, str]:
+        """Deterministic Universal Dependencies v2 morphological features in canonical key order."""
+        ...
+
+    @property
+    def ud_feats_str(self) -> str:
+        """Canonical UD v2 feature string (e.g. 'Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1' or '_')."""
+        ...
 
     def __repr__(self) -> str: ...
 
@@ -92,7 +143,7 @@ class Span:
     @property
     def kind(self) -> SpanKind: ...
     @property
-    def tur(self) -> ParcaTuru: ...
+    def tur(self) -> TrSpanKind: ...
     def __repr__(self) -> str: ...
 
 Parca: TypeAlias = Span
@@ -116,7 +167,7 @@ class Token:
     @property
     def kind(self) -> SpanKind: ...
     @property
-    def tur(self) -> ParcaTuru: ...
+    def tur(self) -> TrSpanKind: ...
     @property
     def root(self) -> str | None: ...
     @property
@@ -139,14 +190,18 @@ Kelime: TypeAlias = Token
 
 @final
 class Analyzer:
-    """Thread-safe Turkish morphological analyzer and disambiguator (releases the GIL)."""
+    """Thread-safe Turkish morphological analyzer, generator, and disambiguator (releases the GIL)."""
 
     def __init__(
         self,
         dictionary: str | None = None,
         *,
+        mode: AnalysisMode = "strict",
         sozluk: str | None = None,
     ) -> None: ...
+
+    @property
+    def mode(self) -> AnalysisMode: ...
 
     @property
     def root_count(self) -> int: ...
@@ -157,7 +212,10 @@ class Analyzer:
     def add_dictionary(self, lines: str) -> int: ...
     def sozluk_ekle(self, satirlar: str) -> int: ...
 
-    def analyze(self, word: str) -> list[Analysis]: ...
+    def reset_dictionary(self) -> None: ...
+    def sozluk_sifirla(self) -> None: ...
+
+    def analyze(self, word: str, *, mode: AnalysisMode | None = None) -> list[Analysis]: ...
     def cozumle(self, kelime: str) -> list[Analysis]: ...
 
     def analyze_ascii(self, word: str) -> list[Analysis]: ...
@@ -166,146 +224,186 @@ class Analyzer:
     def analyze_batch(
         self,
         words: Sequence[str],
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[list[Analysis]]: ...
 
     def cozumle_toplu(
         self,
         kelimeler: Sequence[str],
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[list[Analysis]]: ...
 
     def analyze_text(
         self,
         text: str,
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[list[Token]]: ...
 
     def metin(
         self,
         metin: str,
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[list[Token]]: ...
 
     def analyze_text_batch(
         self,
         texts: Sequence[str],
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[list[list[Token]]]: ...
 
     def metin_toplu(
         self,
         metinler: Sequence[str],
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[list[list[Token]]]: ...
 
     def root(
         self,
         word: str,
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> str | None: ...
 
     def kok(
         self,
         kelime: str,
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> str | None: ...
 
     def stem(
         self,
         word: str,
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> str | None: ...
 
     def govde(
         self,
         kelime: str,
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> str | None: ...
 
     def search_roots(
         self,
         text: str,
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[str]: ...
 
     def arama_kokleri(
         self,
         metin: str,
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[str]: ...
 
     def search_roots_batch(
         self,
         texts: Sequence[str],
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[list[str]]: ...
 
     def arama_kokleri_toplu(
         self,
         metinler: Sequence[str],
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[list[str]]: ...
 
     def search_stems(
         self,
         text: str,
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[str]: ...
 
     def arama_govdeleri(
         self,
         metin: str,
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[str]: ...
 
     def search_stems_batch(
         self,
         texts: Sequence[str],
-        flexible: bool = False,
+        flexible: bool | None = None,
         *,
+        mode: AnalysisMode | None = None,
         esnek: bool | None = None,
     ) -> list[list[str]]: ...
 
     def arama_govdeleri_toplu(
         self,
         metinler: Sequence[str],
-        esnek: bool = False,
+        esnek: bool | None = None,
         *,
         flexible: bool | None = None,
+        mode: AnalysisMode | None = None,
     ) -> list[list[str]]: ...
+
+    def generate(
+        self,
+        root: str,
+        pos: PosTag | str,
+        morphemes: Sequence[str],
+    ) -> list[str]: ...
+
+    def attach(
+        self,
+        word: str,
+        suffix: str | Sequence[str],
+        *,
+        apostrophe: ApostrophePolicy = "auto",
+        pos: PosTag | str | None = None,
+    ) -> str: ...
+
+    def syllabify(self, word: str) -> list[str]: ...
+
+    def split_compound(self, word: str) -> list[str] | None: ...
+
+    def restore_diacritics(self, text: str) -> str: ...
 
 Cozumleyici: TypeAlias = Analyzer
 
@@ -315,5 +413,7 @@ def sentences(text: str) -> list[str]: ...
 def cumleler(metin: str) -> list[str]: ...
 def fallback_root(word: str) -> str: ...
 def yedek_arama_koku(kelime: str) -> str: ...
+def syllabify(word: str) -> list[str]: ...
+def syllabify_strict(word: str) -> list[str] | None: ...
 
 __all__: list[str]

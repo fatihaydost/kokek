@@ -1,8 +1,8 @@
 # kokek-wasm
 
-Türkçe morfolojik çözümleyici, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`: **3.659.177 bayt / ~3,49 MB ham**, **`gzip -9`: 2.492.186 bayt / ~2,38 MB**) paket içindedir.
+Türkçe morfolojik çözümleyici, üretici, dinamik ekleyici, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`: **3.604.793 bayt / ~3,44 MiB ham**, **`gzip -9`: 2.133.984 bayt / ~2,04 MiB**) paket içindedir.
 
-> **API İsimlendirme:** Birincil JS/TS arayüzü İngilizce isimler (`Analyzer`, `load`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems`, `roots`, `stems`) kullanır; tüm Türkçe metot, seçenek ve alan adları (`Cozumleyici`, `yukle`, `metin`, `kok`, `govde`, `aramaTerimleri`, `aramaGovdeleri`, `kokler`, `govdeler`, `{ esnek: true }`) **%100 geriye dönük uyumlu takma ad** olarak korunur.
+> **API İsimlendirme:** Birincil JS/TS ve JSON arayüzü İngilizce isimler (`Analyzer`, `load`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems`, `roots`, `stems`, `generate`, `attach`, `restoreDiacritics`, `syllabify`, `splitCompound`, `udFeats`) kullanır; tüm Türkçe metot, seçenek ve özellik erişicileri (`Cozumleyici`, `yukle`, `metin`, `kok`, `govde`, `aramaTerimleri`, `aramaGovdeleri`, `kokler`, `govdeler`, `uret`, `ekle`, `turkcelestir`, `hecele`, `bilesikAyir`, `{ esnek: true }`) **%100 geriye dönük uyumlu takma ad** olarak korunur.
 
 ## Kurulum
 
@@ -169,11 +169,16 @@ const matchedIds = index.search("gonlumuzden docker");
 | `a.searchStems(text, { flexible? })` | `a.aramaGovdeleri(metin, { esnek? })` | TF koruyan BM25 yapım-koruyan gövde dizisi |
 | `a.roots(text, { mode?, flexible? })` | `a.kokler(metin, { kip?, esnek? })` | Tekilleştirilmiş (`Set`) kök dizisi (`"selective"` / `"all_roots"`) |
 | `a.stems(text, { mode?, flexible? })` | `a.govdeler(metin, { kip?, esnek? })` | Tekilleştirilmiş (`Set`) gövde dizisi (`"selective"` / `"all_stems"`) |
+| `a.generate(root, pos, morphemes)` | `a.uret(kok, tur, ekler)` | Çift yönlü morfolojik çekim/türetim üretimi |
+| `a.attach(word, suffix, options?)` | `a.ekle(kelime, ek, secenekler?)` | Sayı/kısaltma/özel ad/ortak sözcük dinamik ekleyici |
+| `a.restoreDiacritics(text)` | `a.turkcelestir(metin)` / `a.diyakritikOnar(metin)` | Bağlamsal Türkçe diyakritik onarımı |
+| `a.syllabify(word, { strict? })` | `a.hecele(kelime, { kati? })` | Türkçe heceleme (esnek veya Zemberek-katı) |
+| `a.splitCompound(word)` | `a.bilesikAyir(kelime)` | İki katmanlı bileşik sözcük ayrıştırma |
 
-JSON çıktı nesnelerinde hem İngilizce özellik erişicileri (`sentences`, `tokens`, `selection`, `candidates`, `fallbackRoot`, `segmentation`, `root`, `stem`, `dictionaryForm`, `pos`, `derivedPos`, `morphemes`, `id`, `surface`) hem Türkçe alanlar (`cumleler`, `parcalar`, `secim`, `adaylar`, `yedek_kok`, `bolutleme`, `kok`, `govde`, `lemma`, `tur`, `son_tur`, `ekler`, `kimlik`, `yuzey`) aynı anda mevcuttur.
+JSON çıktı nesnelerinde birincil alanlar İngilizce (`sentences`, `tokens`, `selection`, `candidates`, `fallbackRoot`, `fallbackRoots`, `segmentation`, `root`, `stem`, `dictionaryForm`, `pos`, `derivedPos`, `morphemes`, `id`, `surface`, `udFeats`, `udFeatsStr`) olup Türkçe geriye dönük özellik erişicileri (`cumleler`, `parcalar`, `secim`, `adaylar`, `yedek_kok`, `yedek_kokler`, `bolutleme`, `kok`, `govde`, `lemma`, `tur`, `son_tur`, `ekler`, `kimlik`, `yuzey`) aynı anda mevcuttur.
 
 ## Lisans
 
 `MIT OR Apache-2.0`.
 
-`kokek-wasm` derlemesi `default-features = false` ile üretilir; CC BY-SA 4.0 lisanslı UD ağırlıklarını (`lemma.bin`, `upos.bin`) içermez. İkiliye yalnızca `MIT OR Apache-2.0` lisanslı kaynak kodu, `Apache-2.0` lisanslı Zemberek-NLP sözlük verisi ve `MIT` lisanslı `TrMor2018` kesin Viterbi seçim modeli (`secim.bin`, ~1,99 MB) gömülüdür. Ayrıntılı kaynak bildirimleri için paket içindeki `LICENSE-MIT`, `LICENSE-APACHE` ve `NOTICE` dosyalarına bakınız.
+`kokek-wasm` derlemesi `default-features = false` ile üretilir; CC BY-SA 4.0 lisanslı UD ağırlıklarını (`lemma.kkm1`, `upos.kkm1`) içermez. İkiliye yalnızca `MIT OR Apache-2.0` lisanslı kaynak kodu, `Apache-2.0` lisanslı sıfır-kopyalı Zemberek-NLP sözlüğü (`lexicon.kkl1`) ve `MIT` lisanslı `i16` nicelemeli `TrMor2018` kesin Viterbi seçim modeli (`secim.kkm1`) gömülüdür. Ayrıntılı kaynak bildirimleri için paket içindeki `LICENSE-MIT`, `LICENSE-APACHE` ve `NOTICE` dosyalarına bakınız.

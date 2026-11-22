@@ -1,9 +1,9 @@
 # kokek
 
-> **English:** Zero-dependency Turkish morphological analyzer, tokenizer, and contextual disambiguator
+> **English:** Zero-dependency Turkish morphological analyzer, generator, tokenizer, and contextual disambiguator
 > for Rust, Tantivy, Python, and WebAssembly — **[README.en.md](README.en.md)** · **Canlı Vitrin / Live Demo:** **[fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)**
 
-Sıfır bağımlılıklı Türkçe morfolojik çözümleyici, tek geçişli bölütleyici ve kesin Viterbi tabanlı bağlamsal belirsizlik giderici (Rust, Tantivy, Python, WASM). Kelimeyi hem en derin sözlük köküne hem de son yapım ekini koruyan gövdesine ayırır:
+Sıfır çalışma zamanı bağımlılıklı, sıfır kopyalı (`KKL1`/`KKM1`) Türkçe morfolojik çözümleyici, çift yönlü üretici (`generate`/`attach`), tek geçişli bölütleyici ve kesin Viterbi tabanlı bağlamsal belirsizlik giderici (Rust, Tantivy, Python, WASM). Kelimeyi hem en derin sözlük köküne hem de son yapım ekini koruyan gövdesine ayırır:
 
 ```text
 kitaplarımızdan → kitap+lar+ımız+dan   (kök: kitap · gövde: kitap · A3pl, P1pl, Abl)
@@ -11,25 +11,29 @@ kulaklığım      → kulak+lığ+ım         (kök: kulak · gövde: kulaklık
 Kitapları       → kitap+lar+ı          (cümlede: "Kitapları okuyamadım." → A3pl, Acc)
 ```
 
-Hedef: Zemberek 0.17.1 morfotaktiğiyle uyumlu aday üretimi, sızıntısız belge bölmesinde ölçülmüş kesin Viterbi bağlamsal seçimi, tarayıcıda (WASM) sunucusuz çalışma ve Türkçe tam metin arama / RAG hatları için hem **derin kök (`kok` / `root`)** hem **yapım-koruyan gövde (`govde` / `stem`)** desteği.
+Hedef: Zemberek 0.17.1 morfotaktiğiyle %100 uyumlu aday üretimi, sızıntısız belge bölmesinde ölçülmüş kesin Viterbi bağlamsal seçimi, tarayıcıda (WASM) sunucusuz çalışma ve Türkçe tam metin arama / RAG hatları için hem **derin kök (`root` / `kok`)** hem **yapım-koruyan gövde (`stem` / `govde`)** desteği.
 
-## Özellikler ve Durum
+**Mimari ve belgeler:** [ARCHITECTURE.md](ARCHITECTURE.md) · [GLOSSARY.md](GLOSSARY.md) · [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md) · [docs/specs/](docs/specs/) · [docs/LRE_V03_NOTES.md](docs/LRE_V03_NOTES.md)
 
-Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin sıfır bağımlılıklı aktarımı:
+## Özellikler ve v0.3 Mimarisi
 
-- **İsim, sıfat ve zamir çekimi:** çoğul, iyelik, hâl, `-ki`, zamirler, bileşik isim, örtük çoğul, `su`/`akarsu`.
-- **Yapım ekleri, yapım-koruyan gövde (`Analiz::govde`) ve türemiş sözcük türü (`Analiz::son_tur`):** isimden/sıfattan/fiilden türetme (`evcik`, `güzellik`, `kulaklık`, `gözlükçü`, `önemli`, `temizleşti`, `okuyucu`, `okunabilirlik`); `Analiz::govde()` ve `Cozumleyici::{govde, govde_esnek, cumle_govde, cumle_govde_esnek, arama_govdeleri}` yapım eklerini koruyup yalnız çekim eklerini soyarken (`kulaklığım → kulaklık`, `gözlükçüler → gözlükçü`, `okuyucular → okuyucu`, `önemlidir → önemli`), `kok` en derin sözlük köküne (`kulak`, `gözlük`, `oku`, `önem`) iner; `son_tur()` tüm yapım zincirini izleyerek türemiş son türü (`önem+li`: `Isim → Sifat`) hesaplar.
-- **Fiil çekimi ve ek-fiil:** çatı, olumsuzluk, yeterlik/tezlik/sürerlik, zaman, kip, kişi (`okuyamadım`, `okutturdu`, `yaparlardı`, `diyor`, `evdeydim`, `kitaplarımızdandır`, `değilim`).
+Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin sıfır bağımlılıklı, `#![forbid(unsafe_code)]` korumalı aktarımı:
+
+- **Sıfır kopyalı ikili motor (`KKL1` + `KKM1`, `Clone + Send + Sync`):** `kokek-core` çalışma zamanında sıfır dış kasa bağımlılığı taşır ve üretim yolunda `.unwrap()` / `.expect()` kullanmaz. Önceden derlenmiş `data/lexicon.kkl1` ve `i16` nicelemeli `data/*.kkm1` tabloları (eski `f32` `.bin` ağırlıklarına karşı `0,0000` puan sapmayla) sayesinde soğuk `Analyzer::new()` **`0,60–0,63 ms` / `3,48–3,61 MB` VmHWM** (`~174–181×` hızlanma, `~18×` düşük bellek), soğuk türemiş `stem("okuyucular")` **`0,8 µs` / `4,69 MB`**, tam soğuk UD zinciri (`--features ud`) **`1,13–1,33 ms` / `8,72–8,82 MB`** değerlerine iner; ayrıntılar [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md) belgesindedir.
+- **İsim, sıfat, zamir ve fiil morfotaktiği (statik CSR otomat):** çoğul, iyelik, hâl, `-ki`, zamirler (`PronounMask(u64)`), bileşik isim, örtük çoğul, `su`/`akarsu`, çatı, olumsuzluk, yeterlik/tezlik/sürerlik, zaman, kip, kişi ve ek-fiil (`okuyamadım`, `okutturdu`, `evdeydim`, `kitaplarımızdandır`, `değilim`).
+- **Yapım-koruyan gövde (`Analysis::stem`) ve türemiş sözcük türü (`Analysis::derived_pos`):** `stem()` yapım eklerini koruyup yalnız çekim eklerini soyar (`kulaklığım → kulaklık`, `gözlükçüler → gözlükçü`, `okuyucular → okuyucu`, `önemlidir → önemli`), `root` en derin sözlük köküne (`kulak`, `gözlük`, `oku`, `önem`) iner, `derived_pos()` tüm yapım zincirini izleyerek türemiş son türü (`önem+li`: `Noun → Adjective`) hesaplar.
+- **Çift yönlü üretim (`generate`) ve akıllı ek bağlayıcı (`attach`):** Aynı CSR otomatı ve ses uyumu motoruyla kökten biçim üretir (`generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl])` → `"kitaplarımızdan"`, `generate("git", Pos::Verb, &[Prog1, A1sg])` → `"gidiyorum"`). `attach()` ise rakamlara (`1923'te`, `5.'si`), kısaltmalara (`TBMM'ye`, `T.C.'nin`), özel adlara (`Tokat'a`, `İkbal'e`), cins isimlere (`saatte`, `kalbi`, `anasınıfında`) ve sözlük dışı terimlere (`finteği`) TDK kesme kurallarıyla (`ApostrophePolicy`) ek bağlar.
+- **Dil yardımcıları ve ağırlıksız UD v2 `UdFeats`:** Sıfır kopyalı heceleme (`syllabify`, `syllabify_strict`), iki katmanlı bileşik kelime ayırma (`split_compound`: `"zeytinyağından"` → `["zeytin", "yağ"]`), tam metin diyakritik onarımı (`restore_diacritics`) ve model ağırlığı gerektirmeyen deterministik UD v2 morfolojik özellik yansıtması (`Analysis::to_ud_feats()` → `Case=Abl|Number=Plur|...`, saf `MIT OR Apache-2.0`).
 - **Kesme işareti, kısaltma ve rakamlı sözcükler:** `Ankara'ya`, `ABD'ye`, `T.C.'nin`, `Co.'nun`, `1923'te`, `5.`, `5.'si`, `3,5'i`, `%50'si`, şapka kuralı (#111, `hâlâ` ≠ `hal+a`).
-- **Klavye / ASCII hoşgörüsü (`cozumle_ascii`, `cumle_esnek`, `govde_esnek`):** Türkçe harflerin ASCII karşılıklarıyla yazıldığı girdileri (`"yeni urun fiyatlari"` → `["yeni", "ürün", "fiyat"]`, `"kitabini"` → `kitap+ı+nı`, `"gözluk"` → `gözlük`, `"isiktan"` → `ışık+tan`, `"kulakligim"` → kök `kulak` / gövde `kulaklık`, `"gonlumuzden"` → `gönül+ümüz+den`) $2^k$ dallanma yapmadan `ascii_govdeler` tablosu ve gerçek ses uyumu doğrulamasıyla çözümler (`TrMor2018 <DOC>` `%100 ASCII`'de **`%93,16`**, `TrMorphTester k ≥ 7` zorlu kelimelerde **`%98,24`** @ `33,4 µs`).
-- **Çalışma zamanı özel sözlük (`sozluk_ekle`):** Zemberek `.dict` biçimindeki kullanıcı satırlarını (`"Trendyol [P:Prop]"`, `"Togg [P:Prop]"`, `"fintek"`, `"logla [P:Verb]"`) yumuşama, ünlü düşmesi ve ASCII gövde tablolarıyla birlikte çalışma zamanında sözlüğe ekler.
-- **Tek geçişli bölütleme (`bolutleme::cumle_parcalari`, `parcalar`, `cumleler`):** kısaltma çakışmaları (`Dr.`, `Prof.`, `bul.`), URL, e-posta, etiket ve sayı biçimlerini koruyarak metni tek geçişte bayt konumlu cümle ve parçalara ayırır.
-- **Kesin Viterbi bağlamsal seçimi ve UD etiketleme:** `Cozumleyici::cumle` ve `cumle_esnek` cümle boyunca önceki/sonraki okumalar arası geçişleri kesin Viterbi dinamik programlamasıyla çözerek tam morfolojik okumayı (kök + tür + ek zinciri) seçer (soldan sağa açgözlü alternatif için `cumle_acgozlu`); `ud` özelliği açıkken `cumle_lemma`, `cumle_upos` ve `cumle_tam` UD tarzı lemmayı, evrensel sözcük türünü ve UPOS uyumlu okumayı birlikte verir.
-- **İsteğe bağlı `ud` Cargo özelliği (`--no-default-features`):** varsayılan `ud` özelliği kapatıldığında CC BY-SA 4.0 lisanslı `lemma.bin` ve `upos.bin` ikiliye dahil edilmez; çekirdek, `kokek-tantivy` ve `kokek-wasm` %100 `MIT OR Apache-2.0` kalır.
+- **Klavye / ASCII hoşgörüsü (`AnalysisMode::Flexible`):** Türkçe harflerin ASCII karşılıklarıyla yazıldığı girdileri (`"yeni urun fiyatlari"` → `["yeni", "ürün", "fiyat"]`, `"kitabini"` → `kitap+ı+nı`, `"gözluk"` → `gözlük`, `"isiktan"` → `ışık+tan`, `"kulakligim"` → kök `kulak` / gövde `kulaklık`, `"gonlumuzden"` → `gönül+ümüz+den`) $2^k$ dallanma yapmadan ses uyumu doğrulamasıyla çözümler (`TrMor2018 <DOC>` `%100 ASCII`'de **`%93,16`**, `TrMorphTester k ≥ 7` zorlu kelimelerde **`%98,24`** @ `33,4 µs`).
+- **Çalışma zamanı katmanlı sözlük (`OverlayLexicon`) ve yapılandırılabilir önbellek:** `add_dictionary` / `AnalyzerBuilder` Zemberek `.dict` satırlarını (`"Trendyol [P:Prop]"`, `"Togg [P:Prop]"`, `"fintek"`, `"logla [P:Verb]"`) işlem bütünlüğüyle (`Result<usize, KokekError>`) çalışma zamanında ekler; `reset_dictionary()` katmanı `O(1)` sürede sıfırlar. `CacheConfig` (`Disabled`, `ThreadLocal`, `Bounded`) bellek bütçesini denetler.
+- **Tek geçişli bölütleme (`tokenize`, `sentences`, `sentence_spans`):** kısaltma çakışmaları (`Dr.`, `Prof.`, `bul.`), URL, e-posta, etiket ve sayı biçimlerini koruyarak metni tek geçişte bayt konumlu cümle ve parçalara ayırır (soğuk `sentences()` **`8,1 µs`**).
+- **Kesin Viterbi bağlamsal seçimi ve isteğe bağlı `ud` özelliği:** Varsayılan derleme (`default = []`) saf **`MIT OR Apache-2.0`** lisanslıdır (`lexicon.kkl1` + `secim.kkm1` + `to_ud_feats`); CC BY-SA 4.0 lisanslı `lemma.kkm1` ve `upos.kkm1` ağırlıkları yalnız `features = ["ud"]` açıldığında derlenir (`disambiguate_lemma`, `disambiguate_upos`, `disambiguate_full`). İsteğe bağlı `serde` ve `rayon` özellikleri de sunulur.
+- **İngilizce birincil API + Türkçe uyumluluk:** Rust çekirdeğinde (`kokek::*`) ve `kokek-tantivy`'de birincil API İngilizcedir; sıfır ek yükle Türkçe takma adlar `kokek::tr` ve `kokek_tantivy::tr` modüllerinde yer alır.
 - **Bağlamalar ve canlı vitrin:**
-  - **Tantivy (`tantivy/`):** hem derin kök (`kaydet`, `kaydet_iki_asamali`, `sorgu_ayristirici_esnek`) hem yapım-koruyan gövde (`kaydet_govde`, `kaydet_govde_iki_asamali`, `sorgu_ayristirici_govde_esnek`) indeksleme ve sorgu kipleri.
-  - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), birincil İngilizce API (`from kokek import Analyzer`, `analyze_text`, `root`, `stem`, `search_roots_batch`, `search_stems_batch`) ve %100 uyumlu Türkçe takma adlar (`Cozumleyici`, `metin`, `kok`, `govde`, `arama_kokleri_toplu`, `arama_govdeleri_toplu`), PEP 561 `.pyi` tip bildirimleri, GIL bırakan toplu API.
-  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** bağımlılıksız C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`; birincil İngilizce API `load`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems` ve %100 uyumlu Türkçe takma adlar `yukle`, `aramaTerimleri`, `aramaGovdeleri`; `demo/kokek_wasm.wasm`: **3.659.177 bayt / ~3,49 MB**, **`gzip -9`: 2.492.186 bayt / ~2,38 MB**), [canlı laboratuvar vitrini](https://fatihaydost.github.io/kokek/) (`demo/index.html`).
+  - **Tantivy (`tantivy/`):** İngilizce birincil API (`register`, `register_stem`, `register_two_stage`, `query_parser_flexible`, `TokenizerMode`) ve `kokek_tantivy::tr` Türkçe takma adlarıyla derin kök ve yapım-koruyan gövde indeksleme/sorgulama (`MIT OR Apache-2.0`).
+  - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), GIL bırakan toplu API, PEP 561 `.pyi` tip bildirimleri, v0.3 yöntemleri (`generate`, `attach`, `syllabify`, `split_compound`, `restore_diacritics`, `ud_feats`), Türkçe takma adlar ve tek satırlık **`kokek.compat`** geçiş bağdaştırıcıları (`zeyrek` ve `TurkishStemmer`).
+  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** `wasm-bindgen` kullanmayan yalın C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`, `MIT OR Apache-2.0`; S7 tam uyumlu `wasm-release` derlemesi **`3.604.793` bayt / `gzip -9`: `2.133.984` bayt**, Node.js soğuk `load()` **`9,62 ms`**, ilk `analyzeText()` **`2,45 ms`**, `resetDictionary()` **`0,032 ms`**), [canlı laboratuvar vitrini](https://fatihaydost.github.io/kokek/) (`demo/index.html`).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -51,78 +55,103 @@ Bu ölçüm Zemberek uyumluluğudur, bağımsız doğruluk değildir. Zemberek't
 
 ## Kullanım (Rust)
 
-```rust
-let mut c = kokek::Cozumleyici::new();
-c.sozluk_ekle("Togg [P:Prop]\nfintek\nlogla [P:Verb]");
-
-for a in c.cozumle("kulaklığım") {
-    println!(
-        "{} | kök={} gövde={} ({:?} -> {:?})",
-        a.bolutleme(),
-        a.kok,
-        a.govde(),
-        a.tur,
-        a.son_tur()
-    );
-}
-assert_eq!(c.kok("kulaklığım"), "kulak");
-assert_eq!(c.govde("kulaklığım"), "kulaklık");
-
-// Kesin Viterbi + ASCII / İngilizce klavye hoşgörüsü:
-let esnek = c.cumle_esnek(&["Gozlukculer", "kulakligimi", "isikta", "onardi", "."]);
-assert_eq!(esnek[0].as_ref().unwrap().kok, "gözlük");
-assert_eq!(esnek[0].as_ref().unwrap().govde(), "gözlükçü");
-assert_eq!(esnek[1].as_ref().unwrap().kok, "kulak");
-assert_eq!(esnek[1].as_ref().unwrap().govde(), "kulaklık");
-assert_eq!(c.kok_esnek("kitabini"), "kitap");
-assert_eq!(c.kok_esnek("gözluk"), "gözlük");
-assert_eq!(
-    c.cumle_esnek(&["yeni", "urun", "fiyatlari"]).iter().map(|o| o.as_ref().unwrap().kok.as_str()).collect::<Vec<_>>(),
-    ["yeni", "ürün", "fiyat"]
-);
-```
-
-UD modelleri olmadan saf `MIT OR Apache-2.0` bağımlılığı olarak eklemek için:
+v0.3'te varsayılan kurulum (`default = []`) saf **`MIT OR Apache-2.0`** lisanslıdır (`lexicon.kkl1`, `secim.kkm1` ve kural tabanlı `to_ud_feats`). UD lemma/UPOS modelleri (`CC BY-SA 4.0`) yalnız `ud` özelliği açıldığında eklenir:
 
 ```toml
 [dependencies]
-kokek = { version = "0.1", default-features = false }
+# Saf MIT OR Apache-2.0 (varsayılan: sıfır dış bağımlılık, CC BY-SA ağırlığı yok):
+kokek = "0.1"
+
+# İsteğe bağlı: UD lemma + UPOS modelleri (CC BY-SA 4.0), serde veya rayon:
+# kokek = { version = "0.1", features = ["ud"] }
+```
+
+```rust
+use kokek::{AnalysisMode, Analyzer, MorphemeId::*, Pos, SuffixSpec, syllabify};
+
+let mut analyzer = Analyzer::new();
+analyzer.add_dictionary("Togg [P:Prop]\nfintek\nlogla [P:Verb]")?;
+
+for a in analyzer.analyze("kulaklığım") {
+    println!(
+        "{} | kök={} gövde={} ({:?} -> {:?}) | {}",
+        a.segmentation(),
+        a.root,
+        a.stem(),
+        a.pos,
+        a.derived_pos(),
+        a.to_ud_feats(),
+    );
+}
+assert_eq!(analyzer.root("kulaklığım"), "kulak");
+assert_eq!(analyzer.stem("kulaklığım"), "kulaklık");
+
+// Kesin Viterbi + ASCII / İngilizce klavye hoşgörüsü:
+let flex = analyzer.with_mode(AnalysisMode::Flexible);
+let esnek = flex.disambiguate(&["Gozlukculer", "kulakligimi", "isikta", "onardi", "."]);
+assert_eq!(esnek[0].as_ref().unwrap().root, "gözlük");
+assert_eq!(esnek[0].as_ref().unwrap().stem(), "gözlükçü");
+assert_eq!(flex.root("kitabini"), "kitap");
+assert_eq!(flex.search_roots("yeni urun fiyatlari"), ["yeni", "ürün", "fiyat"]);
+
+// Çift yönlü üretim (`generate`), akıllı ek bağlama (`attach`) ve dil yardımcıları:
+assert_eq!(analyzer.generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl])?, ["kitaplarımızdan"]);
+assert_eq!(analyzer.attach("1923", &SuffixSpec::parse("da")?), "1923'te");
+assert_eq!(analyzer.attach("TBMM", &SuffixSpec::parse("a")?), "TBMM'ye");
+assert_eq!(syllabify("kitaplarımızdan"), ["ki", "tap", "la", "rı", "mız", "dan"]);
+assert_eq!(analyzer.split_compound("zeytinyağından"), Some(vec!["zeytin".into(), "yağ".into()]));
+assert_eq!(
+    analyzer.restore_diacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+    "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+);
+```
+
+Eski Türkçe adlandırmayla devam etmek isteyen Rust projeleri sıfır ek yükle `kokek::tr` modülünü kullanabilir:
+
+```rust
+use kokek::tr::{AnalizTrExt, Cozumleyici, CozumleyiciTrExt};
+
+let c = Cozumleyici::new();
+assert_eq!(c.kok("kulaklığım"), "kulak");
+assert_eq!(c.govde("kulaklığım"), "kulaklık");
 ```
 
 ## Ölçüm
 
 ```bash
-./tools/veri-indir.sh                                 # veri/{trmor,ud} + ~/.cache/kokek-deney/{zemberek-0.18.0,ir,tc} (SHA-256)
-./tools/altin-veri.sh                                 # veri/isim.tsv, veri/kume.tsv (java, uv gerekir)
-cargo run --release --example olc -- veri/isim.tsv
-cargo run --release --example olc_kume -- veri/kume.tsv
-cargo run --release --example olc_kume -- veri/fiil_kume.tsv
-cargo run --release --example olc_kume -- veri/isim_tur_kume.tsv
-cargo run --release --example olc_kume -- veri/fiil_tur_kume.tsv
+./tools/veri-indir.sh                                           # veri/{trmor,ud} + ~/.cache/kokek-deney/{zemberek-0.18.0,ir,tc} (SHA-256)
+./tools/altin-veri.sh                                           # veri/isim.tsv, veri/kume.tsv (java, uv gerekir)
+cargo run --release -p kokek-train --bin olc --features ud -- veri/isim.tsv
+cargo run --release -p kokek-train --bin olc_kume -- veri/kume.tsv
+cargo run --release -p kokek-train --bin olc_kume -- veri/fiil_kume.tsv
+cargo run --release -p kokek-train --bin olc_kume -- veri/isim_tur_kume.tsv
+cargo run --release -p kokek-train --bin olc_kume -- veri/fiil_tur_kume.tsv
 ```
 
-Tam akademik deney paketi (içsel/dışsal betikler, kilitli `requirements.txt` ve şekil üreteci) için bkz. [makale/deneyler/README.md](makale/deneyler/README.md) ve [kiyas/README.md](kiyas/README.md).
+v0.3 öncesi/sonrası mühendislik ölçümleri (soğuk başlangıç, RSS, WASM boyutu, niceleme sadakati ve `examples/hiz` akışı) için [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md), tam akademik deney paketi için [makale/deneyler/README.md](makale/deneyler/README.md) ve [kiyas/README.md](kiyas/README.md) belgelerine bakın.
 
 ## Lisans
 
-- **Kod:** `MIT` veya `Apache-2.0`.
-- **Sözlük ve kısaltmalar (`data/zemberek/*`):** Zemberek-NLP'den, `Apache-2.0` (`NOTICE`).
-- **Derin kök ve kesin Viterbi seçim modeli (`data/secim.bin`, ~1,99 MB):** TrMor2018 belge bazlı eğitim kümesinden, `MIT` (`NOTICE`).
-- **UD modelleri (`data/lemma.bin` ~1,66 MB, `data/upos.bin` ~1,49 MB):** `UD_Turkish-BOUN`, `UD_Turkish-Kenet` ve `UD_Turkish-Penn` ağaç bankalarından eğitilmiştir; **CC BY-SA 4.0** koşullarıyla dağıtılır (`NOTICE`). `default-features = false` ile derlenen `kokek`, `kokek-tantivy` ve `kokek-wasm` ikilileri yalnız `secim.bin` modelini gömer; Python tekerleği UD modellerini de içerir.
+- **Kod:** `MIT` veya `Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
+- **Sözlük ve kısaltmalar (`data/lexicon.kkl1`, `data/zemberek/*`):** Zemberek-NLP'den, `Apache-2.0` ([NOTICE](NOTICE)).
+- **Derin kök ve kesin Viterbi seçim modeli (`data/secim.kkm1`, `1,45 MB`):** TrMor2018 belge bazlı eğitim kümesinden, `MIT` ([NOTICE](NOTICE)).
+- **Kural tabanlı UD v2 özellikleri (`Analysis::to_ud_feats()`):** Öğrenilmiş ağırlık içermez; varsayılan `MIT OR Apache-2.0` derlemesine dahildir.
+- **İsteğe bağlı UD modelleri (`features = ["ud"]`: `data/lemma.kkm1` `1,07 MB`, `data/upos.kkm1` `1,02 MB`):** `UD_Turkish-BOUN`, `UD_Turkish-Kenet` ve `UD_Turkish-Penn` ağaç bankalarından eğitilmiştir; **CC BY-SA 4.0** koşullarıyla dağıtılır ([NOTICE](NOTICE)). `UD_Turkish-IMST` (`CC BY-NC-SA 4.0`) hiçbir eğitim betiğine girmez. Varsayılan (`default = []`) `kokek`, `kokek-core`, `kokek-tantivy` ve `kokek-wasm` derlemeleri %100 `MIT OR Apache-2.0` kalır; Python tekerleği `ud` özelliğini içerir.
 - Ölçüm ve kıyas verileri (`TrMorphTester`, `TrMor2018`, `UD 2.18`, IR/TC kümeleri) depoya girmez; `tools/veri-indir.sh` ve `tools/altin-veri.sh` ile sabit sürümlerden indirilip doğrulanır.
 
 ## Tantivy (`kokek-tantivy`)
 
-`kokek-tantivy` (`tantivy/`, `default-features = false` ile %100 `MIT OR Apache-2.0`), Tantivy 0.27 için hem **derin kök** hem **yapım-koruyan gövde** ailesinde indeksleme ve sorgu kipleri sunar:
+`kokek-tantivy` (`tantivy/`, `#![forbid(unsafe_code)]`, saf `MIT OR Apache-2.0`), Tantivy 0.27 için hem **derin kök** hem **yapım-koruyan gövde** ailesinde İngilizce birincil API ve `kokek_tantivy::tr` Türkçe takma adları sunar:
 
-1. **Seçimli tek kök (`kaydet`, varsayılan) ve yapım-koruyan tek gövde (`kaydet_govde`):** metni tek geçişli `cumle_parcalari` ile böler ve kesin Viterbi ile bağlama göre belirsizliği giderilmiş **tek** kök (`kulaklığım → kulak`) ya da yapım-koruyan gövde (`kulaklığım → kulaklık`, `okuyucular → okuyucu`) yazar; sözlük dışı kesmesiz çekimli kelimelerde (`"Dockerdan"` → `docker`, `"podcastleri"` → `podcast`) yalın teknik terimleri (`"claude"`, `"vscode"`, `"sqlite"`) bozmadan `yedek_arama_koku` ile yüksek kesinlikli yedek kök üretir; `QueryParser::for_index` ve öbek sorgularıyla doğrudan çalışır.
-2. **İki aşamalı tüm kökler / gövdeler (`kaydet_iki_asamali` / `kaydet_govde_iki_asamali`):** indekse kelimenin olası tüm köklerini veya yapım-koruyan gövdelerini aynı pozisyonda yazar, sorguda `sorgu_ayristirici` / `sorgu_ayristirici_govde` ile tek terim arar (%100 duyarlılık).
-3. **Klavye / ASCII esnek sorgu (`sorgu_ayristirici_esnek` / `sorgu_ayristirici_govde_esnek`):** İngilizce klavyeyle yazılmış tek ve çok kelimeli sorguları (`"yeni urun fiyatlari"`, `"isiktan"`, `"kulakligim"`, `"gonlumuzden"`, `"gözluk"`, `"kitabini"`, `"bakanligin"`) ses uyumu doğrulaması ve Türkçe yüzey bağlam onarımıyla gerçek Türkçe kök veya gövdelerine indirger; `*_ile` çeşitlemeleri özel sözlük (`sozluk_ekle`) destekler.
+1. **Seçimli tek kök (`register`, varsayılan) ve yapım-koruyan tek gövde (`register_stem`):** metni tek geçişli `sentence_spans` ile böler ve kesin Viterbi ile bağlama göre belirsizliği giderilmiş **tek** kök (`kulaklığım → kulak`) ya da yapım-koruyan gövde (`kulaklığım → kulaklık`, `okuyucular → okuyucu`) yazar; sözlük dışı kesmesiz çekimli kelimelerde (`"Dockerdan"` → `docker`, `"podcastleri"` → `podcast`) yalın teknik terimleri (`"claude"`, `"vscode"`, `"sqlite"`) bozmadan `fallback_root` ile yüksek kesinlikli yedek kök üretir; `QueryParser::for_index` ve öbek sorgularıyla doğrudan çalışır.
+2. **İki aşamalı tüm kökler / gövdeler (`register_two_stage` / `register_stem_two_stage`):** indekse kelimenin olası tüm köklerini veya yapım-koruyan gövdelerini aynı pozisyonda yazar, sorguda `query_parser` / `query_parser_stem` ile tek terim arar (%100 duyarlılık).
+3. **Klavye / ASCII esnek sorgu (`query_parser_flexible` / `query_parser_stem_flexible`):** İngilizce klavyeyle yazılmış tek ve çok kelimeli sorguları (`"yeni urun fiyatlari"`, `"isiktan"`, `"kulakligim"`, `"gonlumuzden"`, `"gözluk"`, `"kitabini"`, `"bakanligin"`) ses uyumu doğrulaması ve Türkçe yüzey bağlam onarımıyla gerçek Türkçe kök veya gövdelerine indirger; `*_with` çeşitlemeleri özel sözlüklü `Analyzer` destekler.
 
 ```rust
-// Derin kök kipi (veya yapım-koruyan gövde için `kaydet_govde(&index)` + `sorgu_ayristirici_govde_esnek`):
-kokek_tantivy::kaydet(&index); // şemada .set_tokenizer(kokek_tantivy::AD)
-let ayristirici = kokek_tantivy::sorgu_ayristirici_esnek(&index, vec![metin_alani]);
+// Derin kök kipi (yapım-koruyan gövde için `register_stem(&index)` + `query_parser_stem_flexible`):
+kokek_tantivy::register(&index); // şemada .set_tokenizer(kokek_tantivy::TOKENIZER_NAME)
+let parser = kokek_tantivy::query_parser_flexible(&index, vec![metin_alani]);
+// Türkçe takma adlar için: `use kokek_tantivy::tr::*;` (`kaydet`, `sorgu_ayristirici_esnek`, ...)
 ```
 
 Tantivy'nin hazır Türkçe Snowball kök kesicisiyle kıyas (`Intel Core i5-11400H`):
@@ -308,23 +337,39 @@ from kokek import Analyzer, fallback_root
 
 a = Analyzer(dictionary="Trendyol [P:Prop]\nTogg [P:Prop]\nfintek")
 
-# Derin kök (`root`) ve yapım-koruyan gövde (`stem`) ayrımı + ASCII hoşgörüsü:
+# Derin kök (`root`), yapım-koruyan gövde (`stem`) ve ASCII hoşgörüsü:
 assert a.root("kulakligim", flexible=True) == "kulak"
 assert a.stem("kulakligim", flexible=True) == "kulaklık"
 assert a.search_stems("Gözlükçüler kulaklığımı onardı.") == ["gözlükçü", "kulaklık", "onar"]
 assert fallback_root("Dockerdan") == "docker"
 
+# v0.3 çift yönlü üretim, ek bağlama, heceleme, bileşik ayırma ve diyakritik onarımı:
+assert a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]) == ["kitaplarımızdan"]
+assert a.attach("1923", "da") == "1923'te"
+assert a.syllabify("kitaplarımızdan") == ["ki", "tap", "la", "rı", "mız", "dan"]
+assert a.split_compound("zeytinyağından") == ["zeytin", "yağ"]
+assert a.restore_diacritics("Ogrencilerimiz kitabini okudu.") == "Öğrencilerimiz kitabını okudu."
+
 # GIL bırakan toplu BM25/RAG dizinleme (terim sıklığını ve sırasını korur):
 docs = ["Parlak ışıktan gözlerimiz kamaştı.", "Yeni gözlükçü kulaklığımı onardı."]
 stem_batches = a.search_stems_batch(docs)
+
+# Mevcut zeyrek veya TurkishStemmer projelerinden tek satırda geçiş (`kokek.compat`):
+from kokek.compat import zeyrek
+from kokek.compat.turkish_stemmer import TurkishStemmer
+
+z = zeyrek.MorphAnalyzer()
+parses = z.analyze("Kitaplarımızdan okuduk.")
+stemmer = TurkishStemmer()
+assert stemmer.stem("kitaplarımızdan") == "kitap"
 ```
 
-API, arama/RAG örnekleri (`bm25s`, `rank-bm25`, `SQLite FTS5`) ve eksiksiz **İngilizce ↔ Türkçe takma ad tablosu** (`Analyzer` ↔ `Cozumleyici`, `analyze_text` ↔ `metin`, `root` ↔ `kok`, `stem` ↔ `govde`, `search_roots_batch` ↔ `arama_kokleri_toplu`, `search_stems_batch` ↔ `arama_govdeleri_toplu`) için bkz. [python/README.md](python/README.md). Tekerlek PEP 561 tip bildirimlerini (`__init__.pyi`, `py.typed`), `O(1)` ek bellekli karakter konumlarını (`text[tok.start:tok.end] == tok.text`) ve CC BY-SA 4.0 lisanslı `lemma.bin`/`upos.bin` ağırlıklarını (`NOTICE`) içerir.
-Tek çekirdek PyO3 sarmalayıcı tek koşu referansı (`TrMor2018 <DOC>`, `i5-11400H` `taskset -c 5`; 5-süreç tam derlem Rust protokolü yukarıda `166.970 [164.760–167.455]` tok/sn): `search_roots_batch` **`195.744` token/sn**, `search_stems_batch` **`196.077` token/sn**, `search_roots` **`159.461` token/sn**, tam UD+UPOS `analyze_text` **`94.497` token/sn**, tek kelime `analyze` **`79.350` kelime/sn** (toplu `82.873` kel/sn, `106,8 ms` yükleme; `akana 0.11.0`: `57.015` kel/sn, `85.363` cümle token/sn, `60,4 ms`).
+API, arama/RAG örnekleri (`bm25s`, `rank-bm25`, `SQLite FTS5`) ve eksiksiz **İngilizce ↔ Türkçe takma ad tablosu** (`Analyzer` ↔ `Cozumleyici`, `analyze_text` ↔ `metin`, `root` ↔ `kok`, `stem` ↔ `govde`, `search_roots_batch` ↔ `arama_kokleri_toplu`, `search_stems_batch` ↔ `arama_govdeleri_toplu`) için bkz. [python/README.md](python/README.md). Tekerlek PEP 561 tip bildirimlerini (`__init__.pyi`, `py.typed`), `O(1)` ek bellekli karakter konumlarını (`text[tok.start:tok.end] == tok.text`), saf İngilizce `SpanKind`/`Pos` değerlerini (eski Türkçe okuyucular `tur`/`son_tur` korunarak) ve CC BY-SA 4.0 lisanslı `lemma.kkm1`/`upos.kkm1` ağırlıklarını ([NOTICE](NOTICE)) içerir.
+Tek çekirdek PyO3 sarmalayıcı tek koşu referansı (`TrMor2018 <DOC>`, `i5-11400H` `taskset -c 5`; 5-süreç tam derlem Rust protokolü yukarıda `166.970 [164.760–167.455]` tok/sn): `search_roots_batch` **`195.744` token/sn**, `search_stems_batch` **`196.077` token/sn**, `search_roots` **`159.461` token/sn**, tam UD+UPOS `analyze_text` **`94.497` token/sn**, tek kelime `analyze` **`79.350` kelime/sn** (toplu `82.873` kel/sn; v0.1'deki `106,8 ms` yükleme süresi v0.3 sıfır kopyalı `KKL1`/`KKM1` ile milisaniye altına iner, bkz. [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md)).
 
 ## Tarayıcı ve Node.js (WASM)
 
-Canlı tarayıcı laboratuvarı: **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (veya yerelde çalıştırmak için):
+Canlı tarayıcı laboratuvarı: **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (yerelde çalıştırmak için):
 
 ```bash
 ./tools/wasm.sh
@@ -339,13 +384,16 @@ const a = await load(undefined, {
 });
 console.log(a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true }));
 console.log(a.searchRoots("yeni urun fiyatlari", { flexible: true })); // -> ["yeni", "ürün", "fiyat"]
-console.log(a.searchRoots("Kitap aldı, kitabı okudu."));     // -> ["kitap", "al", "kitap", "oku"]
 console.log(a.searchStems("Gözlükçüler kulaklığımı onardı.")); // -> ["gözlükçü", "kulaklık", "onar"]
 console.log(a.root("kulakligim", { flexible: true }));       // -> "kulak"
 console.log(a.stem("kulakligim", { flexible: true }));       // -> "kulaklık"
+console.log(a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"])); // -> ["kitaplarımızdan"]
+console.log(a.attach("1923", "da"));                         // -> "1923'te"
+console.log(a.restoreDiacritics("Ogrencilerimiz kitabini okudu.")); // -> "Öğrencilerimiz kitabını okudu."
+a.resetDictionary();                                         // O(1) katman sıfırlama (~0,032 ms)
 ```
 
-`kokek-wasm` (`wasm/`, birincil İngilizce API + %100 uyumlu Türkçe takma adlar ve `MiniSearch` / `Orama` / `FlexSearch` kancaları için bkz. [wasm/README.md](wasm/README.md)), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json` — %100 `MIT OR Apache-2.0`; `demo/kokek_wasm.wasm`: **3.659.177 bayt / ~3,49 MB**, **`gzip -9`: 2.492.186 bayt / ~2,38 MB**) sunar: `ayir(n)` ile ayrılan UTF-8 belleği `kokek_metin` / `kokek_metin_esnek` (tek geçişli cümle/parça bölütleme, kesin Viterbi `secim`, her adayda `kok` + `govde` + `son_tur`), `kokek_cozumle` / `kokek_cozumle_ascii`, `kokek_kok` / `kokek_kok_esnek` ve `kokek_govde` / `kokek_govde_esnek` (JSON ayrıştırmasız ham UTF-8 tek-terim kök/gövde) ya da `kokek_sozluk_ekle` / `kokek_sozluk_sifirla` ile işler, çıktının uzunluğunu `sonuc_uzunluk()` ile verir ve girdi belleğini `birak(ptr, len)` ile serbest bırakır.
+`kokek-wasm` (`wasm/`, birincil İngilizce API + %100 uyumlu Türkçe takma adlar ve `MiniSearch` / `Orama` / `FlexSearch` kancaları için bkz. [wasm/README.md](wasm/README.md)), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json`, %100 `MIT OR Apache-2.0`) sunar. v0.3 S7 `wasm-release` derlemesiyle tam uyumlu ikili **`3.604.793` bayt** ham / **`2.133.984` bayt `gzip -9`** (`-%10,2` aktarım boyutu), Node.js soğuk `load()` **`9,62 ms`** (`14,4×` hızlanma), ilk `analyzeText()` **`2,45 ms`** (`71×` hızlanma) ve `resetDictionary()` **`0,032 ms`** (`~4.300×` hızlanma) düzeyindedir (ayrıntılar: [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md)).
 
 ## UPOS
 

@@ -1,132 +1,311 @@
-//! kokek'in Python bağlayıcısı. Çalışma sırasında GIL bırakılır, nesne iş parçacıkları arasında
-//! paylaşılabilir. Konumlar Python dizinleriyle uyumlu olsun diye karakter cinsindendir.
-//! Birincil API İngilizcedir (`Analyzer`, `Analysis`, `Token`, `Span`); Türkçe adlar
-//! (`Cozumleyici`, `Analiz`, `Kelime`, `Parca` vb.) birebir geriye dönük uyumlu takma addır.
+//! Python bindings for `kokek` (English primary API + macro-generated Turkish compat aliases).
+//!
+//! Releases the GIL during Rust computation, exposes `Analyzer` as thread-safe (`RwLock`),
+//! converts UTF-8 byte spans into Python character indices via `kokek::ByteCharCursor`, and
+//! enforces `#![forbid(unsafe_code)]` with zero production `.unwrap()`/`.expect()` calls.
+#![forbid(unsafe_code)]
 
-use std::sync::RwLock;
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use kokek_cekirdek::tr::{
-    Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, ParcaTuru, bolutleme, secim::tur_adi,
-    yedek_arama_koku as core_yedek_arama_koku,
+use kokek_cekirdek::{
+    Analysis as CoreAnalysis, AnalysisMode, Analyzer as CoreAnalyzer, AnalyzerBuilder,
+    ApostrophePolicy, ByteCharCursor, KokekError, MorphemeId, Pos, PronounKind, SpanKind,
+    SuffixSpec, UdFeats, fallback_root as core_fallback_root, sentence_spans,
+    sentences as core_sentences, syllabify as core_syllabify,
+    syllabify_strict as core_syllabify_strict, tokenize as core_tokenize,
 };
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
-#[pyclass(frozen, module = "kokek")]
-#[derive(Clone)]
-struct Analysis {
-    kok: String,
-    govde: String,
-    sozluk: String,
-    tur: &'static str,
-    son_tur: &'static str,
-    ekler: Vec<(&'static str, String)>,
-    bolutleme: String,
+fn to_py_err(err: KokekError) -> PyErr {
+    match err {
+        KokekError::UnknownRoot { .. }
+        | KokekError::InvalidMorphemeSequence { .. }
+        | KokekError::InvalidDictionaryLine { .. }
+        | KokekError::InputTooLong { .. } => PyValueError::new_err(err.to_string()),
+        KokekError::Io(io_err) => PyIOError::new_err(io_err.to_string()),
+        other => PyRuntimeError::new_err(other.to_string()),
+    }
 }
 
-#[pymethods]
-impl Analysis {
-    #[getter]
-    fn root(&self) -> &str {
-        &self.kok
+fn parse_mode(mode: &str) -> PyResult<AnalysisMode> {
+    match mode {
+        "strict" => Ok(AnalysisMode::Strict),
+        "flexible" => Ok(AnalysisMode::Flexible),
+        "informal" => Ok(AnalysisMode::Informal),
+        other => Err(PyValueError::new_err(format!(
+            "invalid mode {other:?}: expected 'strict', 'flexible', or 'informal'"
+        ))),
     }
+}
 
-    #[getter]
-    fn kok(&self) -> &str {
-        &self.kok
+const fn mode_str(mode: AnalysisMode) -> &'static str {
+    match mode {
+        AnalysisMode::Strict => "strict",
+        AnalysisMode::Flexible => "flexible",
+        AnalysisMode::Informal => "informal",
     }
+}
 
-    #[getter]
-    fn stem(&self) -> &str {
-        &self.govde
+fn parse_mode_override(
+    mode: Option<&str>,
+    flexible: Option<bool>,
+    esnek: Option<bool>,
+) -> PyResult<Option<AnalysisMode>> {
+    let flex_flag = match (flexible, esnek) {
+        (Some(f), Some(e)) if f != e => {
+            return Err(PyValueError::new_err(
+                "conflicting 'flexible' and 'esnek' arguments",
+            ));
+        }
+        (Some(f), _) => Some(f),
+        (None, Some(e)) => Some(e),
+        (None, None) => None,
+    };
+    match (mode, flex_flag) {
+        (Some(_), Some(_)) => Err(PyValueError::new_err(
+            "'mode' cannot be combined with 'flexible' or 'esnek'",
+        )),
+        (Some(m), None) => Ok(Some(parse_mode(m)?)),
+        (None, Some(true)) => Ok(Some(AnalysisMode::Flexible)),
+        (None, Some(false)) => Ok(Some(AnalysisMode::Strict)),
+        (None, None) => Ok(None),
     }
+}
 
-    #[getter]
-    fn govde(&self) -> &str {
-        &self.govde
+fn parse_apostrophe(policy: &str) -> PyResult<ApostrophePolicy> {
+    match policy.to_ascii_lowercase().as_str() {
+        "auto" => Ok(ApostrophePolicy::Auto),
+        "always" => Ok(ApostrophePolicy::Always),
+        "never" => Ok(ApostrophePolicy::Never),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid apostrophe policy {policy:?}: expected 'auto', 'always', or 'never'"
+        ))),
     }
+}
 
-    #[getter]
-    fn dictionary_form(&self) -> &str {
-        &self.sozluk
-    }
+#[derive(Clone, Copy)]
+enum PosTarget {
+    Exact(Pos),
+    AnyPronoun,
+}
 
-    #[getter]
-    fn lemma(&self) -> &str {
-        &self.sozluk
-    }
+impl PosTarget {
+    const ALL_PRONOUNS: [Pos; 6] = [
+        Pos::Pronoun(PronounKind::Personal),
+        Pos::Pronoun(PronounKind::Demonstrative),
+        Pos::Pronoun(PronounKind::Reflexive),
+        Pos::Pronoun(PronounKind::Question),
+        Pos::Pronoun(PronounKind::Quantifier),
+        Pos::Pronoun(PronounKind::Other),
+    ];
 
-    #[getter]
-    fn sozluk(&self) -> &str {
-        &self.sozluk
-    }
-
-    #[getter]
-    fn pos(&self) -> &'static str {
-        self.tur
-    }
-
-    #[getter]
-    fn tur(&self) -> &'static str {
-        self.tur
-    }
-
-    #[getter]
-    fn derived_pos(&self) -> &'static str {
-        self.son_tur
-    }
-
-    #[getter]
-    fn son_tur(&self) -> &'static str {
-        self.son_tur
-    }
-
-    #[getter]
-    fn morphemes(&self) -> Vec<(&'static str, String)> {
-        self.ekler.clone()
-    }
-
-    #[getter]
-    fn ekler(&self) -> Vec<(&'static str, String)> {
-        self.ekler.clone()
-    }
-
-    #[getter]
-    fn segmentation(&self) -> &str {
-        &self.bolutleme
-    }
-
-    #[getter]
-    fn bolutleme(&self) -> &str {
-        &self.bolutleme
-    }
-
-    fn __repr__(&self) -> String {
-        if self.son_tur == self.tur {
-            format!("Analysis({}, {})", self.bolutleme, self.tur)
-        } else {
-            format!("Analysis({}, {}->{})", self.bolutleme, self.tur, self.son_tur)
+    const fn as_pos_hint(self) -> Pos {
+        match self {
+            Self::Exact(p) => p,
+            Self::AnyPronoun => Pos::Pronoun(PronounKind::Personal),
         }
     }
 }
 
-impl From<Analiz> for Analysis {
-    fn from(a: Analiz) -> Self {
-        let govde = a.govde();
-        let son_tur = tur_adi(a.derived_pos());
-        let bolutleme = a.bolutleme();
-        Analysis {
-            bolutleme,
-            govde,
-            tur: tur_adi(a.pos),
-            son_tur,
-            ekler: a
+fn parse_pos(raw: &str) -> PyResult<PosTarget> {
+    match raw.trim() {
+        "Noun" | "noun" | "Isim" => Ok(PosTarget::Exact(Pos::Noun)),
+        "ProperNoun" | "Prop" | "proper_noun" | "Ozel" | "OzelIsim" => {
+            Ok(PosTarget::Exact(Pos::ProperNoun))
+        }
+        "Abbreviation" | "Abbr" | "abbreviation" | "Kisa" | "Kisaltma" => {
+            Ok(PosTarget::Exact(Pos::Abbreviation))
+        }
+        "Pronoun" | "Pron" | "pronoun" | "Zamir" => Ok(PosTarget::AnyPronoun),
+        "Pronoun(Personal)" | "Personal" => {
+            Ok(PosTarget::Exact(Pos::Pronoun(PronounKind::Personal)))
+        }
+        "Pronoun(Demonstrative)" | "Demonstrative" => {
+            Ok(PosTarget::Exact(Pos::Pronoun(PronounKind::Demonstrative)))
+        }
+        "Pronoun(Quantifier)" | "Quantifier" => {
+            Ok(PosTarget::Exact(Pos::Pronoun(PronounKind::Quantifier)))
+        }
+        "Pronoun(Question)" => Ok(PosTarget::Exact(Pos::Pronoun(PronounKind::Question))),
+        "Pronoun(Reflexive)" | "Reflexive" => {
+            Ok(PosTarget::Exact(Pos::Pronoun(PronounKind::Reflexive)))
+        }
+        "Pronoun(Other)" => Ok(PosTarget::Exact(Pos::Pronoun(PronounKind::Other))),
+        "Verb" | "verb" | "Fiil" => Ok(PosTarget::Exact(Pos::Verb)),
+        "Adjective" | "Adj" | "adjective" | "Sifat" => Ok(PosTarget::Exact(Pos::Adjective)),
+        "Numeral" | "Num" | "numeral" | "Sayi" => Ok(PosTarget::Exact(Pos::Numeral)),
+        "Adverb" | "Adv" | "adverb" | "Zarf" => Ok(PosTarget::Exact(Pos::Adverb)),
+        "Postposition" | "Postp" | "postposition" | "Edat" => {
+            Ok(PosTarget::Exact(Pos::Postposition))
+        }
+        "Question" | "Ques" | "question" | "Soru" => Ok(PosTarget::Exact(Pos::Question)),
+        "Conjunction" | "Conj" | "conjunction" | "Baglac" => Ok(PosTarget::Exact(Pos::Conjunction)),
+        "Interjection" | "Interj" | "interjection" | "Unlem" => {
+            Ok(PosTarget::Exact(Pos::Interjection))
+        }
+        "Determiner" | "Det" | "determiner" | "Bel" | "Belirleyici" => {
+            Ok(PosTarget::Exact(Pos::Determiner))
+        }
+        "Duplicator" | "Dup" | "duplicator" | "Ik" | "Ikileme" => {
+            Ok(PosTarget::Exact(Pos::Duplicator))
+        }
+        other => Err(PyValueError::new_err(format!("unknown POS tag: {other:?}"))),
+    }
+}
+
+#[derive(FromPyObject)]
+enum SuffixArg {
+    Spec(String),
+    Morphemes(Vec<String>),
+}
+
+impl SuffixArg {
+    fn into_spec(self) -> PyResult<SuffixSpec<'static>> {
+        match self {
+            Self::Spec(s) => SuffixSpec::parse(&s).map_err(to_py_err),
+            Self::Morphemes(list) => SuffixSpec::parse(&list.join("+")).map_err(to_py_err),
+        }
+    }
+}
+
+/// Expands a `#[pymethods]` impl block with declarative zero-boilerplate Turkish aliases.
+macro_rules! py_tr_methods {
+    (
+        impl $ty:ident {
+            getters {
+                $(
+                    $alias:ident : $ret:ty = |$s:ident| $body:expr;
+                )*
+            }
+            methods {
+                $($extra:item)*
+            }
+        }
+    ) => {
+        #[pymethods]
+        impl $ty {
+            $(
+                #[getter]
+                fn $alias(&self) -> $ret {
+                    let $s = self;
+                    $body
+                }
+            )*
+            $($extra)*
+        }
+    };
+    (
+        impl $ty:ident {
+            mode_aliases {
+                $(
+                    $tr_name:ident => $en_name:ident ($arg:ident : $arg_ty:ty) -> $mret:ty;
+                )*
+            }
+            methods {
+                $($extra:item)*
+            }
+        }
+    ) => {
+        #[pymethods]
+        impl $ty {
+            $(
+                #[pyo3(signature = ($arg, esnek = None, *, flexible = None, mode = None))]
+                fn $tr_name(
+                    &self,
+                    py: Python<'_>,
+                    $arg: $arg_ty,
+                    esnek: Option<bool>,
+                    flexible: Option<bool>,
+                    mode: Option<&str>,
+                ) -> PyResult<$mret> {
+                    self.$en_name(py, $arg, flexible, mode, esnek)
+                }
+            )*
+            $($extra)*
+        }
+    };
+}
+
+#[pyclass(frozen, module = "kokek")]
+#[derive(Clone)]
+struct Analysis {
+    #[pyo3(get)]
+    root: String,
+    #[pyo3(get)]
+    stem: String,
+    #[pyo3(get)]
+    dictionary_form: String,
+    pos: Pos,
+    derived_pos: Pos,
+    #[pyo3(get)]
+    morphemes: Vec<(&'static str, String)>,
+    #[pyo3(get)]
+    segmentation: String,
+    ud_feats: UdFeats,
+}
+
+py_tr_methods! {
+    impl Analysis {
+        getters {
+            kok: &str = |s| &s.root;
+            govde: &str = |s| &s.stem;
+            lemma: &str = |s| &s.dictionary_form;
+            sozluk: &str = |s| &s.dictionary_form;
+            pos: &'static str = |s| s.pos.as_str();
+            tur: &'static str = |s| s.pos.as_tr_str();
+            derived_pos: &'static str = |s| s.derived_pos.as_str();
+            son_tur: &'static str = |s| s.derived_pos.as_tr_str();
+            ekler: Vec<(&'static str, String)> = |s| s.morphemes.clone();
+            bolutleme: &str = |s| &s.segmentation;
+            ud_feats_str: String = |s| s.ud_feats.to_string();
+        }
+        methods {
+            #[getter]
+            fn ud_feats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+                let dict = PyDict::new(py);
+                for (k, v) in self.ud_feats.as_pairs() {
+                    dict.set_item(k, v)?;
+                }
+                Ok(dict)
+            }
+
+            fn __repr__(&self) -> String {
+                if self.derived_pos == self.pos {
+                    format!("Analysis({}, {})", self.segmentation, self.pos.as_str())
+                } else {
+                    format!(
+                        "Analysis({}, {}->{})",
+                        self.segmentation,
+                        self.pos.as_str(),
+                        self.derived_pos.as_str()
+                    )
+                }
+            }
+        }
+    }
+}
+
+impl From<CoreAnalysis> for Analysis {
+    fn from(a: CoreAnalysis) -> Self {
+        let stem = a.stem();
+        let derived_pos = a.derived_pos();
+        let segmentation = a.segmentation();
+        let ud_feats = a.to_ud_feats();
+        Self {
+            segmentation,
+            stem,
+            pos: a.pos,
+            derived_pos,
+            morphemes: a
                 .morphemes
                 .into_iter()
-                .map(|e| (e.id.as_str(), e.surface))
+                .map(|m| (m.id.as_str(), m.surface))
                 .collect(),
-            kok: a.root,
-            sozluk: a.dictionary_form,
+            root: a.root,
+            dictionary_form: a.dictionary_form,
+            ud_feats,
         }
     }
 }
@@ -134,715 +313,538 @@ impl From<Analiz> for Analysis {
 #[pyclass(frozen, module = "kokek")]
 #[derive(Clone)]
 struct Span {
-    metin: String,
-    bas: usize,
-    son: usize,
-    tur: &'static str,
+    #[pyo3(get)]
+    text: String,
+    #[pyo3(get)]
+    start: usize,
+    #[pyo3(get)]
+    end: usize,
+    kind: SpanKind,
 }
 
-#[pymethods]
-impl Span {
-    #[getter]
-    fn text(&self) -> &str {
-        &self.metin
-    }
-
-    #[getter]
-    fn metin(&self) -> &str {
-        &self.metin
-    }
-
-    #[getter]
-    fn start(&self) -> usize {
-        self.bas
-    }
-
-    #[getter]
-    fn bas(&self) -> usize {
-        self.bas
-    }
-
-    #[getter]
-    fn end(&self) -> usize {
-        self.son
-    }
-
-    #[getter]
-    fn son(&self) -> usize {
-        self.son
-    }
-
-    #[getter]
-    fn kind(&self) -> &'static str {
-        self.tur
-    }
-
-    #[getter]
-    fn tur(&self) -> &'static str {
-        self.tur
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "Span({:?}, {}, {}, {})",
-            self.metin, self.bas, self.son, self.tur
-        )
+py_tr_methods! {
+    impl Span {
+        getters {
+            metin: &str = |s| &s.text;
+            bas: usize = |s| s.start;
+            son: usize = |s| s.end;
+            kind: &'static str = |s| s.kind.as_str();
+            tur: &'static str = |s| s.kind.as_tr_str();
+        }
+        methods {
+            fn __repr__(&self) -> String {
+                format!(
+                    "Span({:?}, {}, {}, {})",
+                    self.text,
+                    self.start,
+                    self.end,
+                    self.kind.as_str()
+                )
+            }
+        }
     }
 }
 
 #[pyclass(frozen, module = "kokek")]
 #[derive(Clone)]
 struct Token {
-    metin: String,
-    bas: usize,
-    son: usize,
-    tur: &'static str,
-    kok: Option<String>,
-    govde: Option<String>,
+    #[pyo3(get)]
+    text: String,
+    #[pyo3(get)]
+    start: usize,
+    #[pyo3(get)]
+    end: usize,
+    kind: SpanKind,
+    #[pyo3(get)]
+    root: Option<String>,
+    #[pyo3(get)]
+    stem: Option<String>,
+    #[pyo3(get)]
     lemma: Option<String>,
+    #[pyo3(get)]
     upos: &'static str,
-    analiz: Option<Analysis>,
+    #[pyo3(get)]
+    analysis: Option<Analysis>,
 }
 
-#[pymethods]
-impl Token {
-    #[getter]
-    fn text(&self) -> &str {
-        &self.metin
-    }
-
-    #[getter]
-    fn metin(&self) -> &str {
-        &self.metin
-    }
-
-    #[getter]
-    fn start(&self) -> usize {
-        self.bas
-    }
-
-    #[getter]
-    fn bas(&self) -> usize {
-        self.bas
-    }
-
-    #[getter]
-    fn end(&self) -> usize {
-        self.son
-    }
-
-    #[getter]
-    fn son(&self) -> usize {
-        self.son
-    }
-
-    #[getter]
-    fn kind(&self) -> &'static str {
-        self.tur
-    }
-
-    #[getter]
-    fn tur(&self) -> &'static str {
-        self.tur
-    }
-
-    #[getter]
-    fn root(&self) -> Option<&str> {
-        self.kok.as_deref()
-    }
-
-    #[getter]
-    fn kok(&self) -> Option<&str> {
-        self.kok.as_deref()
-    }
-
-    #[getter]
-    fn stem(&self) -> Option<&str> {
-        self.govde.as_deref()
-    }
-
-    #[getter]
-    fn govde(&self) -> Option<&str> {
-        self.govde.as_deref()
-    }
-
-    #[getter]
-    fn lemma(&self) -> Option<&str> {
-        self.lemma.as_deref()
-    }
-
-    #[getter]
-    fn upos(&self) -> &'static str {
-        self.upos
-    }
-
-    #[getter]
-    fn analysis(&self) -> Option<Analysis> {
-        self.analiz.clone()
-    }
-
-    #[getter]
-    fn analiz(&self) -> Option<Analysis> {
-        self.analiz.clone()
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "Token({:?}, root={:?}, stem={:?}, lemma={:?})",
-            self.metin, self.kok, self.govde, self.lemma
-        )
-    }
-}
-
-fn tur_yazi(t: ParcaTuru) -> &'static str {
-    t.as_tr_str()
-}
-
-/// Artan bayt konumlarını tek geçişte karakter konumuna çeviren hafif imleç (`O(1)` ek bellek).
-struct BaytKarakterImleci<'a> {
-    metin: &'a str,
-    bayt: usize,
-    karakter: usize,
-}
-
-impl<'a> BaytKarakterImleci<'a> {
-    fn yeni(metin: &'a str) -> Self {
-        Self {
-            metin,
-            bayt: 0,
-            karakter: 0,
+py_tr_methods! {
+    impl Token {
+        getters {
+            metin: &str = |s| &s.text;
+            bas: usize = |s| s.start;
+            son: usize = |s| s.end;
+            kind: &'static str = |s| s.kind.as_str();
+            tur: &'static str = |s| s.kind.as_tr_str();
+            kok: Option<&str> = |s| s.root.as_deref();
+            govde: Option<&str> = |s| s.stem.as_deref();
+            analiz: Option<Analysis> = |s| s.analysis.clone();
         }
-    }
-
-    fn cevir(&mut self, hedef_bayt: usize) -> usize {
-        debug_assert!(hedef_bayt >= self.bayt && hedef_bayt <= self.metin.len());
-        if hedef_bayt < self.bayt {
-            self.bayt = 0;
-            self.karakter = 0;
-        }
-        if hedef_bayt > self.bayt {
-            self.karakter += self.metin[self.bayt..hedef_bayt].chars().count();
-            self.bayt = hedef_bayt;
-        }
-        self.karakter
-    }
-}
-
-fn metin_parcalari(metin: &str) -> Vec<Span> {
-    let mut imlec = BaytKarakterImleci::yeni(metin);
-    bolutleme::parcalar(metin)
-        .into_iter()
-        .map(|p| {
-            let bas = imlec.cevir(p.start);
-            let son = imlec.cevir(p.end);
-            Span {
-                metin: p.text.to_string(),
-                bas,
-                son,
-                tur: tur_yazi(p.kind),
+        methods {
+            fn __repr__(&self) -> String {
+                format!(
+                    "Token({:?}, root={:?}, stem={:?}, lemma={:?})",
+                    self.text, self.root, self.stem, self.lemma
+                )
             }
+        }
+    }
+}
+
+fn tokenize_spans(text: &str) -> Vec<Span> {
+    let mut cursor = ByteCharCursor::new(text);
+    core_tokenize(text)
+        .into_iter()
+        .map(|s| Span {
+            text: s.text.to_string(),
+            start: cursor.byte_to_char(s.start),
+            end: cursor.byte_to_char(s.end),
+            kind: s.kind,
         })
         .collect()
 }
 
-fn metin_cumleleri(metin: &str) -> Vec<String> {
-    bolutleme::cumleler(metin)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
-/// Sözcük ve noktalama parçaları (karakter konumlarıyla).
 #[pyfunction]
 fn tokenize(py: Python<'_>, text: &str) -> Vec<Span> {
-    py.detach(|| metin_parcalari(text))
+    py.detach(|| tokenize_spans(text))
 }
 
-/// Sözcük ve noktalama parçaları (`tokenize` için Türkçe takma ad).
 #[pyfunction]
 fn parcalar(py: Python<'_>, metin: &str) -> Vec<Span> {
-    py.detach(|| metin_parcalari(metin))
+    tokenize(py, metin)
 }
 
-/// Metni cümlelere böler.
 #[pyfunction]
 fn sentences(py: Python<'_>, text: &str) -> Vec<String> {
-    py.detach(|| metin_cumleleri(text))
+    py.detach(|| {
+        core_sentences(text)
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    })
 }
 
-/// Metni cümlelere böler (`sentences` için Türkçe takma ad).
 #[pyfunction]
 fn cumleler(py: Python<'_>, metin: &str) -> Vec<String> {
-    py.detach(|| metin_cumleleri(metin))
+    sentences(py, metin)
 }
 
-/// Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir.
 #[pyfunction]
 fn fallback_root(py: Python<'_>, word: &str) -> String {
-    py.detach(|| core_yedek_arama_koku(word))
+    py.detach(|| core_fallback_root(word))
 }
 
-/// Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir (`fallback_root` takma adı).
 #[pyfunction]
 fn yedek_arama_koku(py: Python<'_>, kelime: &str) -> String {
-    py.detach(|| core_yedek_arama_koku(kelime))
+    fallback_root(py, kelime)
 }
 
-/// Çözümleyici. İlk oluşturma sözlüğü yükler; nesne yeniden kullanılmalı ve iş parçacıkları
-/// arasında güvenle paylaşılabilir.
+#[pyfunction]
+fn syllabify(py: Python<'_>, word: &str) -> Vec<String> {
+    py.detach(|| {
+        core_syllabify(word)
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+#[pyfunction]
+fn syllabify_strict(py: Python<'_>, word: &str) -> Option<Vec<String>> {
+    py.detach(|| {
+        core_syllabify_strict(word).map(|parts| parts.into_iter().map(str::to_string).collect())
+    })
+}
+
+/// Thread-safe Turkish morphological analyzer, generator, and contextual disambiguator.
 #[pyclass(frozen, module = "kokek")]
-struct Analyzer(RwLock<Cozumleyici>);
+struct Analyzer(RwLock<CoreAnalyzer>);
 
 impl Analyzer {
-    fn tek_terim(
-        ic: &Cozumleyici,
-        kelime: &str,
-        esnek: bool,
-        govde_kipi: bool,
-    ) -> Option<String> {
-        let parca = bolutleme::parcalar(kelime)
-            .into_iter()
-            .find(|p| matches!(p.kind, ParcaTuru::Word | ParcaTuru::Number))?;
-        Some(match (govde_kipi, esnek) {
-            (false, false) => ic.kok(parca.text),
-            (false, true) => ic.kok_esnek(parca.text),
-            (true, false) => ic.govde(parca.text),
-            (true, true) => ic.govde_esnek(parca.text),
+    fn read_inner(&self) -> PyResult<RwLockReadGuard<'_, CoreAnalyzer>> {
+        self.0
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("kokek analyzer lock poisoned"))
+    }
+
+    fn write_inner(&self) -> PyResult<RwLockWriteGuard<'_, CoreAnalyzer>> {
+        self.0
+            .write()
+            .map_err(|_| PyRuntimeError::new_err("kokek analyzer lock poisoned"))
+    }
+
+    fn run_with_mode<T: Send>(
+        &self,
+        py: Python<'_>,
+        mode: Option<&str>,
+        flexible: Option<bool>,
+        esnek: Option<bool>,
+        f: impl FnOnce(&CoreAnalyzer) -> T + Send,
+    ) -> PyResult<T> {
+        let override_mode = parse_mode_override(mode, flexible, esnek)?;
+        py.detach(|| {
+            let ic = self.read_inner()?;
+            let eff = override_mode.unwrap_or_else(|| ic.mode());
+            if ic.mode() == eff {
+                Ok(f(&ic))
+            } else {
+                let switched = ic.with_mode(eff);
+                Ok(f(&switched))
+            }
         })
     }
 
-    fn kelime_cozumle(
-        ic: &Cozumleyici,
-        kelime: &str,
-        esnek: bool,
-    ) -> Vec<Analysis> {
-        let liste = if esnek {
-            ic.cozumle_ascii(kelime)
+    fn single_term(
+        active: &CoreAnalyzer,
+        word: &str,
+        preserve_derivations: bool,
+    ) -> Option<String> {
+        let span = core_tokenize(word)
+            .into_iter()
+            .find(|s| matches!(s.kind, SpanKind::Word | SpanKind::Number))?;
+        Some(if preserve_derivations {
+            active.stem(span.text)
         } else {
-            ic.cozumle(kelime)
-        };
-        liste.into_iter().map(Analysis::from).collect()
+            active.root(span.text)
+        })
     }
 
-    fn metin_cozumle(
-        ic: &Cozumleyici,
-        metin: &str,
-        esnek: bool,
-    ) -> Vec<Vec<Token>> {
-        let mut imlec = BaytKarakterImleci::yeni(metin);
-        bolutleme::cumle_parcalari(metin)
+    fn analyze_text_inner(active: &CoreAnalyzer, text: &str) -> Vec<Vec<Token>> {
+        let mut cursor = ByteCharCursor::new(text);
+        sentence_spans(text)
             .into_iter()
-            .map(|(_cumle, parca_listesi)| {
-                let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.text).collect();
-                let okumalar = if esnek {
-                    ic.cumle_tam_esnek(&yuzeyler)
-                } else {
-                    ic.cumle_tam(&yuzeyler)
-                };
-                parca_listesi
+            .map(|(_sentence, spans)| {
+                let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
+                let readings = active.disambiguate_full(&surfaces);
+                spans
                     .into_iter()
-                    .zip(okumalar)
-                    .map(|(x, o)| {
-                        let bas = imlec.cevir(x.start);
-                        let son = imlec.cevir(x.end);
-                        let analiz = o.analysis.map(Analysis::from);
-                        let kok = analiz.as_ref().map(|a| a.kok.clone());
-                        let govde = analiz.as_ref().map(|a| a.govde.clone());
+                    .zip(readings)
+                    .map(|(span, reading)| {
+                        let start = cursor.byte_to_char(span.start);
+                        let end = cursor.byte_to_char(span.end);
+                        let analysis = reading.analysis.map(Analysis::from);
+                        let root = analysis.as_ref().map(|a| a.root.clone());
+                        let stem = analysis.as_ref().map(|a| a.stem.clone());
                         Token {
-                            metin: x.text.to_string(),
-                            bas,
-                            son,
-                            tur: tur_yazi(x.kind),
-                            kok,
-                            govde,
-                            lemma: o.lemma.map(|l| l.root),
-                            upos: o.upos.as_str(),
-                            analiz,
+                            text: span.text.to_string(),
+                            start,
+                            end,
+                            kind: span.kind,
+                            root,
+                            stem,
+                            lemma: reading.lemma.map(|l| l.root),
+                            upos: reading.upos.as_str(),
+                            analysis,
                         }
                     })
                     .collect()
             })
             .collect()
     }
+
+    fn generate_inner(
+        ic: &CoreAnalyzer,
+        root: &str,
+        pos: PosTarget,
+        morphemes: &[MorphemeId],
+    ) -> Result<Vec<String>, KokekError> {
+        match pos {
+            PosTarget::Exact(p) => ic.generate(root, p, morphemes),
+            PosTarget::AnyPronoun => {
+                let mut forms = Vec::new();
+                let mut last_seq_err: Option<KokekError> = None;
+                let mut last_err: Option<KokekError> = None;
+                for candidate_pos in PosTarget::ALL_PRONOUNS {
+                    match ic.generate(root, candidate_pos, morphemes) {
+                        Ok(found) => {
+                            for f in found {
+                                if !forms.contains(&f) {
+                                    forms.push(f);
+                                }
+                            }
+                        }
+                        Err(err @ KokekError::InvalidMorphemeSequence { .. }) => {
+                            last_seq_err = Some(err);
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                if !forms.is_empty() {
+                    Ok(forms)
+                } else {
+                    Err(last_seq_err
+                        .or(last_err)
+                        .unwrap_or_else(|| KokekError::UnknownRoot {
+                            root: root.to_string(),
+                            pos: Pos::Pronoun(PronounKind::Personal),
+                        }))
+                }
+            }
+        }
+    }
 }
 
-#[pymethods]
-impl Analyzer {
-    #[new]
-    #[pyo3(signature = (dictionary = None, *, sozluk = None))]
-    fn new(
-        py: Python<'_>,
-        dictionary: Option<&str>,
-        sozluk: Option<&str>,
-    ) -> PyResult<Self> {
-        if dictionary.is_some() && sozluk.is_some() {
-            return Err(PyValueError::new_err(
-                "dictionary ve sozluk parametreleri aynı anda verilemez",
-            ));
+py_tr_methods! {
+    impl Analyzer {
+        mode_aliases {
+            cozumle_toplu => analyze_batch(kelimeler: Vec<String>) -> Vec<Vec<Analysis>>;
+            metin => analyze_text(metin: &str) -> Vec<Vec<Token>>;
+            metin_toplu => analyze_text_batch(metinler: Vec<String>) -> Vec<Vec<Vec<Token>>>;
+            kok => root(kelime: &str) -> Option<String>;
+            govde => stem(kelime: &str) -> Option<String>;
+            arama_kokleri => search_roots(metin: &str) -> Vec<String>;
+            arama_kokleri_toplu => search_roots_batch(metinler: Vec<String>) -> Vec<Vec<String>>;
+            arama_govdeleri => search_stems(metin: &str) -> Vec<String>;
+            arama_govdeleri_toplu => search_stems_batch(metinler: Vec<String>) -> Vec<Vec<String>>;
         }
-        let ek_satirlar = dictionary.or(sozluk);
-        let ic = py.detach(|| {
-            let mut c = Cozumleyici::new();
-            if let Some(satirlar) = ek_satirlar {
-                c.sozluk_ekle(satirlar);
+        methods {
+            #[new]
+        #[pyo3(signature = (dictionary = None, *, mode = "strict", sozluk = None))]
+        fn new(
+            py: Python<'_>,
+            dictionary: Option<&str>,
+            mode: &str,
+            sozluk: Option<&str>,
+        ) -> PyResult<Self> {
+            if dictionary.is_some() && sozluk.is_some() {
+                return Err(PyValueError::new_err(
+                    "'dictionary' and 'sozluk' cannot both be specified",
+                ));
             }
-            c
-        });
-        Ok(Analyzer(RwLock::new(ic)))
-    }
+            let parsed_mode = parse_mode(mode)?;
+            let extra = dictionary.or(sozluk);
+            let core = py.detach(|| -> Result<CoreAnalyzer, KokekError> {
+                let mut builder = AnalyzerBuilder::new().mode(parsed_mode);
+                if let Some(lines) = extra {
+                    builder = builder.add_dictionary(lines)?;
+                }
+                builder.build()
+            });
+            Ok(Self(RwLock::new(core.map_err(to_py_err)?)))
+        }
 
-    /// Yüklü sözlükteki toplam kök sayısı.
-    #[getter]
-    fn root_count(&self) -> usize {
-        self.0.read().unwrap().kok_sayisi()
-    }
+        #[getter]
+        fn mode(&self) -> PyResult<&'static str> {
+            Ok(mode_str(self.read_inner()?.mode()))
+        }
 
-    /// Yüklü sözlükteki toplam kök sayısı (`root_count` için Türkçe takma ad).
-    #[getter]
-    fn kok_sayisi(&self) -> usize {
-        self.0.read().unwrap().kok_sayisi()
-    }
+        #[getter]
+        fn root_count(&self) -> PyResult<usize> {
+            Ok(self.read_inner()?.root_count())
+        }
 
-    /// Zemberek `.dict` biçimindeki özel sözlük satırlarını ekler; yeni eklenen kök sayısını döner.
-    fn add_dictionary(&self, py: Python<'_>, lines: &str) -> usize {
-        py.detach(|| self.0.write().unwrap().sozluk_ekle(lines))
-    }
+        #[getter]
+        fn kok_sayisi(&self) -> PyResult<usize> {
+            self.root_count()
+        }
 
-    /// `add_dictionary` için Türkçe takma ad.
-    fn sozluk_ekle(&self, py: Python<'_>, satirlar: &str) -> usize {
-        py.detach(|| self.0.write().unwrap().sozluk_ekle(satirlar))
-    }
+        fn add_dictionary(&self, py: Python<'_>, lines: &str) -> PyResult<usize> {
+            py.detach(|| self.write_inner()?.add_dictionary(lines).map_err(to_py_err))
+        }
 
-    /// Kelimenin olası bütün çözümlemeleri.
-    fn analyze(&self, py: Python<'_>, word: &str) -> Vec<Analysis> {
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::kelime_cozumle(&ic, word, false)
-        })
-    }
+        fn sozluk_ekle(&self, py: Python<'_>, satirlar: &str) -> PyResult<usize> {
+            self.add_dictionary(py, satirlar)
+        }
 
-    /// `analyze` için Türkçe takma ad.
-    fn cozumle(&self, py: Python<'_>, kelime: &str) -> Vec<Analysis> {
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::kelime_cozumle(&ic, kelime, false)
-        })
-    }
+        fn reset_dictionary(&self, py: Python<'_>) -> PyResult<()> {
+            py.detach(|| {
+                self.write_inner()?.reset_dictionary();
+                Ok(())
+            })
+        }
 
-    /// Türkçe harflerin ASCII karşılıklarıyla yazıldığı kelimenin olası çözümlemeleri.
-    fn analyze_ascii(&self, py: Python<'_>, word: &str) -> Vec<Analysis> {
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::kelime_cozumle(&ic, word, true)
-        })
-    }
+        fn sozluk_sifirla(&self, py: Python<'_>) -> PyResult<()> {
+            self.reset_dictionary(py)
+        }
 
-    /// `analyze_ascii` için Türkçe takma ad.
-    fn cozumle_ascii(&self, py: Python<'_>, kelime: &str) -> Vec<Analysis> {
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::kelime_cozumle(&ic, kelime, true)
-        })
-    }
+        #[pyo3(signature = (word, *, mode = None))]
+        fn analyze(&self, py: Python<'_>, word: &str, mode: Option<&str>) -> PyResult<Vec<Analysis>> {
+            self.run_with_mode(py, mode, None, None, |a| {
+                a.analyze(word).into_iter().map(Analysis::from).collect()
+            })
+        }
 
-    /// Kelime listesini tek GIL bırakma geçişiyle topluca çözümler.
-    #[pyo3(signature = (words, flexible = false, *, esnek = None))]
-    fn analyze_batch(
-        &self,
-        py: Python<'_>,
-        words: Vec<String>,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<Vec<Analysis>> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            words
-                .iter()
-                .map(|k| Self::kelime_cozumle(&ic, k, kip))
-                .collect()
-        })
-    }
+        fn cozumle(&self, py: Python<'_>, kelime: &str) -> PyResult<Vec<Analysis>> {
+            self.analyze(py, kelime, None)
+        }
 
-    /// `analyze_batch` için Türkçe takma ad.
-    #[pyo3(signature = (kelimeler, esnek = false, *, flexible = None))]
-    fn cozumle_toplu(
-        &self,
-        py: Python<'_>,
-        kelimeler: Vec<String>,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<Vec<Analysis>> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            kelimeler
-                .iter()
-                .map(|k| Self::kelime_cozumle(&ic, k, kip))
-                .collect()
-        })
-    }
+        fn analyze_ascii(&self, py: Python<'_>, word: &str) -> PyResult<Vec<Analysis>> {
+            self.analyze(py, word, Some("flexible"))
+        }
 
-    /// Ham metni çözümler: cümle listesi, her cümle `Token` listesi (belirsizlik giderilmiş).
-    #[pyo3(signature = (text, flexible = false, *, esnek = None))]
-    fn analyze_text(
-        &self,
-        py: Python<'_>,
-        text: &str,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<Vec<Token>> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::metin_cozumle(&ic, text, kip)
-        })
-    }
+        fn cozumle_ascii(&self, py: Python<'_>, kelime: &str) -> PyResult<Vec<Analysis>> {
+            self.analyze(py, kelime, Some("flexible"))
+        }
 
-    /// `analyze_text` için Türkçe takma ad.
-    #[pyo3(signature = (metin, esnek = false, *, flexible = None))]
-    fn metin(
-        &self,
-        py: Python<'_>,
-        metin: &str,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<Vec<Token>> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::metin_cozumle(&ic, metin, kip)
-        })
-    }
+        #[pyo3(signature = (words, flexible = None, *, mode = None, esnek = None))]
+        fn analyze_batch(
+            &self,
+            py: Python<'_>,
+            words: Vec<String>,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<Vec<Analysis>>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| {
+                words
+                    .iter()
+                    .map(|w| a.analyze(w).into_iter().map(Analysis::from).collect())
+                    .collect()
+            })
+        }
 
-    /// Metin listesini tek GIL bırakma geçişiyle topluca çözümler.
-    #[pyo3(signature = (texts, flexible = false, *, esnek = None))]
-    fn analyze_text_batch(
-        &self,
-        py: Python<'_>,
-        texts: Vec<String>,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<Vec<Vec<Token>>> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            texts
-                .iter()
-                .map(|m| Self::metin_cozumle(&ic, m, kip))
-                .collect()
-        })
-    }
+        #[pyo3(signature = (text, flexible = None, *, mode = None, esnek = None))]
+        fn analyze_text(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<Vec<Token>>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| Self::analyze_text_inner(a, text))
+        }
 
-    /// `analyze_text_batch` için Türkçe takma ad.
-    #[pyo3(signature = (metinler, esnek = false, *, flexible = None))]
-    fn metin_toplu(
-        &self,
-        py: Python<'_>,
-        metinler: Vec<String>,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<Vec<Vec<Token>>> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            metinler
-                .iter()
-                .map(|m| Self::metin_cozumle(&ic, m, kip))
-                .collect()
-        })
-    }
+        #[pyo3(signature = (texts, flexible = None, *, mode = None, esnek = None))]
+        fn analyze_text_batch(
+            &self,
+            py: Python<'_>,
+            texts: Vec<String>,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<Vec<Vec<Token>>>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| {
+                texts.iter().map(|t| Self::analyze_text_inner(a, t)).collect()
+            })
+        }
 
-    /// Tek kelimenin en derin arama kökünü döndürür; kelime veya sayı parçası yoksa `None`.
-    #[pyo3(signature = (word, flexible = false, *, esnek = None))]
-    fn root(
-        &self,
-        py: Python<'_>,
-        word: &str,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Option<String> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::tek_terim(&ic, word, kip, false)
-        })
-    }
+        #[pyo3(signature = (word, flexible = None, *, mode = None, esnek = None))]
+        fn root(
+            &self,
+            py: Python<'_>,
+            word: &str,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Option<String>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| Self::single_term(a, word, false))
+        }
 
-    /// `root` için Türkçe takma ad.
-    #[pyo3(signature = (kelime, esnek = false, *, flexible = None))]
-    fn kok(
-        &self,
-        py: Python<'_>,
-        kelime: &str,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Option<String> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::tek_terim(&ic, kelime, kip, false)
-        })
-    }
+        #[pyo3(signature = (word, flexible = None, *, mode = None, esnek = None))]
+        fn stem(
+            &self,
+            py: Python<'_>,
+            word: &str,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Option<String>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| Self::single_term(a, word, true))
+        }
 
-    /// Tek kelimenin yapım-koruyan arama gövdesini döndürür; kelime veya sayı parçası yoksa `None`.
-    #[pyo3(signature = (word, flexible = false, *, esnek = None))]
-    fn stem(
-        &self,
-        py: Python<'_>,
-        word: &str,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Option<String> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::tek_terim(&ic, word, kip, true)
-        })
-    }
+        #[pyo3(signature = (text, flexible = None, *, mode = None, esnek = None))]
+        fn search_roots(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<String>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| a.search_roots(text))
+        }
 
-    /// `stem` için Türkçe takma ad.
-    #[pyo3(signature = (kelime, esnek = false, *, flexible = None))]
-    fn govde(
-        &self,
-        py: Python<'_>,
-        kelime: &str,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Option<String> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            Self::tek_terim(&ic, kelime, kip, true)
-        })
-    }
+        #[pyo3(signature = (texts, flexible = None, *, mode = None, esnek = None))]
+        fn search_roots_batch(
+            &self,
+            py: Python<'_>,
+            texts: Vec<String>,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<Vec<String>>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| {
+                texts.iter().map(|t| a.search_roots(t)).collect()
+            })
+        }
 
-    /// Ham metindeki kelime ve sayıların bağlamsal en derin arama köklerini (`TF` korunarak) döndürür.
-    #[pyo3(signature = (text, flexible = false, *, esnek = None))]
-    fn search_roots(
-        &self,
-        py: Python<'_>,
-        text: &str,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<String> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| self.0.read().unwrap().arama_kokleri(text, kip))
-    }
+        #[pyo3(signature = (text, flexible = None, *, mode = None, esnek = None))]
+        fn search_stems(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<String>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| a.search_stems(text))
+        }
 
-    /// `search_roots` için Türkçe takma ad.
-    #[pyo3(signature = (metin, esnek = false, *, flexible = None))]
-    fn arama_kokleri(
-        &self,
-        py: Python<'_>,
-        metin: &str,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<String> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| self.0.read().unwrap().arama_kokleri(metin, kip))
-    }
+        #[pyo3(signature = (texts, flexible = None, *, mode = None, esnek = None))]
+        fn search_stems_batch(
+            &self,
+            py: Python<'_>,
+            texts: Vec<String>,
+            flexible: Option<bool>,
+            mode: Option<&str>,
+            esnek: Option<bool>,
+        ) -> PyResult<Vec<Vec<String>>> {
+            self.run_with_mode(py, mode, flexible, esnek, |a| {
+                texts.iter().map(|t| a.search_stems(t)).collect()
+            })
+        }
 
-    /// Belge listesini tek GIL bırakma geçişiyle BM25 arama kökü dizilerine çevirir.
-    #[pyo3(signature = (texts, flexible = false, *, esnek = None))]
-    fn search_roots_batch(
-        &self,
-        py: Python<'_>,
-        texts: Vec<String>,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<Vec<String>> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            texts
-                .iter()
-                .map(|m| ic.arama_kokleri(m, kip))
-                .collect()
-        })
-    }
+        fn generate(
+            &self,
+            py: Python<'_>,
+            root: &str,
+            pos: &str,
+            morphemes: Vec<String>,
+        ) -> PyResult<Vec<String>> {
+            let pos_target = parse_pos(pos)?;
+            let mut ids = Vec::with_capacity(morphemes.len());
+            for raw in &morphemes {
+                let id = MorphemeId::parse(raw)
+                    .filter(|&m| m != MorphemeId::Zero)
+                    .ok_or_else(|| PyValueError::new_err(format!("unknown morpheme ID: {raw:?}")))?;
+                ids.push(id);
+            }
+            py.detach(|| {
+                let ic = self.read_inner()?;
+                Self::generate_inner(&ic, root, pos_target, &ids).map_err(to_py_err)
+            })
+        }
 
-    /// `search_roots_batch` için Türkçe takma ad.
-    #[pyo3(signature = (metinler, esnek = false, *, flexible = None))]
-    fn arama_kokleri_toplu(
-        &self,
-        py: Python<'_>,
-        metinler: Vec<String>,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<Vec<String>> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            metinler
-                .iter()
-                .map(|m| ic.arama_kokleri(m, kip))
-                .collect()
-        })
-    }
+        #[pyo3(signature = (word, suffix, *, apostrophe = "auto", pos = None))]
+        fn attach(
+            &self,
+            py: Python<'_>,
+            word: &str,
+            suffix: SuffixArg,
+            apostrophe: &str,
+            pos: Option<&str>,
+        ) -> PyResult<String> {
+            let mut spec = suffix
+                .into_spec()?
+                .with_apostrophe(parse_apostrophe(apostrophe)?);
+            if let Some(raw_pos) = pos {
+                spec = spec.with_pos(parse_pos(raw_pos)?.as_pos_hint());
+            }
+            py.detach(|| Ok(self.read_inner()?.attach(word, &spec)))
+        }
 
-    /// Ham metindeki kelime ve sayıların bağlamsal yapım-koruyan arama gövdelerini (`TF` korunarak) döndürür.
-    #[pyo3(signature = (text, flexible = false, *, esnek = None))]
-    fn search_stems(
-        &self,
-        py: Python<'_>,
-        text: &str,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<String> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| self.0.read().unwrap().arama_govdeleri(text, kip))
-    }
+        fn syllabify(&self, py: Python<'_>, word: &str) -> Vec<String> {
+            syllabify(py, word)
+        }
 
-    /// `search_stems` için Türkçe takma ad.
-    #[pyo3(signature = (metin, esnek = false, *, flexible = None))]
-    fn arama_govdeleri(
-        &self,
-        py: Python<'_>,
-        metin: &str,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<String> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| self.0.read().unwrap().arama_govdeleri(metin, kip))
-    }
+        fn split_compound(&self, py: Python<'_>, word: &str) -> PyResult<Option<Vec<String>>> {
+            py.detach(|| Ok(self.read_inner()?.split_compound(word)))
+        }
 
-    /// Belge listesini tek GIL bırakma geçişiyle yapım-koruyan BM25 arama gövdesi dizilerine çevirir.
-    #[pyo3(signature = (texts, flexible = false, *, esnek = None))]
-    fn search_stems_batch(
-        &self,
-        py: Python<'_>,
-        texts: Vec<String>,
-        flexible: bool,
-        esnek: Option<bool>,
-    ) -> Vec<Vec<String>> {
-        let kip = esnek.unwrap_or(flexible);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            texts
-                .iter()
-                .map(|m| ic.arama_govdeleri(m, kip))
-                .collect()
-        })
-    }
-
-    /// `search_stems_batch` için Türkçe takma ad.
-    #[pyo3(signature = (metinler, esnek = false, *, flexible = None))]
-    fn arama_govdeleri_toplu(
-        &self,
-        py: Python<'_>,
-        metinler: Vec<String>,
-        esnek: bool,
-        flexible: Option<bool>,
-    ) -> Vec<Vec<String>> {
-        let kip = flexible.unwrap_or(esnek);
-        py.detach(|| {
-            let ic = self.0.read().unwrap();
-            metinler
-                .iter()
-                .map(|m| ic.arama_govdeleri(m, kip))
-                .collect()
-        })
+        fn restore_diacritics(&self, py: Python<'_>, text: &str) -> PyResult<String> {
+            py.detach(|| Ok(self.read_inner()?.restore_diacritics(text)))
+        }
+        }
     }
 }
 
@@ -862,5 +864,7 @@ fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cumleler, m)?)?;
     m.add_function(wrap_pyfunction!(fallback_root, m)?)?;
     m.add_function(wrap_pyfunction!(yedek_arama_koku, m)?)?;
+    m.add_function(wrap_pyfunction!(syllabify, m)?)?;
+    m.add_function(wrap_pyfunction!(syllabify_strict, m)?)?;
     Ok(())
 }

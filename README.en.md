@@ -2,13 +2,15 @@
 
 > **Türkçe:** Bu belgenin Türkçe aslı için bkz. **[Türkçe README](README.md)** · **Live Browser Laboratory:** **[fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)**
 
-**kokek** is a zero-dependency Turkish morphological analyzer, single-pass tokenizer, derivation-preserving stemmer, and exact-Viterbi contextual disambiguator written from scratch in Rust, with native bindings for **Tantivy**, **Python (PyO3 `abi3`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into both deep dictionary roots and derivation-preserving stems, resolves sentence-level ambiguity, tolerates English-keyboard (ASCII) queries, and powers high-recall, high-precision Turkish full-text search and RAG pipelines:
+**kokek** is a zero-dependency, zero-copy (`KKL1`/`KKM1`) Turkish morphological analyzer, bidirectional generator (`generate`/`attach`), single-pass tokenizer, derivation-preserving stemmer, and exact-Viterbi contextual disambiguator written from scratch in Rust (`#![forbid(unsafe_code)]`, `Clone + Send + Sync`), with native bindings for **Tantivy**, **Python (PyO3 `abi3` + `kokek.compat`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into both deep dictionary roots and derivation-preserving stems, resolves sentence-level ambiguity, tolerates English-keyboard (ASCII) queries, and powers high-recall, high-precision Turkish full-text search and RAG pipelines:
 
 ```text
 kitaplarımızdan → kitap+lar+ımız+dan   (root: kitap · stem: kitap · A3pl, P1pl, Abl)
 kulaklığım      → kulak+lığ+ım         (root: kulak · stem: kulaklık · P1sg)
 Kitapları       → kitap+lar+ı          (in sentence: "Kitapları okuyamadım." → A3pl, Acc)
 ```
+
+**Architecture & v0.3 Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [GLOSSARY.md](GLOSSARY.md) · [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md) · [docs/specs/](docs/specs/) · [docs/LRE_V03_NOTES.md](docs/LRE_V03_NOTES.md)
 
 ---
 
@@ -20,7 +22,7 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 - **Vowel syncope (*ünlü düşmesi*):** High vowels in two-syllable stems drop under inflection (`gönül` → **`gönlümüzden`**, `ağız` → **`ağzı`**).
 - **Complex verbal inflection & negation:** Negation, inability, causative, passive, tense, and person stack onto verb roots (**`okuyamadım`** → `oku+yama+dı+m` → root **`oku`**; **`okutturdu`** → `oku`).
 - **Deep roots (`root` / `kok`) vs. derivation-preserving stems (`stem` / `govde`):** Deep root extraction maximizes recall (`okuyucular → oku`), whereas derivation-preserving stemming strips inflectional suffixes while keeping derivational meaning intact (**`kulaklığım`** → stem **`kulaklık`** *headphones* vs. root **`kulak`** *ear*; **`gözlükçüler`** → stem **`gözlükçü`** *opticians* vs. root **`gözlük`** *glasses*; **`okuyucular`** → stem **`okuyucu`** *readers* vs. root **`oku`** *read*). `kokek` provides both natively across Rust, Tantivy, Python, and WebAssembly.
-- **Exact Viterbi contextual disambiguation:** Surface forms routinely admit multiple roots or analyses. In `"Kitapları okuyamadım."` (*I couldn't read the books*), `Kitapları` is plural accusative (`kitap+lar+ı`, `A3pl+Acc`) rather than 3rd-person possessive; homographs like **`yüz`** (*face* / *100* / *swim* / *flay*) or **`doğadan`** (`doğa`, *nature*) vs **`doğdu`** (`doğ`, *rise/be born*) are jointly disambiguated across the sentence via exact Viterbi decoding (`Cozumleyici::cumle`).
+- **Exact Viterbi contextual disambiguation:** Surface forms routinely admit multiple roots or analyses. In `"Kitapları okuyamadım."` (*I couldn't read the books*), `Kitapları` is plural accusative (`kitap+lar+ı`, `A3pl+Acc`) rather than 3rd-person possessive; homographs like **`yüz`** (*face* / *100* / *swim* / *flay*) or **`doğadan`** (`doğa`, *nature*) vs **`doğdu`** (`doğ`, *rise/be born*) are jointly disambiguated across the sentence via exact Viterbi decoding (`Analyzer::disambiguate`).
 - **English-keyboard / ASCII queries (`flexible` / `esnek`):** Users frequently type Turkish search queries without diacritics (**`"yeni urun fiyatlari"`** → `["yeni", "ürün", "fiyat"]`, **`"kitabini"`** → `kitap+ı+nı`, **`"gözluk"`** → `gözlük`, **`"isiktan"`** → `ışık`, **`"kulakligim"`** → root `kulak` / stem `kulaklık`, **`"gonlumuzden"`** → `gönül`). `kokek` resolves ASCII-folded tokens via an indexed `ascii_govdeler` stem table, full Turkish vowel/consonant harmony verification, and surface context restoration—without $2^k$ character branching (`93.16%` on `TrMor2018 <DOC>` `100% ASCII`, and `98.24%` @ `33.4 µs` on `TrMorphTester` hard `k ≥ 7` words).
 - **Unapostrophized foreign & technical terms (OOV):** Real-world developer and product text attaches Turkish case suffixes directly to foreign names (**`"Dockerdan"`** → `docker`, **`"podcastleri"`** → `podcast`). `fallback_root` (`yedek_arama_koku`) strips high-precision Turkish nominal suffix chains while leaving bare technical identifiers (**`"claude"`**, **`"vscode"`**, **`"sqlite"`**, **`"kotlin"`**) intact, and `add_dictionary` (`sozluk_ekle`) registers custom domain roots (`"Togg [P:Prop]"`, `"fintek"`, `"logla [P:Verb]"`) at runtime.
 
@@ -28,13 +30,14 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 
 ---
 
-## Key Highlights & Zero-Dependency WASM Live Demo
+## Key Highlights & v0.3 Zero-Copy Architecture
 
-- **Zemberek 0.17.1 morphotactic parity:** Exact candidate-set match (`0` extra, `0` missing) across all `163,112` words (`269,957` segmentations) in `TrMorphTester`, plus `1.13M+` generated nominal and verbal forms, at **`139,606.2` (`~139.6k`) CPU instructions/word** (`perf stat -e instructions:u` on `Intel Core i5-11400H` Tiger Lake-H / Willow Cove, `IPC = 1.79`, vs `akana-core 0.11` at `153,058.2` instructions/word, `IPC = 1.49`).
-- **Three indexing granularities:** Deep dictionary roots (`kok` / `root`: **`78.87` 3-dataset / `3,132`-query clean micro nDCG@10**; Two-Stage **`78.86`**), derivation-preserving stems (`govde` / `stem`: **`78.89` micro nDCG@10**, **`88.01` on `TQuAD-2`**), and optional Universal Dependencies lexicalized lemmas (`cumle_lemma`), UPOS tags (`cumle_upos`), joint disambiguation (`cumle_tam`), and derived part-of-speech tracking (`Analiz::son_tur`, e.g., `önem+li`: `Isim → Sifat`).
-- **Single-pass segmentation:** `bolutleme::cumle_parcalari`, `parcalar`, and `cumleler` preserve Turkish/TDK abbreviations (`Dr.`, `Prof.`, `T.C.'nin`, `5.'si`), lowercase homograph abbreviations (`bul.`, `öl.`, `kim.`), URLs, emails, and byte/character spans in a single pass.
-- **Clean `MIT OR Apache-2.0` search builds:** Disabling the default `ud` feature (`default-features = false`) strips out `CC BY-SA 4.0` UD weights (`lemma.bin`, `upos.bin`), keeping `kokek` core, `kokek-tantivy`, and `kokek-wasm` 100% `MIT OR Apache-2.0`.
-- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`demo/kokek_wasm.wasm`: **3,659,177 bytes / ~3.49 MB**, **`gzip -9`: 2,492,186 bytes / ~2.38 MB**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)** (comparing exact match, Turkish Snowball, and `kokek` in both deep-root and derivation-preserving stem modes), or run it locally:
+- **Zero-copy `KKL1` + `KKM1` binary engine (`0` runtime deps, `#![forbid(unsafe_code)]`, `0` prod `.unwrap()`):** Precompiled `data/lexicon.kkl1` and `i16`-quantized `data/*.kkm1` models (`0.0000 pp` prediction delta vs legacy `f32` `.bin`) drop cold `Analyzer::new()` to **`0.597–0.628 ms` / `3.48–3.61 MB` `VmHWM`** (`~174–181×` faster, `~18×` lower RSS), cold `tokenize::sentences()` to **`8.1 µs`** (`584×` faster), cold derived `stem("okuyucular")` to **`0.8 µs` / `4.69 MB`** (`~200,000×` faster), and full cold UD init (`--features ud`) to **`1.13–1.33 ms` / `8.72–8.82 MB`**, while lifting `examples/hiz` throughput to **`75,632 tok/s`** at **`14.2 MB` RSS** (`5.1×` lower RSS). Full before/after measurements: [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md).
+- **Zemberek 0.17.1 morphotactic parity on a static CSR automaton:** Exact candidate-set match (`1,293,700 / 1,293,700`, `100.00%`, `1,776,947` TP, `0` extra, `0` missing) across `TrMorphTester` (`163,112` words) and `1.13M+` generated nominal and verbal forms, using a read-only `.rodata` CSR transition table + `PronounMask(u64)`.
+- **Bidirectional `generate()`, smart `attach()`, and linguistic primitives:** The same CSR automaton and phonology engine synthesize surface forms (`generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl])` → `"kitaplarımızdan"`), attach TDK-compliant suffixes to numerals, abbreviations, proper nouns, common words, and OOV terms (`attach("1923", &SuffixSpec::parse("da")?)` → `"1923'te"`, `"TBMM'ye"`, `"saatte"`), split syllables (`syllabify`, `syllabify_strict`), decompose compounds (`split_compound`), restore diacritics (`restore_diacritics`), and emit weight-free UD v2 morphological features (`Analysis::to_ud_feats()` → `UdFeats`, pure `MIT OR Apache-2.0`).
+- **Three indexing granularities:** Deep dictionary roots (`root`: **`78.87`** 3-dataset / `3,132`-query clean micro nDCG@10; Two-Stage **`78.86`**), derivation-preserving stems (`stem`: **`78.89`** micro nDCG@10, **`88.01`** on `TQuAD-2`), and opt-in Universal Dependencies lexicalized lemmas (`disambiguate_lemma`), UPOS tags (`disambiguate_upos`), joint disambiguation (`disambiguate_full`), and derived part-of-speech tracking (`Analysis::derived_pos`, e.g., `önem+li`: `Noun → Adjective`).
+- **Pure `MIT OR Apache-2.0` default (`default = []`):** `kokek` and `kokek-core` ship pure permissive by default (`lexicon.kkl1` + `secim.kkm1` + rule-based `UdFeats`, zero `CC BY-SA 4.0` weights). Opt-in `features = ["ud"]` adds `CC BY-SA 4.0` `lemma.kkm1` & `upos.kkm1`; optional `serde` and `rayon` features are also available.
+- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`wasm-release` S7 full-parity binary: **`3,604,793 B` raw / `2,133,984 B` `gzip -9`**, `-10.2%` wire size; Node.js cold `load()` **`9.62 ms`**, first `analyzeText()` **`2.45 ms`**, O(1) `resetDictionary()` **`0.032 ms`**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)**, or run it locally:
 
 ```bash
 ./tools/wasm.sh && python3 -m http.server -d demo 8080
@@ -45,66 +48,81 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 
 ## Quickstart
 
-> **Bilingual API Note:** Python (`kokek`) and WebAssembly/JS/TS (`kokek-wasm`) provide an **idiomatic English primary API** (`Analyzer`, `load`, `analyze_text` / `analyzeText`, `root`, `stem`, `search_roots_batch` / `searchRoots`, `search_stems_batch` / `searchStems`) while retaining 100% backward-compatible Turkish aliases (`Cozumleyici`, `yukle`, `aramaTerimleri`, etc.). Rust crates (`kokek`, `kokek-tantivy`) use canonical Turkish identifiers documented inline below.
+> **Bilingual API & Compatibility Note:** All crates and bindings (`kokek`, `kokek-core`, `kokek-tantivy`, Python `kokek`, WebAssembly `kokek-wasm`) now share a unified **English primary API** (`Analyzer`, `Analysis`, `MorphemeId`, `Pos`, `SpanKind`, `UdFeats`, `generate`, `attach`, `syllabify`, `split_compound`, `restore_diacritics`), while zero-overhead Turkish compatibility aliases live in `kokek::tr`, `kokek_tantivy::tr`, and legacy Python/JS getters. Python also ships 1-line drop-in migration shims under `kokek.compat` (`zeyrek` and `TurkishStemmer`).
 
 ### 1. Rust (`kokek`)
 
-For search indexing or applications requiring pure `MIT OR Apache-2.0` licensing (without `CC BY-SA 4.0` UD lemma/UPOS weights), disable default features:
+`default = []` is pure `MIT OR Apache-2.0` (zero external runtime crates, zero `CC BY-SA 4.0` weights). Opt into `ud` only when you need `CC BY-SA 4.0` UD lemma/UPOS models, or enable `serde` / `rayon` as needed:
 
 ```toml
 [dependencies]
-# Pure MIT OR Apache-2.0 build (dictionary + morphotactics + exact-Viterbi disambiguator):
-kokek = { version = "0.1", default-features = false }
+# Pure MIT OR Apache-2.0 default (lexicon.kkl1 + secim.kkm1 + rule-based UdFeats):
+kokek = "0.1"
 
-# Default build (adds `cumle_lemma`, `cumle_upos`, `cumle_tam` with CC BY-SA 4.0 UD models):
-# kokek = "0.1"
+# Optional features: `ud` (CC BY-SA 4.0 lemma.kkm1 + upos.kkm1), `serde`, `rayon`
+# kokek = { version = "0.1", features = ["ud"] }
 ```
 
 ```rust
-let mut c = kokek::Cozumleyici::new(); // Load analyzer + embedded dictionary
+use kokek::{
+    AnalysisMode, Analyzer, CacheConfig, MorphemeId::*, Pos, SuffixSpec, fallback_root, syllabify,
+};
 
-// Add custom runtime dictionary entries (Zemberek .dict format):
-c.sozluk_ekle("Togg [P:Prop]\nfintek\nlogla [P:Verb]");
+// Zero-copy, O(1)-cloneable, thread-safe (`Clone + Send + Sync`) analyzer (< 0.7 ms cold load):
+let mut analyzer = Analyzer::builder()
+    .cache(CacheConfig::default())
+    .add_dictionary("Togg [P:Prop]\nfintek\nlogla [P:Verb]")?
+    .build()?;
 
-// Inspect candidates, deep root (`kok`), derivation-preserving stem (`govde`), & derived POS:
-for a in c.cozumle("kulaklığım") {
+// Inspect candidates, deep root, derivation-preserving stem, derived POS & weight-free UD FEATS:
+for a in analyzer.analyze("kulaklığım") {
     println!(
-        "{} | root={} stem={} ({:?} -> {:?})",
-        a.bolutleme(),
-        a.kok,
-        a.govde(),
-        a.tur,
-        a.son_tur()
+        "{} | root={} stem={} ({:?} -> {:?}) | {}",
+        a.segmentation(),
+        a.root,
+        a.stem(),
+        a.pos,
+        a.derived_pos(),
+        a.to_ud_feats(),
     );
 }
-assert_eq!(c.kok("kulaklığım"), "kulak");
-assert_eq!(c.govde("kulaklığım"), "kulaklık");
+assert_eq!(analyzer.root("kulaklığım"), "kulak");
+assert_eq!(analyzer.stem("kulaklığım"), "kulaklık");
 
-// Exact Viterbi disambiguation with English-keyboard / ASCII tolerance (`cumle_esnek`):
-let esnek = c.cumle_esnek(&["Gozlukculer", "kulakligimi", "isikta", "onardi", "."]);
-assert_eq!(esnek[0].as_ref().unwrap().kok, "gözlük");
-assert_eq!(esnek[0].as_ref().unwrap().govde(), "gözlükçü");
-assert_eq!(esnek[1].as_ref().unwrap().kok, "kulak");
-assert_eq!(esnek[1].as_ref().unwrap().govde(), "kulaklık");
-assert_eq!(c.kok_esnek("kitabini"), "kitap");
-assert_eq!(c.kok_esnek("gözluk"), "gözlük");
+// Exact Viterbi disambiguation with English-keyboard / ASCII tolerance (`AnalysisMode::Flexible`):
+let flex = analyzer.with_mode(AnalysisMode::Flexible);
+let sent = flex.disambiguate(&["Gozlukculer", "kulakligimi", "isikta", "onardi", "."]);
+assert_eq!(sent[0].as_ref().unwrap().root, "gözlük");
+assert_eq!(sent[0].as_ref().unwrap().stem(), "gözlükçü");
+assert_eq!(flex.root("kitabini"), "kitap");
+assert_eq!(flex.search_roots("yeni urun fiyatlari"), ["yeni", "ürün", "fiyat"]);
+
+// Bidirectional generation (`generate`), smart suffixing (`attach`), and linguistic helpers:
+assert_eq!(analyzer.generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl])?, ["kitaplarımızdan"]);
+assert_eq!(analyzer.attach("1923", &SuffixSpec::parse("da")?), "1923'te");
+assert_eq!(analyzer.attach("TBMM", &SuffixSpec::parse("a")?), "TBMM'ye");
+assert_eq!(syllabify("kitaplarımızdan"), ["ki", "tap", "la", "rı", "mız", "dan"]);
+assert_eq!(analyzer.split_compound("zeytinyağından"), Some(vec!["zeytin".into(), "yağ".into()]));
 assert_eq!(
-    c.cumle_esnek(&["yeni", "urun", "fiyatlari"]).iter().map(|o| o.as_ref().unwrap().kok.as_str()).collect::<Vec<_>>(),
-    ["yeni", "ürün", "fiyat"]
+    analyzer.restore_diacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+    "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
 );
 
 // High-precision OOV suffix stripping for unapostrophized technical terms:
-assert_eq!(kokek::yedek_arama_koku("Dockerdan"), "docker");
-assert_eq!(kokek::yedek_arama_koku("claude"), "claude"); // bare ASCII identifiers stay untouched
+assert_eq!(fallback_root("Dockerdan"), "docker");
+assert_eq!(fallback_root("claude"), "claude"); // bare ASCII identifiers stay untouched
+
+// Zero-overhead Turkish compatibility module: `use kokek::tr::{Cozumleyici, CozumleyiciTrExt};`
+analyzer.reset_dictionary(); // O(1) overlay reset
 ```
 
 ### 2. Tantivy (`kokek-tantivy`)
 
-`kokek-tantivy` (`MIT OR Apache-2.0`, built with `default-features = false`) provides both **deep-root** and **derivation-preserving stem** indexing and query modes for Tantivy `0.27`:
+`kokek-tantivy` (`#![forbid(unsafe_code)]`, pure `MIT OR Apache-2.0`) provides **deep-root** and **derivation-preserving stem** indexing and query modes for Tantivy `0.27` with an English primary API (`TokenizerMode`, `register`, `register_stem`, `register_two_stage`, `query_parser_flexible`, `query_parser_stem_flexible`) and zero-overhead Turkish aliases in `kokek_tantivy::tr`:
 
-1. **Disambiguated single root (`kaydet`) & derivation-preserving stem (`kaydet_govde`):** Emits one exact-Viterbi disambiguated root (`kulaklığım → kulak`) or derivation-preserving stem (`kulaklığım → kulaklık`, `okuyucular → okuyucu`) per token, plus `yedek_arama_koku` for OOV words (`"Dockerdan" → docker`); works directly with phrase queries and `QueryParser::for_index`.
-2. **Two-stage all-roots / all-stems (`kaydet_iki_asamali` / `kaydet_govde_iki_asamali`):** Indexes all valid morphological and OOV root/stem candidates at the same token position and queries with a single term (`sorgu_ayristirici` / `sorgu_ayristirici_govde`) for maximum recall (`100%`).
-3. **ASCII-tolerant query parsers (`sorgu_ayristirici_esnek` / `sorgu_ayristirici_govde_esnek`):** Match both standard Turkish queries and ASCII-typed queries (`"yeni urun fiyatlari"`, `"isiktan"`, `"kulakligim"`, `"gözluk"`, `"kitabini"`, `"bakanligin"`) against single-term or two-stage indexes.
+1. **Disambiguated single root (`register`) & derivation-preserving stem (`register_stem`):** Emits one exact-Viterbi disambiguated root (`kulaklığım → kulak`) or derivation-preserving stem (`kulaklığım → kulaklık`, `okuyucular → okuyucu`) per token, plus `fallback_root` for OOV words (`"Dockerdan" → docker`); works directly with phrase queries and `QueryParser::for_index`.
+2. **Two-stage all-roots / all-stems (`register_two_stage` / `register_stem_two_stage`):** Indexes all valid morphological and OOV root/stem candidates at the same token position and queries with a single term (`query_parser` / `query_parser_stem`) for maximum recall (`100%`).
+3. **ASCII-tolerant query parsers (`query_parser_flexible` / `query_parser_stem_flexible`):** Match both standard Turkish queries and ASCII-typed queries (`"yeni urun fiyatlari"`, `"isiktan"`, `"kulakligim"`, `"gözluk"`, `"kitabini"`, `"bakanligin"`) against single-term or two-stage indexes; `*_with` variants accept a custom `Analyzer`.
 
 ```rust
 use tantivy::collector::TopDocs;
@@ -115,25 +133,25 @@ fn main() -> tantivy::Result<()> {
     let mut sb = Schema::builder();
     let opts = TextOptions::default().set_stored().set_indexing_options(
         TextFieldIndexing::default()
-            .set_tokenizer(kokek_tantivy::AD) // Register "kokek" tokenizer on the field
+            .set_tokenizer(kokek_tantivy::TOKENIZER_NAME) // Register "kokek" tokenizer on the field
             .set_index_option(IndexRecordOption::WithFreqsAndPositions),
     );
-    let metin = sb.add_text_field("metin", opts);
-    let baslik = sb.add_text_field("baslik", STORED);
+    let body = sb.add_text_field("body", opts);
+    let title = sb.add_text_field("title", STORED);
     let index = Index::create_in_ram(sb.build());
 
-    // Register derivation-preserving stem analyzer (or `kaydet(&index)` for deep roots):
-    kokek_tantivy::kaydet_govde(&index);
+    // Register derivation-preserving stem analyzer (or `register(&index)` for deep roots):
+    kokek_tantivy::register_stem(&index);
 
     let mut writer = index.writer(50_000_000)?;
     writer.add_document(doc!(
-        baslik => "Service Note",
-        metin => "Parlak ışıktan sonra gözlükçüler kablosuz kulaklığımı onardı."
+        title => "Service Note",
+        body => "Parlak ışıktan sonra gözlükçüler kablosuz kulaklığımı onardı."
     ))?;
     writer.commit()?;
 
-    // Parse queries with English-keyboard / ASCII tolerance (`esnek`):
-    let parser = kokek_tantivy::sorgu_ayristirici_govde_esnek(&index, vec![metin]);
+    // Parse queries with English-keyboard / ASCII tolerance (`flexible`):
+    let parser = kokek_tantivy::query_parser_stem_flexible(&index, vec![body]);
     let reader = index.reader()?;
     let searcher = reader.searcher();
 
@@ -151,9 +169,9 @@ fn main() -> tantivy::Result<()> {
 - **`TrMorphTester` lexicon benchmark & indexing throughput (`cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`, `163,078` words, `16` words/doc, single writer thread, `taskset -c 5` 5-run median `[min–max]`):** `kokek` reaches **`100.0% / 100.0%`** pair recall/precision on `136,531` single-root words and **`85.4%`** (`secimli`, **`43,249`** `[40,295–43,722]` words/s) / **`100.0%`** (`iki aşamalı`, **`48,947`** `[46,401–49,265]` words/s) gold root coverage across all words, vs `Snowball` **`3.0%`** same-root pair recall (`99.3%` precision, **`477,091`** `[469,005–492,776]` words/s).
 - **Real news corpus indexing throughput (`TTC-4900 × 2`: `9,800` articles, `2,633,242` whitespace words, single writer thread, `taskset -c 5` 5-process median `[min–max]`):** `kokek` (`iki aşamalı`) indexes at **`243,902`** `[243,354–246,847]` words/s (`908` docs/s; `4.77×` slower than `Snowball`) and `kokek` (`seçimli`) at **`160,837`** `[159,561–161,674]` words/s (`599` docs/s; `7.24×` slower), vs `Snowball` at **`1,164,121`** `[1,145,386–1,183,267]` words/s (`4,332` docs/s).
 
-### 3. Python (`kokek`)
+### 3. Python (`kokek` & `kokek.compat`)
 
-Built with PyO3 (`abi3`, Python ≥ 3.10) and embedded PEP 561 `.pyi` stubs (`mypy --strict` clean). All calls release the GIL (`Analyzer` is thread-safe), `analyze_text_batch` / `search_roots_batch` / `search_stems_batch` process entire corpora in a single GIL-release pass (single-run PyO3 wrapper reference on `TrMor2018 <DOC>`, `i5-11400H` single-core: `195,744` root tokens/s / `196,077` stem tokens/s, `analyze_text`: `94,497` tok/s, single-word `analyze`: `79,350` words/s, `106.8 ms` load vs `akana 0.11.0`: `57,015` words/s, `85,363` tok/s, `60.4 ms`; see Section 2 below for the 5-process full-corpus Rust protocol at `166,970 [164,760–167,455]` tok/s), and `search_roots` / `search_stems` / `root` / `stem` bypass UD/UPOS tagging for high-throughput BM25, RAG, and `SQLite FTS5` indexing while preserving term frequency (`TF`):
+Built with PyO3 (`abi3`, Python ≥ 3.10, `#![forbid(unsafe_code)]`, 0 prod `.unwrap()`) and embedded PEP 561 `.pyi` stubs (`mypy --strict` clean) returning pure English `SpanKind`/`Pos` literals alongside backward-compatible Turkish getters (`tur`/`son_tur`). All calls release the GIL (`Analyzer` is thread-safe), `analyze_text_batch` / `search_roots_batch` / `search_stems_batch` process entire corpora in a single GIL-release pass, and **`kokek.compat`** ships 1-line drop-in adapters for `zeyrek` and `TurkishStemmer`:
 
 ```bash
 maturin build --release --manifest-path python/Cargo.toml -o target/wheels
@@ -166,23 +184,39 @@ from kokek import Analyzer, fallback_root
 # Initialize with optional custom dictionary entries:
 a = Analyzer(dictionary="Trendyol [P:Prop]\nTogg [P:Prop]\nfintek")
 
-# 1. Full sentence segmentation, contextual root, stem, UD lemma, UPOS & O(1) char spans:
+# 1. Full sentence segmentation, contextual root, stem, UD lemma, UPOS, UD FEATS & O(1) char spans:
 text = "Gözlükçüler kulaklığımı onardı. Ankara'ya 1923'te gittik."
 for sent in a.analyze_text(text):
     for tok in sent:
         assert text[tok.start:tok.end] == tok.text  # Exact Python character offsets
         print(tok.text, tok.root, tok.stem, tok.lemma, tok.upos)
 
-# 2. Deep root (`root`) vs. derivation-preserving stem (`stem`) + GIL-free batch BM25 streams:
+# 2. v0.3 bidirectional generation, smart suffixing, syllabification, compounds & restoration:
+assert a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]) == ["kitaplarımızdan"]
+assert a.attach("1923", "da") == "1923'te"
+assert a.syllabify("kitaplarımızdan") == ["ki", "tap", "la", "rı", "mız", "dan"]
+assert a.split_compound("zeytinyağından") == ["zeytin", "yağ"]
+assert a.restore_diacritics("Ogrencilerimiz kitabini okudu.") == "Öğrencilerimiz kitabını okudu."
+
+# 3. Deep root (`root`) vs. derivation-preserving stem (`stem`) + GIL-free batch BM25 streams:
 assert a.root("kulakligim", flexible=True) == "kulak"
 assert a.stem("kulakligim", flexible=True) == "kulaklık"
 assert fallback_root("Dockerdan") == "docker"
 
 docs = ["Dockerdan konteyner indirdik, kitabı okuduk.", "Okuyucular yeni kulaklığımı beğendi."]
-bm25_roots = a.search_roots_batch(docs)  # ~195.7k tok/s
+bm25_roots = a.search_roots_batch(docs)  # ~195.7k tok/s (TrMor2018 <DOC> single-core PyO3 ref)
 bm25_stems = a.search_stems_batch(docs)  # ~196.1k tok/s (preserves "okuyucu", "kulaklık")
 
-# 3. SQLite FTS5 with derivation-preserving stems + ASCII query tolerance:
+# 4. 1-line drop-in migration shims for existing `zeyrek` and `TurkishStemmer` codebases:
+from kokek.compat import zeyrek
+from kokek.compat.turkish_stemmer import TurkishStemmer
+
+z = zeyrek.MorphAnalyzer()
+parses = z.analyze("Kitaplarımızdan okuduk.")
+stemmer = TurkishStemmer()
+assert stemmer.stem("kitaplarımızdan") == "kitap"
+
+# 5. SQLite FTS5 with derivation-preserving stems + ASCII query tolerance:
 db = sqlite3.connect(":memory:")
 db.execute("CREATE VIRTUAL TABLE docs USING fts5(raw_text, stems, tokenize='unicode61')")
 doc = "Parlak ışıktan sonra gözlükçüler kulaklığımı onardı."
@@ -196,12 +230,12 @@ See [python/README.md](python/README.md) for `bm25s` / `rank-bm25` / `SQLite FTS
 
 ### 4. WebAssembly / JS & TS (`kokek-wasm`)
 
-Zero `wasm-bindgen` and zero runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`) and compiled binary (`kokek_wasm.wasm`: **3,659,177 bytes / ~3.49 MB**, **`gzip -9`: 2,492,186 bytes / ~2.38 MB**):
+Zero `wasm-bindgen` and zero runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`) and v0.3 S7 `wasm-release` full-parity binary (**`3,604,793 B` raw / `2,133,984 B` `gzip -9`**, `-10.2%` wire size; Node.js cold `load()` **`9.62 ms`**, first `analyzeText()` **`2.45 ms`**, O(1) `resetDictionary()` **`0.032 ms`**; see [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md)):
 
 ```js
 import { load } from "kokek-wasm"; // or "./wasm/kokek.js" in static browser setups (alias: `yukle`)
 
-// Load WASM + dictionary (auto-resolves bundled kokek_wasm.wasm in Node.js / bundlers):
+// Load WASM + zero-copy KKL1/KKM1 assets (auto-resolves bundled kokek_wasm.wasm):
 const a = await load(undefined, {
   dictionary: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
 });
@@ -210,19 +244,20 @@ const a = await load(undefined, {
 const analysis = a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true });
 console.log(a.searchRoots("yeni urun fiyatlari", { flexible: true })); // -> ["yeni", "ürün", "fiyat"]
 
-// Deep roots vs. derivation-preserving stems (TF-preserving streams & raw UTF-8 single terms):
-console.log(a.roots("Kitap aldı, kitabı okudu."));              // -> ["kitap", "al", "oku"]
-console.log(a.searchRoots("Kitap aldı, kitabı okudu."));        // -> ["kitap", "al", "kitap", "oku"]
-console.log(a.searchStems("Gözlükçüler kulaklığımı onardı."));  // -> ["gözlükçü", "kulaklık", "onar"]
-console.log(a.root("kulakligim", { flexible: true }));          // -> "kulak"
-console.log(a.stem("kulakligim", { flexible: true }));          // -> "kulaklık"
+// Deep roots vs. derivation-preserving stems & v0.3 generation/helpers:
+console.log(a.searchStems("Gözlükçüler kulaklığımı onardı."));        // -> ["gözlükçü", "kulaklık", "onar"]
+console.log(a.root("kulakligim", { flexible: true }));                // -> "kulak"
+console.log(a.stem("kulakligim", { flexible: true }));                // -> "kulaklık"
+console.log(a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]));    // -> ["kitaplarımızdan"]
+console.log(a.attach("1923", "da"));                                  // -> "1923'te"
+console.log(a.restoreDiacritics("Ogrencilerimiz kitabini okudu."));   // -> "Öğrencilerimiz kitabını okudu."
+a.resetDictionary();                                                  // O(1) overlay drop (~0.032 ms)
 
 // One-liner hooks for MiniSearch (contextual stem BM25 indexing + ASCII-tolerant queries):
 const miniSearch = new MiniSearch({
   fields: ["title", "body"],
   tokenize: (text) => a.searchStems(text),                                  // Preserves TF & derivations
   searchOptions: { tokenize: (q) => a.searchStems(q, { flexible: true }) }, // ASCII query support
-  // Or single-term raw UTF-8 hook: processTerm: (term) => a.stem(term)
 });
 
 // One-liner custom tokenizer hook for Orama (`@orama/orama`):
@@ -244,11 +279,11 @@ See [wasm/README.md](wasm/README.md) for complete `MiniSearch`, `Orama`, and `Fl
 
 ## Benchmarks & Evaluation
 
-All latency, memory, and throughput measurements were collected on an **11th Gen Intel Core i5-11400H** (**Tiger Lake-H / Willow Cove**, single-core pinned via `taskset -c 5`), with GPU neural baselines evaluated on an **NVIDIA GeForce RTX 3050 Laptop GPU**.
+All latency, memory, and throughput measurements were collected on an **11th Gen Intel Core i5-11400H** (**Tiger Lake-H / Willow Cove**, single-core pinned via `taskset -c 5`), with GPU neural baselines evaluated on an **NVIDIA GeForce RTX 3050 Laptop GPU**. For v0.3 before/after startup, RSS, quantization fidelity (`0.0000 pp` delta), and WASM footprint measurements against the frozen `430af6a` baseline, see [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md).
 
 ### 1. Zemberek 0.17.1 Candidate-Set Parity (`tools/altin-veri.sh`)
 
-Per-word candidate-set equivalence measured directly against `Zemberek 0.17.1` (`cargo run --release --example olc_kume`):
+Per-word candidate-set equivalence measured directly against `Zemberek 0.17.1` (`cargo run --release -p kokek-train --bin olc_kume`):
 
 | Dataset | Words | Segmentations | Extra | Missing |
 |---|---:|---:|---:|---:|
@@ -445,12 +480,16 @@ Vocabulary compression (Heaps' law $V = K \cdot N^\beta$), **5-seed × 5-fold st
 
 ## Licensing
 
-| Component | License | Included in `--no-default-features`, `kokek-tantivy`, & `kokek-wasm`? | Included in default `kokek` (`ud`) & Python wheel? |
-|---|---|---|---|
-| Source code (`src/`, `tantivy/`, `wasm/`, `python/`) | `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) | Yes | Yes |
-| Lexicon & abbreviations (`data/zemberek/*`, from Zemberek-NLP) | `Apache-2.0` ([NOTICE](NOTICE)) | Yes | Yes |
-| Exact-Viterbi disambiguation model (`data/secim.bin`, ~1.99 MB, from `TrMor2018`) | `MIT` ([NOTICE](NOTICE)) | Yes | Yes |
-| UD lemma & UPOS models (`data/lemma.bin` ~1.66 MB, `data/upos.bin` ~1.49 MB, from `UD_Turkish-BOUN/Kenet/Penn`) | **`CC BY-SA 4.0`** ([NOTICE](NOTICE)) | **No** *(100% `MIT OR Apache-2.0`)* | **Yes** |
+`kokek` v0.3 enforces a strict compile-time separation between permissive (`MIT OR Apache-2.0`) and share-alike (`CC BY-SA 4.0`) artifacts:
 
+| Component | License | Included in default `kokek` / `kokek-core` (`default = []`), `kokek-tantivy`, & `kokek-wasm`? | Included in `features = ["ud"]` & Python wheel? |
+|---|---|---|---|
+| Source code (`crates/`, `src/`, `tantivy/`, `wasm/`, `python/`) | `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) | Yes | Yes |
+| Compiled lexicon & abbreviations (`data/lexicon.kkl1`, `data/zemberek/*`, from Zemberek-NLP) | `Apache-2.0` ([NOTICE](NOTICE)) | Yes | Yes |
+| Exact-Viterbi disambiguation model (`data/secim.kkm1`, `1.45 MB`, from `TrMor2018`) | `MIT` ([NOTICE](NOTICE)) | Yes | Yes |
+| Rule-based UD v2 features (`Analysis::to_ud_feats()`, 0 learned weights) | `MIT OR Apache-2.0` | Yes | Yes |
+| Opt-in UD lemma & UPOS models (`data/lemma.kkm1` `1.07 MB`, `data/upos.kkm1` `1.02 MB`, from `UD_Turkish-BOUN/Kenet/Penn`) | **`CC BY-SA 4.0`** ([NOTICE](NOTICE)) | **No** *(100% `MIT OR Apache-2.0`)* | **Yes** |
+
+- `UD_Turkish-IMST` (`CC BY-NC-SA 4.0`) is strictly excluded from all training pipelines and binaries.
 - Benchmark and evaluation corpora (`TrMorphTester`, `TrMor2018`, `UD 2.18`, IR/TC datasets, and competitor JARs) are not stored in the repository and are fetched and SHA-256-verified on demand via `tools/veri-indir.sh` and `tools/altin-veri.sh` (see [makale/deneyler/README.md](makale/deneyler/README.md) and [kiyas/README.md](kiyas/README.md)).
-- Full attribution and upstream license notices are documented in [NOTICE](NOTICE).
+- Full v0.3 architectural specifications, before/after benchmarks, and attribution notices live in [ARCHITECTURE.md](ARCHITECTURE.md), [GLOSSARY.md](GLOSSARY.md), [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md), [docs/specs/](docs/specs/), and [NOTICE](NOTICE).
