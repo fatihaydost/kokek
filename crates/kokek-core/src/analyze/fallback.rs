@@ -1,4 +1,5 @@
-//! Out-of-vocabulary fallback stemming for Turkish search indexing (`yedek_arama_koku` / `yedek_arama_kokleri`).
+//! Out-of-vocabulary fallback stemming for Turkish search indexing
+//! ([`fallback_root`] / [`fallback_roots`]).
 
 use crate::phonology::{kesme_mi, kucult, sapkasiz, unlu_mu};
 
@@ -180,14 +181,14 @@ fn yedek_govde_gecerli_mi(govde: &str) -> bool {
     govde.chars().count() >= 4 && govde.chars().any(unlu_mu)
 }
 
-/// Tek köklü (`secimli`) arama kipi için sözlük dışı yedek kök.
+/// High-precision out-of-vocabulary fallback root for single-stem search indexing.
 ///
-/// Kesme işareti (`'` veya `’`) varsa kesmeden önceki gövdeyi küçültüp şapkasız döndürür
-/// (`"Docker'dan"` → `"docker"`); boşsa tüm kelimeyi küçültüp döndürür. Kesme yoksa kalan gövde
-/// en az 4 harf ve en az 1 ünlü içermek şartıyla yalnız yüksek kesinlikli Türkçe isim çekim eki
-/// zincirlerini tek seferde soyar; kısa saf ASCII soneklere (`-de`, `-te`, `-in`, `-la` vb.) dokunmaz.
-pub fn yedek_arama_koku(kelime: &str) -> String {
-    let kucuk = sapkasiz(&kucult(kelime));
+/// If an apostrophe (`'` or `’`) is present, strips the suffix after it and returns the
+/// lowercased, circumflex-free prefix (`"Docker'dan"` → `"docker"`). Otherwise strips a single
+/// high-precision Turkish nominal inflection chain when the remaining stem has at least 4 letters
+/// and at least 1 vowel; leaves short pure-ASCII suffixes (`-de`, `-te`, `-in`, `-la`) untouched.
+pub fn fallback_root(word: &str) -> String {
+    let kucuk = sapkasiz(&kucult(word));
     if let Some((on, _)) = kucuk.split_once(kesme_mi) {
         return if on.is_empty() { kucuk } else { on.to_string() };
     }
@@ -202,14 +203,14 @@ pub fn yedek_arama_koku(kelime: &str) -> String {
     kucuk
 }
 
-/// İki aşamalı (`tum_kokler`) arama indekslemesi için tekrarsız sözlük dışı kök listesi.
-pub fn yedek_arama_kokleri(kelime: &str) -> Vec<String> {
-    if kelime.chars().any(kesme_mi) {
-        return vec![yedek_arama_koku(kelime)];
+/// Deduplicated out-of-vocabulary candidate roots for multi-token search indexing.
+pub fn fallback_roots(word: &str) -> Vec<String> {
+    if word.chars().any(kesme_mi) {
+        return vec![fallback_root(word)];
     }
-    let kucuk = sapkasiz(&kucult(kelime));
+    let kucuk = sapkasiz(&kucult(word));
     let mut kokler = vec![kucuk.clone()];
-    let tekil = yedek_arama_koku(kelime);
+    let tekil = fallback_root(word);
     if !kokler.contains(&tekil) {
         kokler.push(tekil);
     }

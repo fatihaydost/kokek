@@ -1,14 +1,15 @@
 //! Feature-gated (`ud`) Universal Dependencies zero-copy UPOS model (`data/upos.kkm1`,
-//! CC BY-SA 4.0) and full sentence reading (`Okuma`).
+//! CC BY-SA 4.0) and full sentence reading ([`Reading`]).
 
 use std::sync::OnceLock;
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::disambig::kkm1::KKM1_HEADER_SIZE;
 use crate::disambig::{Cumle, ModelKind, QuantizedModel, QuantizedUposModel, UPOS_SCHEMA_HASH};
 use crate::error::{KokekError, Result};
 use crate::lexicon::LexiconView;
 use crate::lexicon::binutil::AlignedBytes;
+use crate::types::UposTag;
 
 pub use crate::disambig::{UPOS, UposModel, ozellikler_lemma, upos_anahtar, upos_ozellikleri};
 
@@ -27,15 +28,20 @@ const _: () = {
     assert!(b[6] == ModelKind::Upos as u8);
 };
 
-/// `Cozumleyici::cumle_tam` sonucu.
+/// Full sentence reading returned by [`crate::Analyzer::disambiguate_full`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Okuma {
-    /// UPOS'la uyumlu çözümleme (kök en derin sözlük kökü); çözülemeyen kelimede `None`.
-    pub analiz: Option<Analiz>,
-    /// UD tarzı lemma adayı (`kok` alanı lemmadır).
-    pub lemma: Option<Analiz>,
-    pub upos: &'static str,
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Reading {
+    /// UPOS-aligned morphological analysis (deepest dictionary root); `None` when unanalyzable.
+    pub analysis: Option<Analysis>,
+    /// UD-style lexicalized lemma candidate (`root` holds the UD lemma).
+    pub lemma: Option<Analysis>,
+    /// Universal Dependencies v2 part-of-speech tag.
+    pub upos: UposTag,
 }
+
+/// Backward-compatible Turkish type alias for [`Reading`].
+pub type Okuma = Reading;
 
 /// Fallible zero-copy accessor for the embedded `data/upos.kkm1` model.
 pub(crate) fn try_embedded_upos() -> Result<&'static QuantizedUposModel> {
@@ -70,12 +76,12 @@ pub(crate) fn upos_modeli() -> &'static QuantizedUposModel {
 
 fn okumalar_olustur(
     c: &Cumle<'_>,
-    kok: Vec<Option<Analiz>>,
-    hizalama_adaylari: Vec<Vec<Analiz>>,
-    lemma: Vec<Vec<Analiz>>,
+    kok: Vec<Option<Analysis>>,
+    hizalama_adaylari: Vec<Vec<Analysis>>,
+    lemma: Vec<Vec<Analysis>>,
     lemma_model: &QuantizedModel,
     upos_model: &QuantizedUposModel,
-) -> Vec<Okuma> {
+) -> Vec<Reading> {
     let ls = lemma_model.sec_ile(c, &lemma, ozellikler_lemma);
     let up = upos_model.sec(c, &kok);
     kok.into_iter()
@@ -83,10 +89,10 @@ fn okumalar_olustur(
         .zip(lemma.into_iter().zip(ls))
         .zip(up)
         .map(|(((k, ad), (mut l, s)), y)| {
-            let upos = UPOS[y];
-            let analiz = k.map(|k| upos_uyumlu_sec(k, ad, upos));
-            Okuma {
-                analiz,
+            let upos = UposTag::from_index(y).unwrap_or(UposTag::X);
+            let analysis = k.map(|k| upos_uyumlu_sec(k, ad, upos));
+            Reading {
+                analysis,
                 lemma: s.map(|s| l.swap_remove(s)),
                 upos,
             }
@@ -97,13 +103,13 @@ fn okumalar_olustur(
 /// Normal (`Strict`) tam cümle okuması (kök + UD lemma + UPOS).
 pub(crate) fn cumle_tam_sec(
     kelimeler: &[&str],
-    adaylar: Vec<Vec<Analiz>>,
+    adaylar: Vec<Vec<Analysis>>,
     lex: LexiconView<'_>,
     analysis_model: &QuantizedModel,
     lemma_model: &QuantizedModel,
     upos_model: &QuantizedUposModel,
-) -> Vec<Okuma> {
-    let lemma: Vec<Vec<Analiz>> = kelimeler
+) -> Vec<Reading> {
+    let lemma: Vec<Vec<Analysis>> = kelimeler
         .iter()
         .zip(&adaylar)
         .map(|(w, a)| lemma_adaylari(w, a))
@@ -111,7 +117,7 @@ pub(crate) fn cumle_tam_sec(
     let mut c = Cumle::new(kelimeler);
     c.turleri_kur_sozluk(&lemma, lex); // aday türleri lemma ve UPOS modellerinin girdisi
     let ks = analysis_model.sec(&c, &adaylar);
-    let kok: Vec<Option<Analiz>> = adaylar
+    let kok: Vec<Option<Analysis>> = adaylar
         .iter()
         .zip(&ks)
         .map(|(a, k)| k.map(|k| a[k].clone()))
@@ -122,21 +128,21 @@ pub(crate) fn cumle_tam_sec(
 /// Onarılmış yüzeyler ve önceden seçilmiş kök dizinleri üzerinden tam cümle okuması.
 pub(crate) fn cumle_tam_esnek_sec(
     dilimler: &[&str],
-    adaylar: &[Vec<Analiz>],
+    adaylar: &[Vec<Analysis>],
     ks: &[Option<usize>],
-    uyumlu_adaylar: Vec<Vec<Analiz>>,
+    uyumlu_adaylar: Vec<Vec<Analysis>>,
     lex: LexiconView<'_>,
     lemma_model: &QuantizedModel,
     upos_model: &QuantizedUposModel,
-) -> Vec<Okuma> {
-    let lemma: Vec<Vec<Analiz>> = dilimler
+) -> Vec<Reading> {
+    let lemma: Vec<Vec<Analysis>> = dilimler
         .iter()
         .zip(&uyumlu_adaylar)
         .map(|(w, a)| lemma_adaylari(w, a))
         .collect();
     let mut c = Cumle::new(dilimler);
     c.turleri_kur_sozluk(&lemma, lex);
-    let kok: Vec<Option<Analiz>> = adaylar
+    let kok: Vec<Option<Analysis>> = adaylar
         .iter()
         .zip(ks)
         .map(|(a, k)| k.map(|k| a[k].clone()))

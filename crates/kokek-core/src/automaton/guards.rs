@@ -1,7 +1,7 @@
 //! Compact 16-byte DFS/generation history, `PronounMask(u64)` O(1) pronoun bitset guards,
 //! and `GuardId` predicate evaluation for the static CSR morphotactic automaton.
 
-use crate::lexicon::{KokRef, Tur, ZamirTur};
+use crate::lexicon::{KokRef, Pos, PronounKind};
 
 use super::Gecmis;
 use super::state::{
@@ -9,7 +9,7 @@ use super::state::{
     I_JUSTLIKE, I_LY, I_NARRPART, I_NESS, I_PASTPART, I_PRESPART, I_RELATED, I_WITH, I_WITHOUT,
 };
 
-/// Sentinel `pronoun_bit` for non-pronouns and `Tur::Zamir(ZamirTur::Diger)`.
+/// Sentinel `pronoun_bit` for non-pronouns and `Pos::Pronoun(PronounKind::Other)`.
 pub(crate) const NO_PRONOUN: u8 = 255;
 
 /// Canonical 34 pronoun roots referenced by morphotactic rules (exact Zemberek set).
@@ -105,14 +105,14 @@ const fn pmask(names: &[&str]) -> PronounMask {
 
 /// Computes the O(1) `pronoun_bit` (`0..34`, or [`NO_PRONOUN`] = `255`) once at root entry.
 #[inline]
-pub(crate) fn pronoun_bit(pos: Tur, root: &str) -> u8 {
-    let Tur::Zamir(zt) = pos else {
+pub(crate) fn pronoun_bit(pos: Pos, root: &str) -> u8 {
+    let Pos::Pronoun(zt) = pos else {
         return NO_PRONOUN;
     };
-    if zt == ZamirTur::Diger {
+    if zt == PronounKind::Other {
         return NO_PRONOUN;
     }
-    if zt == ZamirTur::Isaret && root == "o" {
+    if zt == PronounKind::Demonstrative && root == "o" {
         return 24; // "o.d"
     }
     match root {
@@ -376,7 +376,7 @@ impl History {
     #[inline]
     pub(crate) fn for_root(kok: KokRef<'_>, bilesik_govde: bool, ends_vowel: bool) -> Self {
         let mut flags = HF_BOS | HF_GRUP_BOS;
-        if kok.tur == Tur::Sifat {
+        if kok.tur == Pos::Adjective {
             flags |= HF_SIFATLI;
         }
         if bilesik_govde {
@@ -386,7 +386,7 @@ impl History {
             flags |= HF_SON_UNLU;
         }
         Self {
-            icerir: if kok.tur == Tur::Sifat { I_ADJ } else { 0 },
+            icerir: if kok.tur == Pos::Adjective { I_ADJ } else { 0 },
             flags,
             f_durum: Durum::Kok,
             f_zaman: EkId::Zero,
@@ -852,26 +852,26 @@ pub(crate) fn eval_guard(guard: GuardId, k: KokRef<'_>, h: History) -> bool {
     match guard {
         GuardId::Always => true,
         GuardId::KokSuBos => {
-            k.tur == Tur::Isim && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS)
+            k.tur == Pos::Noun && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS)
         }
         GuardId::KokNotSuNotOrtuk => {
-            let su = k.tur == Tur::Isim && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS);
-            let isim = !matches!(k.tur, Tur::OzelIsim | Tur::Kisaltma);
+            let su = k.tur == Pos::Noun && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS);
+            let isim = !matches!(k.tur, Pos::ProperNoun | Pos::Abbreviation);
             !su && !(isim && k.oz.ortuk_cogul)
         }
         GuardId::KokNotSuNotOrtukNotBilesik => {
-            let su = k.tur == Tur::Isim && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS);
-            let isim = !matches!(k.tur, Tur::OzelIsim | Tur::Kisaltma);
+            let su = k.tur == Pos::Noun && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS);
+            let isim = !matches!(k.tur, Pos::ProperNoun | Pos::Abbreviation);
             !su && !(isim && k.oz.ortuk_cogul) && !(isim && bilesik)
         }
         GuardId::KokNotSuOrtuk => {
-            let su = k.tur == Tur::Isim && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS);
-            let isim = !matches!(k.tur, Tur::OzelIsim | Tur::Kisaltma);
+            let su = k.tur == Pos::Noun && matches!(k.kok, "su" | "akarsu") && h.has(HF_BOS);
+            let isim = !matches!(k.tur, Pos::ProperNoun | Pos::Abbreviation);
             !su && isim && k.oz.ortuk_cogul
         }
-        GuardId::NotKisaltma => k.tur != Tur::Kisaltma,
+        GuardId::NotKisaltma => k.tur != Pos::Abbreviation,
         GuardId::NotKisaltmaAndNotJustLikePrev => {
-            k.tur != Tur::Kisaltma && h.tur_onceki != EkId::JustLike
+            k.tur != Pos::Abbreviation && h.tur_onceki != EkId::JustLike
         }
         GuardId::IsBilesik => bilesik,
         GuardId::NotBilesik => !bilesik,
@@ -888,7 +888,7 @@ pub(crate) fn eval_guard(guard: GuardId, k: KokRef<'_>, h: History) -> bool {
             h.has(HF_BOS) && k.zaman && !matches!(k.kok, "dün" | "gün" | "bugün")
         }
         GuardId::RelSpaceNoun => {
-            k.tur == Tur::Isim && matches!(k.kok, "ileri" | "geri" | "öte" | "beri")
+            k.tur == Pos::Noun && matches!(k.kok, "ileri" | "geri" | "öte" | "beri")
         }
         GuardId::EquPoss => esit_olur(h, true),
         GuardId::EquPoss3 => esit_olur(h, true) || h.son_ek == EkId::P3pl,
@@ -898,48 +898,50 @@ pub(crate) fn eval_guard(guard: GuardId, k: KokRef<'_>, h: History) -> bool {
         GuardId::BilesikNotJustLike => (h.icerir & I_JUSTLIKE) == 0,
         GuardId::BilesikBosNotDim => h.has(HF_BOS) && (h.icerir & I_DIM) == 0,
         GuardId::BilesikBos => h.has(HF_BOS),
-        GuardId::BosNotKisaltma => h.has(HF_BOS) && k.tur != Tur::Kisaltma,
+        GuardId::BosNotKisaltma => h.has(HF_BOS) && k.tur != Pos::Abbreviation,
         GuardId::NomNessPnon => {
             h.has(HF_GRUP_BOS)
                 && (h.icerir & I_NESS) == 0
                 && !((h.has(HF_SIFATTAN_ISIM) && !h.has(HF_COGUL_GRUP))
                     || h.has(HF_BOS_SIFAT_ISIM_GECTI))
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
         }
         GuardId::NomNessIyelik3 => {
             h.has(HF_GRUP_BOS)
                 && (h.icerir & I_NESS) == 0
                 && !h.has(HF_BOS_SIFAT_ISIM_GECTI)
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
         }
         GuardId::NomAgt => h.has(HF_GRUP_BOS) && (h.icerir & (I_ADJ | I_AGT)) == 0,
         GuardId::NomWith => {
-            h.has(HF_GRUP_BOS) && k.tur != Tur::Kisaltma && (h.icerir & (I_WITH | I_WITHOUT)) == 0
+            h.has(HF_GRUP_BOS)
+                && k.tur != Pos::Abbreviation
+                && (h.icerir & (I_WITH | I_WITHOUT)) == 0
         }
         GuardId::NomWithout => {
             h.has(HF_GRUP_BOS)
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
                 && (h.icerir & (I_WITH | I_WITHOUT | I_INF1)) == 0
         }
         GuardId::NomJustLike => {
             h.has(HF_GRUP_BOS)
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
                 && (h.icerir & (I_JUSTLIKE | I_FUTPART | I_PASTPART | I_PRESPART | I_ADJ)) == 0
         }
         GuardId::NomJustLikeImsi => {
             h.has(HF_GRUP_BOS)
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
                 && !h.has(HF_SON_UNLU)
                 && (h.icerir & (I_JUSTLIKE | I_FUTPART | I_PASTPART | I_PRESPART | I_ADJ)) == 0
         }
         GuardId::NomRelated => {
             h.has(HF_GRUP_BOS)
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
                 && (h.icerir & (I_WITH | I_WITHOUT | I_RELATED)) == 0
         }
         GuardId::NomBecomeAcquire => {
             h.has(HF_GRUP_BOS)
-                && k.tur != Tur::Kisaltma
+                && k.tur != Pos::Abbreviation
                 && (h.icerir & (I_ADJ | I_INF1 | I_INF2 | I_INF3 | I_PASTPART | I_FUTPART)) == 0
         }
         GuardId::SkokNotYasak => (h.icerir & (I_ASIF | I_LY | I_AGT | I_WITH | I_JUSTLIKE)) == 0,
@@ -969,7 +971,7 @@ pub(crate) fn eval_guard(guard: GuardId, k: KokRef<'_>, h: History) -> bool {
         GuardId::KisiA3plGecmis => {
             h.has(HF_ZAMIR_FIIL) || (!bilesik && kisi_olur(h, EkId::A3pl, false))
         }
-        GuardId::IsFiilTur => k.tur == Tur::Fiil,
+        GuardId::IsFiilTur => k.tur == Pos::Verb,
         GuardId::NotKopulaYasak => !h.has(HF_KOPULA_YASAK),
         GuardId::RivayetAndNotZamirFiil => h.has(HF_RIVAYET) && !h.has(HF_ZAMIR_FIIL),
         GuardId::VerbCausT => {

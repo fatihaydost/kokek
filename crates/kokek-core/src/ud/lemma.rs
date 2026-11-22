@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::disambig::kkm1::KKM1_HEADER_SIZE;
 use crate::disambig::{Cumle, LEMMA_SCHEMA_HASH, ModelKind, QuantizedModel, ozellikler_lemma};
 use crate::error::{KokekError, Result};
@@ -61,10 +61,10 @@ pub(crate) fn lemma_modeli() -> &'static QuantizedModel {
 /// Cümledeki her kelime için UD lemma adaylarından en olası olanı seçer.
 pub(crate) fn cumle_lemma(
     kelimeler: &[&str],
-    adaylar: Vec<Vec<Analiz>>,
+    adaylar: Vec<Vec<Analysis>>,
     lex: LexiconView<'_>,
     model: &QuantizedModel,
-) -> Vec<Option<Analiz>> {
+) -> Vec<Option<Analysis>> {
     let mut c = Cumle::new(kelimeler);
     c.turleri_kur_sozluk(&adaylar, lex);
     let secilen = model.sec_ile(&c, &adaylar, ozellikler_lemma);

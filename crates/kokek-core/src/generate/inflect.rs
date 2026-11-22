@@ -10,7 +10,7 @@ use crate::automaton::{
 };
 use crate::error::{KokekError, Result};
 use crate::lexicon::{
-    FiilGovde, KokRef, LexiconView, Oznitelik, Tur, ZamirTur, degisik_govde, son_unlu_duser_ref,
+    FiilGovde, KokRef, LexiconView, Oznitelik, Pos, PronounKind, degisik_govde, son_unlu_duser_ref,
 };
 use crate::phonology::{Baglam, NextCharConstraint, kucult, realize_pattern, sapkasiz, unlu_mu};
 
@@ -39,7 +39,7 @@ pub(crate) fn reconstruct_stems<'a>(
     vowel_stem: Option<&'a str>,
 ) -> Vec<ReconstructedStem<'a>> {
     let mut stems = Vec::with_capacity(3);
-    if kok.tur == Tur::Fiil {
+    if kok.tur == Pos::Verb {
         match kok.kok {
             "de" | "ye" => {
                 let narrow = if kok.kok == "de" { "di" } else { "yi" };
@@ -153,7 +153,7 @@ pub(crate) fn reconstruct_stems<'a>(
         });
     }
 
-    if let (Some(bk), Tur::Isim | Tur::OzelIsim | Tur::Sifat) = (kok.bilesik_kok, kok.tur) {
+    if let (Some(bk), Pos::Noun | Pos::ProperNoun | Pos::Adjective) = (kok.bilesik_kok, kok.tur) {
         stems.push(ReconstructedStem {
             yuzey: Cow::Borrowed(bk),
             unlu_ister: None,
@@ -192,12 +192,12 @@ pub(crate) fn reconstruct_stems<'a>(
     }
 
     let special_pronoun = match (kok.tur, kok.kok) {
-        (Tur::Zamir(ZamirTur::Kisi), "ben") => Some("ban"),
-        (Tur::Zamir(ZamirTur::Kisi), "sen") => Some("san"),
-        (Tur::Zamir(ZamirTur::Miktar), "birbiri") => Some("birbir"),
-        (Tur::Zamir(ZamirTur::Miktar), "çoğu") => Some("çok"),
-        (Tur::Zamir(ZamirTur::Miktar), "öbürü") => Some("öbür"),
-        (Tur::Zamir(ZamirTur::Miktar), "birçoğu") => Some("birçok"),
+        (Pos::Pronoun(PronounKind::Personal), "ben") => Some("ban"),
+        (Pos::Pronoun(PronounKind::Personal), "sen") => Some("san"),
+        (Pos::Pronoun(PronounKind::Quantifier), "birbiri") => Some("birbir"),
+        (Pos::Pronoun(PronounKind::Quantifier), "çoğu") => Some("çok"),
+        (Pos::Pronoun(PronounKind::Quantifier), "öbürü") => Some("öbür"),
+        (Pos::Pronoun(PronounKind::Quantifier), "birçoğu") => Some("birçok"),
         _ => None,
     };
     if let Some(sp) = special_pronoun {
@@ -443,11 +443,11 @@ pub(crate) fn generate_suffix_only(
     ctx.out.into_iter().next()
 }
 
-/// Public backend for [`crate::analyze::Cozumleyici::generate`].
+/// Public backend for [`crate::Analyzer::generate`].
 pub(crate) fn generate_forms(
     lex: LexiconView<'_>,
     root: &str,
-    pos: Tur,
+    pos: Pos,
     morphemes: &[EkId],
 ) -> Result<Vec<String>> {
     let norm = sapkasiz(&kucult(root));

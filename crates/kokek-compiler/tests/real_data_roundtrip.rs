@@ -35,8 +35,9 @@ use kokek_compiler::kkm1::{
     KKM1_MAGIC, KKM1_SCALAR_REL_OFF, Kkm1ScalarReader, Kkm1UposReader, ModelKind, QuantType,
     encode_kkm1, parse_legacy_bin, verify_scalar_quant_accuracy, verify_upos_quant_accuracy,
 };
-use kokek_core::secim::{Model, UposModel};
-use kokek_core::sozluk::{FiilGovde, Kok, Sozluk, Tur, ZamirTur};
+use kokek_core::disambig::{Model, UposModel};
+use kokek_core::lexicon::{FiilGovde, Kok, Sozluk};
+use kokek_core::types::{Pos, PronounKind};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -46,27 +47,27 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn tur_to_pos(t: Tur) -> u8 {
+fn tur_to_pos(t: Pos) -> u8 {
     match t {
-        Tur::Isim => POS_NOUN,
-        Tur::OzelIsim => POS_PROPER_NOUN,
-        Tur::Kisaltma => POS_ABBREVIATION,
-        Tur::Zamir(ZamirTur::Kisi) => POS_PRONOUN_PERSONAL,
-        Tur::Fiil => POS_VERB,
-        Tur::Sifat => POS_ADJECTIVE,
-        Tur::Sayi => POS_NUMERAL,
-        Tur::Zarf => POS_ADVERB,
-        Tur::Edat => POS_POSTPOSITION,
-        Tur::Soru => POS_QUESTION,
-        Tur::Baglac => POS_CONJUNCTION,
-        Tur::Unlem => POS_INTERJECTION,
-        Tur::Belirleyici => POS_DETERMINER,
-        Tur::Ikileme => POS_DUPLICATOR,
-        Tur::Zamir(ZamirTur::Isaret) => POS_PRONOUN_DEMONSTRATIVE,
-        Tur::Zamir(ZamirTur::Donus) => POS_PRONOUN_REFLEXIVE,
-        Tur::Zamir(ZamirTur::Soru) => POS_PRONOUN_QUESTION,
-        Tur::Zamir(ZamirTur::Miktar) => POS_PRONOUN_QUANTIFIER,
-        Tur::Zamir(ZamirTur::Diger) => POS_PRONOUN_OTHER,
+        Pos::Noun => POS_NOUN,
+        Pos::ProperNoun => POS_PROPER_NOUN,
+        Pos::Abbreviation => POS_ABBREVIATION,
+        Pos::Pronoun(PronounKind::Personal) => POS_PRONOUN_PERSONAL,
+        Pos::Verb => POS_VERB,
+        Pos::Adjective => POS_ADJECTIVE,
+        Pos::Numeral => POS_NUMERAL,
+        Pos::Adverb => POS_ADVERB,
+        Pos::Postposition => POS_POSTPOSITION,
+        Pos::Question => POS_QUESTION,
+        Pos::Conjunction => POS_CONJUNCTION,
+        Pos::Interjection => POS_INTERJECTION,
+        Pos::Determiner => POS_DETERMINER,
+        Pos::Duplicator => POS_DUPLICATOR,
+        Pos::Pronoun(PronounKind::Demonstrative) => POS_PRONOUN_DEMONSTRATIVE,
+        Pos::Pronoun(PronounKind::Reflexive) => POS_PRONOUN_REFLEXIVE,
+        Pos::Pronoun(PronounKind::Question) => POS_PRONOUN_QUESTION,
+        Pos::Pronoun(PronounKind::Quantifier) => POS_PRONOUN_QUANTIFIER,
+        Pos::Pronoun(PronounKind::Other) => POS_PRONOUN_OTHER,
     }
 }
 

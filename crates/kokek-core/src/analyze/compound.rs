@@ -1,4 +1,4 @@
-//! Two-tier Turkish compound word splitting (`Cozumleyici::split_compound`).
+//! Two-tier Turkish compound word splitting (`Analyzer::split_compound`).
 //!
 //! - **Tier 1 (Deterministic `KKL1` `extra_comp`):** Resolves inflected inputs to their canonical
 //!   root and splits the lexicon's joined `bilesik_kok` (`Roots:` metadata across 935 Zemberek
@@ -9,23 +9,25 @@
 //!   `Noun` (bare or `P3sg`-marked) or verbal participle/past head (`"ayakkabı"` → `["ayak", "kap"]`,
 //!   `"bilgisayar"` → `["bilgi", "sayar"]`). Returns `None` for non-compounds.
 
-use crate::lexicon::{LexiconView, Tur};
+use crate::automaton::MorphemeId;
+use crate::lexicon::LexiconView;
 use crate::phonology::{kucult, sapkasiz};
+use crate::types::Pos;
 
-use super::Cozumleyici;
+use super::Analyzer;
 use super::search::AZAMI_KELIME_BAYT;
 
 #[inline]
-fn is_content_pos(t: Tur) -> bool {
+fn is_content_pos(t: Pos) -> bool {
     matches!(
         t,
-        Tur::Isim | Tur::Sifat | Tur::Fiil | Tur::OzelIsim | Tur::Sayi | Tur::Zarf
+        Pos::Noun | Pos::Adjective | Pos::Verb | Pos::ProperNoun | Pos::Numeral | Pos::Adverb
     )
 }
 
 #[inline]
-fn is_noun_or_adj(t: Tur) -> bool {
-    matches!(t, Tur::Isim | Tur::Sifat)
+fn is_noun_or_adj(t: Pos) -> bool {
+    matches!(t, Pos::Noun | Pos::Adjective)
 }
 
 /// Evaluates a candidate component of a `KKL1` `extra_comp` string, returning
@@ -50,7 +52,7 @@ fn resolve_extra_comp_part(
             1
         };
         let pref = if prefer_noun {
-            kref.tur == Tur::Isim
+            kref.tur == Pos::Noun
         } else {
             is_noun_or_adj(kref.tur)
         };
@@ -69,7 +71,7 @@ fn resolve_extra_comp_part(
                 1
             };
             let pref = if prefer_noun {
-                hit.kok.tur == Tur::Isim
+                hit.kok.tur == Pos::Noun
             } else {
                 is_noun_or_adj(hit.kok.tur)
             };
@@ -127,7 +129,7 @@ fn split_extra_comp(lex: LexiconView<'_>, bilesik_kok: &str) -> Option<Vec<Strin
     best_pair.map(|(l, r)| vec![l, r])
 }
 
-impl Cozumleyici {
+impl Analyzer {
     /// Splits a Turkish compound word into its constituent lemma components (`Tier 1` via `KKL1`'s
     /// 935 Zemberek `extra_comp` entries supporting inflected inputs like `"zeytinyağından"` →
     /// `["zeytin", "yağ"]`, falling back to `Tier 2` lexicon-backed productive 2-part splitting for
@@ -139,23 +141,23 @@ impl Cozumleyici {
             return None;
         }
         let lex = self.lexicon_view();
-        let analyses = self.cozumle(word);
+        let analyses = self.analyze_strict(word);
 
         // Tier 1: check `extra_comp` (`bilesik_kok`) on resolved parses (preferring verified roots
         // with fewest suffixes).
         let mut best_tier1: Option<(bool, usize, String)> = None;
         for a in &analyses {
-            lex.for_each_canonical_root(&a.kok, |kref, _| {
-                if kref.tur == a.tur
+            lex.for_each_canonical_root(&a.root, |kref, _| {
+                if kref.tur == a.pos
                     && let Some(bk) = kref.bilesik_kok
                 {
-                    let cand = (kref.verified, std::cmp::Reverse(a.ekler.len()));
+                    let cand = (kref.verified, std::cmp::Reverse(a.morphemes.len()));
                     let replace = match &best_tier1 {
                         None => true,
                         Some((v, ek_len, _)) => cand > (*v, std::cmp::Reverse(*ek_len)),
                     };
                     if replace {
-                        best_tier1 = Some((kref.verified, a.ekler.len(), bk.to_string()));
+                        best_tier1 = Some((kref.verified, a.morphemes.len(), bk.to_string()));
                     }
                 }
             });
@@ -186,19 +188,16 @@ impl Cozumleyici {
         let base_root: String = if analyses.is_empty() {
             raw_norm
         } else {
-            // Only split base `Isim`/`Sifat` roots (never proper nouns, verbs, numerals, or
+            // Only split base `Noun`/`Adjective` roots (never proper nouns, verbs, numerals, or
             // derivational chains whose base root is short/simple).
             let best_nom = analyses
                 .iter()
-                .filter(|a| is_noun_or_adj(a.tur))
+                .filter(|a| is_noun_or_adj(a.pos))
                 .min_by_key(|a| {
-                    let has_deriv = a
-                        .ekler
-                        .iter()
-                        .any(|e| crate::automaton::turetme_eki(e.kimlik));
-                    (has_deriv, a.ekler.len())
+                    let has_deriv = a.morphemes.iter().any(|e| e.id.is_derivational());
+                    (has_deriv, a.morphemes.len())
                 })?;
-            best_nom.kok.clone()
+            best_nom.root.clone()
         };
 
         self.split_compound_tier2(lex, &base_root)
@@ -221,8 +220,8 @@ impl Cozumleyici {
             let left = &base[..split_at];
             let right = &base[split_at..];
 
-            let left_noun = lex.root_tier(left, Tur::Isim) == 2;
-            let left_adj = lex.root_tier(left, Tur::Sifat) == 2;
+            let left_noun = lex.root_tier(left, Pos::Noun) == 2;
+            let left_adj = lex.root_tier(left, Pos::Adjective) == 2;
             if !left_noun && !left_adj {
                 continue;
             }
@@ -247,18 +246,18 @@ impl Cozumleyici {
         left_chars: usize,
         right_chars: usize,
     ) -> Option<(u8, String)> {
-        let parses = self.cozumle(right);
+        let parses = self.analyze_strict(right);
 
         // Pattern B (highest priority): verified Noun + `P3sg` (classic belirtisiz isim tamlaması,
         // e.g. `kabı` → `kap`, `altı` → `alt`, `yüzü` → `yüz`, `tabanı` → `taban`).
         for p in &parses {
-            if p.tur == Tur::Isim
-                && lex.root_tier(&p.kok, Tur::Isim) == 2
-                && p.kok.chars().count() >= 3
-                && p.ekler.len() == 1
-                && p.ekler[0].kimlik == "P3sg"
+            if p.pos == Pos::Noun
+                && lex.root_tier(&p.root, Pos::Noun) == 2
+                && p.root.chars().count() >= 3
+                && p.morphemes.len() == 1
+                && p.morphemes[0].id == MorphemeId::P3sg
             {
-                return Some((3, p.kok.clone()));
+                return Some((3, p.root.clone()));
             }
         }
 
@@ -266,7 +265,7 @@ impl Cozumleyici {
         // reject 3+4 accidental splits like `has+tane` / `ark+adaş` while accepting `baş+bakan`,
         // `ana+bilgisayar`, `yüksek+okul`, `yapay+zeka`).
         if ((left_chars >= 4 && right_chars >= 4) || right_chars >= 5)
-            && lex.root_tier(right, Tur::Isim) == 2
+            && lex.root_tier(right, Pos::Noun) == 2
         {
             return Some((2, right.to_string()));
         }
@@ -275,13 +274,16 @@ impl Cozumleyici {
         // `imam+bayıldı`).
         if left_chars + right_chars >= 7 {
             for p in &parses {
-                if p.tur == Tur::Fiil
-                    && lex.root_tier(&p.kok, Tur::Fiil) == 2
-                    && p.kok.chars().count() >= 3
-                    && p.ekler.len() == 1
+                if p.pos == Pos::Verb
+                    && lex.root_tier(&p.root, Pos::Verb) == 2
+                    && p.root.chars().count() >= 3
+                    && p.morphemes.len() == 1
                     && matches!(
-                        p.ekler[0].kimlik,
-                        "AorPart" | "PresPart" | "NarrPart" | "Past"
+                        p.morphemes[0].id,
+                        MorphemeId::AorPart
+                            | MorphemeId::PresPart
+                            | MorphemeId::NarrPart
+                            | MorphemeId::Past
                     )
                 {
                     return Some((1, right.to_string()));
@@ -296,11 +298,11 @@ impl Cozumleyici {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use crate::Cozumleyici;
+    use crate::Analyzer;
 
     #[test]
     fn split_compound_tier1_tier2_and_non_compounds() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Tier 1: KKL1 `extra_comp` (bare + inflected + voicing left stem)
         assert_eq!(

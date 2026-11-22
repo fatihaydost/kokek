@@ -7,10 +7,10 @@
 //!
 //! Çalıştırma: `cargo run --release --example makale_analiz`
 
-use kokek_core::morfotaktik::turetme_eki;
-use kokek_core::secim::{Cumle, Egitici, Model, OzellikFn, ozellikler_ablasyon};
-use kokek_core::sozluk::{HizliMap, Tur, ZamirTur};
-use kokek_core::{Analiz, Cozumleyici};
+use kokek_core::automaton::turetme_eki;
+use kokek_core::disambig::{Cumle, Egitici, Model, OzellikFn, ozellikler_ablasyon};
+use kokek_core::lexicon::HizliMap;
+use kokek_core::tr::{Analiz, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -64,7 +64,7 @@ fn oz_lvl5(c: &Cumle, i: usize, a: &Analiz, p: Option<&Analiz>, f: &mut Vec<u64>
 }
 
 fn norm(k: &str) -> String {
-    kokek_core::ses::sapkasiz(&kokek_core::ses::kucult(k))
+    kokek_core::phonology::sapkasiz(&kokek_core::phonology::kucult(k))
         .chars()
         .filter(|c| !matches!(c, '\'' | '’' | '-'))
         .collect()
@@ -79,37 +79,37 @@ fn harf_mi(w: &str) -> bool {
 }
 
 fn dogru_kok(a: &Analiz, altin: &str) -> bool {
-    let k = norm(&a.kok);
+    let k = norm(&a.root);
     k == altin || (k.ends_with("mak") || k.ends_with("mek")) && k[..k.len() - 3] == *altin
 }
 
 fn tur_coz(etiket: &str, ozel: bool, parcalar: &[&str]) -> Option<Tur> {
     match etiket {
-        "Noun" if ozel => Some(Tur::OzelIsim),
-        "Noun" => Some(Tur::Isim),
-        "Verb" => Some(Tur::Fiil),
-        "Adj" => Some(Tur::Sifat),
-        "Adverb" => Some(Tur::Zarf),
-        "Det" => Some(Tur::Belirleyici),
-        "Conj" => Some(Tur::Baglac),
-        "Postp" => Some(Tur::Edat),
-        "Num" => Some(Tur::Sayi),
-        "Ques" => Some(Tur::Soru),
-        "Interj" => Some(Tur::Unlem),
-        "Dup" => Some(Tur::Ikileme),
+        "Noun" if ozel => Some(Tur::ProperNoun),
+        "Noun" => Some(Tur::Noun),
+        "Verb" => Some(Tur::Verb),
+        "Adj" => Some(Tur::Adjective),
+        "Adverb" => Some(Tur::Adverb),
+        "Det" => Some(Tur::Determiner),
+        "Conj" => Some(Tur::Conjunction),
+        "Postp" => Some(Tur::Postposition),
+        "Num" => Some(Tur::Numeral),
+        "Ques" => Some(Tur::Question),
+        "Interj" => Some(Tur::Interjection),
+        "Dup" => Some(Tur::Duplicator),
         "Pron" => {
             if parcalar.contains(&"Pers") {
-                Some(Tur::Zamir(ZamirTur::Kisi))
+                Some(Tur::Pronoun(ZamirTur::Personal))
             } else if parcalar.contains(&"Demons") {
-                Some(Tur::Zamir(ZamirTur::Isaret))
+                Some(Tur::Pronoun(ZamirTur::Demonstrative))
             } else if parcalar.contains(&"Reflex") {
-                Some(Tur::Zamir(ZamirTur::Donus))
+                Some(Tur::Pronoun(ZamirTur::Reflexive))
             } else if parcalar.contains(&"Ques") {
-                Some(Tur::Zamir(ZamirTur::Soru))
+                Some(Tur::Pronoun(ZamirTur::Question))
             } else if parcalar.contains(&"Quant") {
-                Some(Tur::Zamir(ZamirTur::Miktar))
+                Some(Tur::Pronoun(ZamirTur::Quantifier))
             } else {
-                Some(Tur::Zamir(ZamirTur::Diger))
+                Some(Tur::Pronoun(ZamirTur::Other))
             }
         }
         _ => None,
@@ -313,7 +313,7 @@ fn uyum_puani(a: &Analiz, g: &Altin) -> i32 {
     if g.tur.is_none() && g.ekler.is_empty() {
         return 0;
     }
-    let ae: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
+    let ae: Vec<&str> = a.morphemes.iter().map(|e| e.id.as_str()).collect();
     let mut p = if ae == g.ekler {
         100
     } else if g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..] {
@@ -334,20 +334,20 @@ fn uyum_puani(a: &Analiz, g: &Altin) -> i32 {
         ortak * 10 - fazla * 6
     };
     if let Some(gt) = g.tur {
-        if a.tur == gt {
+        if a.pos == gt {
             p += 20;
-        } else if gt == Tur::OzelIsim && a.tur == Tur::Kisaltma {
+        } else if gt == Tur::ProperNoun && a.pos == Tur::Abbreviation {
             p += 18;
-        } else if matches!((gt, a.tur), (Tur::Zamir(_), Tur::Zamir(_))) {
+        } else if matches!((gt, a.pos), (Tur::Pronoun(_), Tur::Pronoun(_))) {
             p += 8;
         } else if matches!(
-            (gt, a.tur),
-            (Tur::Isim, Tur::Sifat) | (Tur::Sifat, Tur::Isim)
+            (gt, a.pos),
+            (Tur::Noun, Tur::Adjective) | (Tur::Adjective, Tur::Noun)
         ) {
             p += 6;
         } else if matches!(
-            (gt, a.tur),
-            (Tur::Isim, Tur::OzelIsim) | (Tur::OzelIsim, Tur::Isim)
+            (gt, a.pos),
+            (Tur::Noun, Tur::ProperNoun) | (Tur::ProperNoun, Tur::Noun)
         ) {
             p += 4;
         }
@@ -359,7 +359,7 @@ fn siki_tam_uyum(a: &Analiz, g: &Altin) -> bool {
     if !dogru_kok(a, &g.kok) {
         return false;
     }
-    let ae: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
+    let ae: Vec<&str> = a.morphemes.iter().map(|e| e.id.as_str()).collect();
     let ek_tam =
         ae == g.ekler || (g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..]);
     if !ek_tam {
@@ -368,9 +368,9 @@ fn siki_tam_uyum(a: &Analiz, g: &Altin) -> bool {
     match g.tur {
         None => true,
         Some(gt) => {
-            a.tur == gt
-                || (gt == Tur::OzelIsim && a.tur == Tur::Kisaltma)
-                || matches!((gt, a.tur), (Tur::Zamir(_), Tur::Zamir(_)))
+            a.pos == gt
+                || (gt == Tur::ProperNoun && a.pos == Tur::Abbreviation)
+                || matches!((gt, a.pos), (Tur::Pronoun(_), Tur::Pronoun(_)))
         }
     }
 }
@@ -380,7 +380,7 @@ fn gumus_onar(o: &mut Ornek) -> usize {
     let kucuk: Vec<String> = o
         .kelimeler
         .iter()
-        .map(|w| kokek_core::ses::kucult(w))
+        .map(|w| kokek_core::phonology::kucult(w))
         .collect();
     let buyuk: Vec<bool> = o
         .kelimeler
@@ -418,9 +418,9 @@ fn gumus_onar(o: &mut Ornek) -> usize {
         )
     };
     let fiil_mi = |a: &Analiz| -> bool {
-        let mut st = a.tur == Tur::Fiil;
-        for e in &a.ekler {
-            match e.kimlik {
+        let mut st = a.pos == Tur::Verb;
+        for e in &a.morphemes {
+            match e.id.as_str() {
                 "Become" | "Acquire" | "Caus" | "Pass" | "Able" | "Unable" | "EverSince"
                 | "Repeat" | "Almost" | "Hastily" | "Stay" | "Start" => st = true,
                 "Inf1"
@@ -460,8 +460,8 @@ fn gumus_onar(o: &mut Ornek) -> usize {
     };
     let aday_kisi = |a: &Analiz| -> u8 {
         let fm = fiil_mi(a);
-        for e in a.ekler.iter().rev() {
-            match e.kimlik {
+        for e in a.morphemes.iter().rev() {
+            match e.id.as_str() {
                 "A1sg" => return 1,
                 "A2sg" => return 2,
                 "A1pl" => return 4,
@@ -472,7 +472,7 @@ fn gumus_onar(o: &mut Ornek) -> usize {
             }
         }
         if fm {
-            if a.ekler.is_empty() { 2 } else { 3 }
+            if a.morphemes.is_empty() { 2 } else { 3 }
         } else {
             0
         }
@@ -487,7 +487,7 @@ fn gumus_onar(o: &mut Ornek) -> usize {
         if let Some(g) = &o.altin[j] {
             let son_k = g.ekler.last().copied().unwrap_or("");
             if (son_k == "Gen" && !matches!(g.kok.as_str(), "ben" | "sen" | "biz" | "siz"))
-                || (matches!(g.tur, Some(Tur::Isim | Tur::OzelIsim | Tur::Kisaltma))
+                || (matches!(g.tur, Some(Tur::Noun | Tur::ProperNoun | Tur::Abbreviation))
                     && !matches!(son_k, "Acc" | "Dat" | "Loc" | "Abl" | "Gen" | "Ins" | "Equ")
                     && !g
                         .ekler
@@ -501,7 +501,7 @@ fn gumus_onar(o: &mut Ornek) -> usize {
             let fm = fiil_mi(a);
             if fm {
                 fiil_var[j] = true;
-                if !a.ekler.iter().any(|e| e.kimlik == "Pass") {
+                if !a.morphemes.iter().any(|e| e.id.as_str() == "Pass") {
                     etken_fiil[j] = true;
                 }
             }
@@ -615,24 +615,27 @@ fn gumus_onar(o: &mut Ornek) -> usize {
             let mut hedef_p2: Option<usize> = None;
             for (c3, a3) in ad.iter().enumerate() {
                 if !tm[c3]
-                    || matches!(a3.kok.as_str(), "kendi" | "biri" | "hepsi" | "zor")
-                    || !a3.ekler.iter().any(|e| e.kimlik == "P3sg")
+                    || matches!(a3.root.as_str(), "kendi" | "biri" | "hepsi" | "zor")
+                    || !a3.morphemes.iter().any(|e| e.id.as_str() == "P3sg")
                 {
                     continue;
                 }
                 let beklenen: Vec<&str> = a3
-                    .ekler
+                    .morphemes
                     .iter()
-                    .map(|e| if e.kimlik == "P3sg" { "P2sg" } else { e.kimlik })
+                    .map(|e| {
+                        let k = e.id.as_str();
+                        if k == "P3sg" { "P2sg" } else { k }
+                    })
                     .collect();
                 if let Some((c2, _)) = ad.iter().enumerate().find(|(c2, a2)| {
                     km[*c2]
-                        && a2.tur == a3.tur
-                        && a2.kok == a3.kok
+                        && a2.pos == a3.pos
+                        && a2.root == a3.root
                         && a2
-                            .ekler
+                            .morphemes
                             .iter()
-                            .map(|e| e.kimlik)
+                            .map(|e| e.id.as_str())
                             .eq(beklenen.iter().copied())
                 }) {
                     hedef_p2 = Some(c2);
@@ -657,15 +660,19 @@ fn gumus_onar(o: &mut Ornek) -> usize {
                 if !tm[cn] {
                     continue;
                 }
-                let ek_n: Vec<&str> = an.ekler.iter().map(|e| e.kimlik).collect();
+                let ek_n: Vec<&str> = an.morphemes.iter().map(|e| e.id.as_str()).collect();
                 if matches!(
                     ek_n.as_slice(),
                     ["A3pl", "P3sg"] | ["P3pl"] | ["A3pl", "P3pl"]
                 ) && let Some((ca, _)) = ad.iter().enumerate().find(|(ca, aa)| {
                     km[*ca]
-                        && aa.tur == an.tur
-                        && aa.kok == an.kok
-                        && aa.ekler.iter().map(|e| e.kimlik).eq(["A3pl", "Acc"])
+                        && aa.pos == an.pos
+                        && aa.root == an.root
+                        && aa
+                            .morphemes
+                            .iter()
+                            .map(|e| e.id.as_str())
+                            .eq(["A3pl", "Acc"])
                 }) {
                     hedef_belirtme = Some(ca);
                     break;
@@ -1218,7 +1225,7 @@ fn sizinti_metrikleri(
         for (w, g) in o.kelimeler.iter().zip(&o.altin) {
             if let Some(g) = g {
                 egitim_kok.insert(g.kok.as_str());
-                egitim_yuzey.insert(kokek_core::ses::kucult(w));
+                egitim_yuzey.insert(kokek_core::phonology::kucult(w));
             }
         }
     }
@@ -1244,7 +1251,7 @@ fn sizinti_metrikleri(
             if !egitim_kok.contains(g.kok.as_str()) {
                 oov_kok_token += 1;
             }
-            if !egitim_yuzey.contains(&kokek_core::ses::kucult(w)) {
+            if !egitim_yuzey.contains(&kokek_core::phonology::kucult(w)) {
                 oov_yuzey_token += 1;
             }
         }
@@ -1294,11 +1301,11 @@ struct TaksonomiSonucu {
 }
 
 fn analiz_kisa(a: &Analiz) -> String {
-    let ek: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
+    let ek: Vec<&str> = a.morphemes.iter().map(|e| e.id.as_str()).collect();
     if ek.is_empty() {
-        format!("{}+{:?}", a.kok, a.tur)
+        format!("{}+{:?}", a.root, a.pos)
     } else {
-        format!("{}+{:?}+{}", a.kok, a.tur, ek.join("+"))
+        format!("{}+{:?}+{}", a.root, a.pos, ek.join("+"))
     }
 }
 
@@ -1384,15 +1391,23 @@ fn hata_taksonomisi(tum: &[Ornek], test_idx: &[usize], c: &Cozumleyici) -> Takso
                     (HataTuru::OovVeyaAdayYok, "<NONE>".to_string())
                 }
                 (Some(pred), Some(ga)) => {
-                    let pred_ozel = matches!(pred.tur, Tur::OzelIsim | Tur::Kisaltma);
-                    let altin_ozel = matches!(ga.tur, Tur::OzelIsim | Tur::Kisaltma)
-                        || matches!(g.tur, Some(Tur::OzelIsim | Tur::Kisaltma));
+                    let pred_ozel = matches!(pred.pos, Tur::ProperNoun | Tur::Abbreviation);
+                    let altin_ozel = matches!(ga.pos, Tur::ProperNoun | Tur::Abbreviation)
+                        || matches!(g.tur, Some(Tur::ProperNoun | Tur::Abbreviation));
                     let tur = if pred_ozel != altin_ozel {
                         HataTuru::BuyukHarfOzelIsim
                     } else {
-                        let d_pred = pred.ekler.iter().filter(|e| turetme_eki(e.kimlik)).count();
-                        let d_altin = ga.ekler.iter().filter(|e| turetme_eki(e.kimlik)).count();
-                        if d_pred != d_altin || (d_pred > 0 && pred.tur == ga.tur) {
+                        let d_pred = pred
+                            .morphemes
+                            .iter()
+                            .filter(|e| turetme_eki(e.id.as_str()))
+                            .count();
+                        let d_altin = ga
+                            .morphemes
+                            .iter()
+                            .filter(|e| turetme_eki(e.id.as_str()))
+                            .count();
+                        if d_pred != d_altin || (d_pred > 0 && pred.pos == ga.pos) {
                             HataTuru::TuretmeKokDerinligi
                         } else {
                             HataTuru::EsSesliTurKarisimi
@@ -1408,7 +1423,11 @@ fn hata_taksonomisi(tum: &[Ornek], test_idx: &[usize], c: &Cozumleyici) -> Takso
                 altin: g.ham.clone(),
                 cumle_baglami: cumle_kesit(&o.kelimeler, i),
             };
-            let anahtar = format!("{}=>{}", kokek_core::ses::kucult(&o.kelimeler[i]), g.kok);
+            let anahtar = format!(
+                "{}=>{}",
+                kokek_core::phonology::kucult(&o.kelimeler[i]),
+                g.kok
+            );
             match tur {
                 HataTuru::OovVeyaAdayYok => {
                     r.oov_sayisi += 1;

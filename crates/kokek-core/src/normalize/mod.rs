@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::lexicon::LexiconView;
 use crate::phonology::{
     ascii_katla_cow, esnek_uyumlu, kesme_mi, sapkasiz_harf, turkce_buyut_harf, unlu_mu,
@@ -13,7 +13,7 @@ use crate::phonology::{
 pub(crate) fn adaylardan_yuzey<'a>(
     lex: LexiconView<'_>,
     kelime: &'a str,
-    adaylar: &[Analiz],
+    adaylar: &[Analysis],
 ) -> Cow<'a, str> {
     if adaylar.is_empty() {
         return Cow::Borrowed(kelime);
@@ -21,7 +21,7 @@ pub(crate) fn adaylardan_yuzey<'a>(
     let mut sayac: Vec<(String, usize, usize)> = Vec::new();
     for a in adaylar {
         let y = analiz_yuzeyi(lex, kelime, a);
-        let ek_say = a.ekler.len();
+        let ek_say = a.morphemes.len();
         if let Some(giris) = sayac.iter_mut().find(|(mevcut, _, _)| *mevcut == y) {
             giris.1 += 1;
             giris.2 = giris.2.min(ek_say);
@@ -35,10 +35,10 @@ pub(crate) fn adaylardan_yuzey<'a>(
         .map_or(Cow::Borrowed(kelime), |(y, _, _)| Cow::Owned(y))
 }
 
-/// Verilen ASCII/esnek girdi kelimesi ve `Analiz` için sözlük gövdesi + ek yüzeylerinden gerçek
+/// Verilen ASCII/esnek girdi kelimesi ve `Analysis` için sözlük gövdesi + ek yüzeylerinden gerçek
 /// Türkçe yüzey biçimini (`"gozluk"` → `"gözlük"`, `"Onlarin"` → `"Onların"`, `"kitabini"` →
 /// `"kitabını"`, `"Istanbul'dan"` → `"İstanbul'dan"`) üretir.
-pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> String {
+pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analysis) -> String {
     let harfler: Vec<char> = kelime.chars().collect();
     let kesme_konumu = harfler.iter().position(|&c| kesme_mi(c));
     let noktali_kisaltma = kesme_konumu.is_some_and(|k| {
@@ -68,7 +68,7 @@ pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> S
         }
     }
 
-    let ek_harf: usize = a.ekler.iter().map(|e| e.yuzey.chars().count()).sum();
+    let ek_harf: usize = a.morphemes.iter().map(|e| e.surface.chars().count()).sum();
     let duz_harf = duz_esnek.chars().count();
     let Some(govde_harf) = duz_harf.checked_sub(ek_harf) else {
         return kelime.to_string();
@@ -79,9 +79,9 @@ pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> S
         .map_or(duz_esnek.len(), |(b, _)| b);
     let bas = &duz_esnek[..govde_bayt];
     let ilk_unlu = a
-        .ekler
+        .morphemes
         .iter()
-        .flat_map(|e| e.yuzey.chars())
+        .flat_map(|e| e.surface.chars())
         .next()
         .map(unlu_mu);
 
@@ -104,7 +104,11 @@ pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> S
                 }
                 None => true,
             };
-            if uygun && hit.kok.kok == a.kok && hit.kok.tur == a.tur && hit.kok.ham == a.lemma {
+            if uygun
+                && hit.kok.kok == a.root
+                && hit.kok.tur == a.pos
+                && hit.kok.ham == a.dictionary_form
+            {
                 govde_yuzey = Some(hit.yuzey);
             }
         },
@@ -113,7 +117,7 @@ pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> S
 
     let mut tr_harfler = govde_yuzey
         .chars()
-        .chain(a.ekler.iter().flat_map(|e| e.yuzey.chars()));
+        .chain(a.morphemes.iter().flat_map(|e| e.surface.chars()));
     let mut cikti = String::with_capacity(kelime.len() + 8);
     for (i, &c) in harfler.iter().enumerate() {
         if atla(i, c) {

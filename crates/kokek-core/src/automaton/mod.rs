@@ -11,10 +11,10 @@ pub use state::{
     I_INF1, I_INF2, I_INF3, I_JUSTLIKE, I_LY, I_NARRPART, I_NESS, I_PASTPART, I_PRESPART,
     I_RELATED, I_WITH, I_WITHOUT, MorphemeId, STATE_COUNT,
 };
-pub(crate) use transition::ek_son_turu;
-pub use transition::{Analiz, Ek};
+pub(crate) use transition::derived_pos_step;
+pub use transition::{Analysis, Morpheme};
 
-use crate::lexicon::{FiilGovde, Kok, KokRef, Tur, ZamirTur};
+use crate::lexicon::{FiilGovde, Kok, KokRef, Pos, PronounKind};
 
 use Durum::*;
 
@@ -57,26 +57,29 @@ pub(crate) fn baslangic_ref(
     // Zemberek getRootState: özel isim önce gelir, sahte gövdesi de olağan özel isim gibi çekilir.
     if bilesik_govde {
         return match k.tur {
-            Tur::OzelIsim => Kok,
+            Pos::ProperNoun => Kok,
             // Zemberek getRootState: sıfatın sahte gövdesi tam sıfat (elyazması → elyaz).
-            Tur::Sifat => SKok,
+            Pos::Adjective => SKok,
             _ => BilesikKok,
         };
     }
     match (k.tur, degisik_zamir) {
-        (Tur::Zamir(ZamirTur::Kisi), true) => ZKisiDegisik,
-        (Tur::Zamir(_), true) => ZMiktarDegisik,
-        (Tur::Zamir(ZamirTur::Kisi), false) => ZKisi,
-        (Tur::Zamir(ZamirTur::Isaret), false) => ZIsaret,
-        (Tur::Zamir(ZamirTur::Miktar | ZamirTur::Diger), false) => ZMiktar,
-        (Tur::Zamir(ZamirTur::Soru), false) => ZSoru,
-        (Tur::Zamir(ZamirTur::Donus), false) => ZDonus,
-        (Tur::Sifat, _) => SKok,
-        (Tur::Sayi, _) => SayiKok,
-        (Tur::Zarf, _) if matches!(k.kok, "öyle" | "böyle" | "şöyle") => ZarfFiil,
-        (Tur::Edat, _) => EKok,
-        (Tur::Soru, _) => QKok,
-        (Tur::Zarf | Tur::Baglac | Tur::Unlem | Tur::Belirleyici | Tur::Ikileme, _) => Eksiz,
+        (Pos::Pronoun(PronounKind::Personal), true) => ZKisiDegisik,
+        (Pos::Pronoun(_), true) => ZMiktarDegisik,
+        (Pos::Pronoun(PronounKind::Personal), false) => ZKisi,
+        (Pos::Pronoun(PronounKind::Demonstrative), false) => ZIsaret,
+        (Pos::Pronoun(PronounKind::Quantifier | PronounKind::Other), false) => ZMiktar,
+        (Pos::Pronoun(PronounKind::Question), false) => ZSoru,
+        (Pos::Pronoun(PronounKind::Reflexive), false) => ZDonus,
+        (Pos::Adjective, _) => SKok,
+        (Pos::Numeral, _) => SayiKok,
+        (Pos::Adverb, _) if matches!(k.kok, "öyle" | "böyle" | "şöyle") => ZarfFiil,
+        (Pos::Postposition, _) => EKok,
+        (Pos::Question, _) => QKok,
+        (
+            Pos::Adverb | Pos::Conjunction | Pos::Interjection | Pos::Determiner | Pos::Duplicator,
+            _,
+        ) => Eksiz,
         _ => Kok,
     }
 }
@@ -169,9 +172,9 @@ mod tests {
         let mut seen = 0u64;
         for (i, &name) in guards::PRONOUN_ROOTS.iter().enumerate() {
             let (pos, root) = if name == "o.d" {
-                (Tur::Zamir(ZamirTur::Isaret), "o")
+                (Pos::Pronoun(PronounKind::Demonstrative), "o")
             } else {
-                (Tur::Zamir(ZamirTur::Kisi), name)
+                (Pos::Pronoun(PronounKind::Personal), name)
             };
             let bit = guards::pronoun_bit(pos, root);
             assert_eq!(bit as usize, i, "bit index mismatch for {name}");
@@ -180,10 +183,10 @@ mod tests {
         }
         assert_eq!(seen.count_ones(), 34);
         assert_eq!(
-            guards::pronoun_bit(Tur::Zamir(ZamirTur::Diger), "bazı"),
+            guards::pronoun_bit(Pos::Pronoun(PronounKind::Other), "bazı"),
             guards::NO_PRONOUN
         );
-        assert_eq!(guards::pronoun_bit(Tur::Isim, "ben"), guards::NO_PRONOUN);
+        assert_eq!(guards::pronoun_bit(Pos::Noun, "ben"), guards::NO_PRONOUN);
     }
 
     #[test]

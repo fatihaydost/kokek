@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::lexicon::{Kok, LexiconView, StemHitRef};
 use crate::phonology::{
     Baglam, InlineStr24, OnEleme, OnElemeAscii, ascii_katla_cow, eslestir, eslestir_ascii_inline,
@@ -27,7 +27,7 @@ pub(crate) trait MatchPolicy<'w>: Copy {
     fn prepare_word(input: &str) -> (Cow<'_, str>, Option<usize>);
 
     fn prepare_apostrophe_check(duz: &str, on: &str) -> Self::ApostropheCheck;
-    fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analiz) -> bool;
+    fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analysis) -> bool;
 
     /// Visits every matching `(StemHitRef, remaining_suffix)` prefix split of `kelime`.
     fn for_each_prefix_hit<'a, F>(
@@ -95,8 +95,8 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
     }
 
     #[inline]
-    fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analiz) -> bool {
-        let ek: usize = a.ekler.iter().map(|e| e.yuzey.len()).sum();
+    fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analysis) -> bool {
+        let ek: usize = a.morphemes.iter().map(|e| e.surface.len()).sum();
         check.0.get(..check.0.len().saturating_sub(ek)) == Some(check.1.as_str())
     }
 
@@ -197,8 +197,8 @@ impl<'w> MatchPolicy<'w> for AsciiPolicy {
     }
 
     #[inline]
-    fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analiz) -> bool {
-        let ek_harf: usize = a.ekler.iter().map(|e| e.yuzey.chars().count()).sum();
+    fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analysis) -> bool {
+        let ek_harf: usize = a.morphemes.iter().map(|e| e.surface.chars().count()).sum();
         check.0.saturating_sub(ek_harf) == check.1
     }
 

@@ -8,12 +8,12 @@
 //! All offsets, derivation bits, and pattern IDs are verified and flattened at compile time.
 
 use super::guards::GuardId;
-use super::state::{Durum, EkId, STATE_COUNT};
+use super::state::{Durum, EkId, MorphemeId, STATE_COUNT};
 
 use Durum::Pnon;
 use Durum::*;
-use EkId::*;
 use GuardId::*;
+use MorphemeId::*;
 
 /// `StateMeta::flags` bit 0: a word may legally end in this state.
 pub(crate) const STATE_FLAG_TERMINAL: u8 = 1 << 0;

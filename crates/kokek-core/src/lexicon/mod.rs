@@ -19,6 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{KokekError, Result};
 use crate::phonology::{ascii_katla, kisaltma_okunusu, kucult, sapkasiz, sert_durak, unlu_mu};
+pub use crate::types::{Pos, PronounKind};
+
+/// Turkish compatibility alias for [`Pos`].
+pub type Tur = Pos;
+/// Turkish compatibility alias for [`PronounKind`].
+pub type ZamirTur = PronounKind;
 
 /// Monotonic version counter shared by custom [`CompiledLexicon`] bases and [`OverlayLexicon`]
 /// mutations (`1` is reserved for the embedded static `KKL1` image).
@@ -78,48 +84,28 @@ pub(crate) fn fx(s: &str) -> u64 {
 }
 
 #[inline]
-pub(crate) fn tur_no(t: Tur) -> u64 {
+pub(crate) fn tur_no(t: Pos) -> u64 {
     match t {
-        Tur::Isim => 1,
-        Tur::OzelIsim => 2,
-        Tur::Kisaltma => 3,
-        Tur::Zamir(ZamirTur::Kisi) => 4,
-        Tur::Fiil => 5,
-        Tur::Sifat => 6,
-        Tur::Sayi => 7,
-        Tur::Zarf => 8,
-        Tur::Edat => 9,
-        Tur::Soru => 10,
-        Tur::Baglac => 11,
-        Tur::Unlem => 12,
-        Tur::Belirleyici => 13,
-        Tur::Ikileme => 14,
-        Tur::Zamir(ZamirTur::Isaret) => 15,
-        Tur::Zamir(ZamirTur::Donus) => 16,
-        Tur::Zamir(ZamirTur::Soru) => 17,
-        Tur::Zamir(ZamirTur::Miktar) => 18,
-        Tur::Zamir(ZamirTur::Diger) => 19,
+        Pos::Noun => 1,
+        Pos::ProperNoun => 2,
+        Pos::Abbreviation => 3,
+        Pos::Pronoun(PronounKind::Personal) => 4,
+        Pos::Verb => 5,
+        Pos::Adjective => 6,
+        Pos::Numeral => 7,
+        Pos::Adverb => 8,
+        Pos::Postposition => 9,
+        Pos::Question => 10,
+        Pos::Conjunction => 11,
+        Pos::Interjection => 12,
+        Pos::Determiner => 13,
+        Pos::Duplicator => 14,
+        Pos::Pronoun(PronounKind::Demonstrative) => 15,
+        Pos::Pronoun(PronounKind::Reflexive) => 16,
+        Pos::Pronoun(PronounKind::Question) => 17,
+        Pos::Pronoun(PronounKind::Quantifier) => 18,
+        Pos::Pronoun(PronounKind::Other) => 19,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tur {
-    Isim,
-    OzelIsim,
-    Kisaltma,
-    Zamir(ZamirTur),
-    Fiil,
-    Sifat,
-    // Kapalı sınıflar (Zemberek Numeral, Adverb, PostPositive, Question, Conjunction,
-    // Interjection, Determiner, Duplicator).
-    Sayi,
-    Zarf,
-    Edat,
-    Soru,
-    Baglac,
-    Unlem,
-    Belirleyici,
-    Ikileme,
 }
 
 /// Fiil gövdesinin başlangıç durumu (Zemberek kök durumları).
@@ -146,19 +132,6 @@ pub enum FiilGovde {
     /// Fiil değil: son ünlüsü düşmüş özel gövde (içer-de, bur-dan; Zemberek
     /// nounLastVowelDropRoot_S), yalnız -lAr, -DA, -DAn.
     UnluDusmus,
-}
-
-/// Zemberek'in zamir alt türleri; belirsiz olanlar (âlem, başkası) `Miktar` sayılır, Zemberek de öyle yapar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ZamirTur {
-    Kisi,
-    Isaret,
-    Miktar,
-    Soru,
-    Donus,
-    /// Alt türü yazılmamış zamir (beriki, falan): Zemberek'te miktar durumundan başlar ama
-    /// kök koşullarına girmez (kimliği `beriki_Pron`, koşullar `beriki_Pron_Quant` arar).
-    Diger,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -243,7 +216,7 @@ pub fn ozel_isim(on: &str) -> Option<Kok> {
 /// `Ltd.'nin` → `ltd+nin`). Ünlü içeriyorsa yazıldığı gibi, içermiyorsa harf harf okunur.
 pub fn kisaltma(on: &str, ters_uyum: bool) -> Option<Kok> {
     let mut k = ozel_isim(on)?;
-    k.tur = Tur::Kisaltma;
+    k.tur = Pos::Abbreviation;
     k.oz.ters_uyum = ters_uyum;
     if !k.kok.chars().any(unlu_mu) {
         k.okunus = Some(kisaltma_okunusu(&k.kok));
@@ -317,28 +290,28 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
     }
     let buyuk = kelime.chars().next().is_some_and(char::is_uppercase);
     let tur = match (pos, ikincil) {
-        ("Pron", "Pers") => Tur::Zamir(ZamirTur::Kisi),
-        ("Pron", "Demons") => Tur::Zamir(ZamirTur::Isaret),
-        ("Pron", "Ques") => Tur::Zamir(ZamirTur::Soru),
-        ("Pron", "Reflex") => Tur::Zamir(ZamirTur::Donus),
-        ("Pron", "Quant") => Tur::Zamir(ZamirTur::Miktar),
-        ("Pron", _) => Tur::Zamir(ZamirTur::Diger),
-        ("Noun", "Prop") | ("Prop", _) => Tur::OzelIsim,
-        ("Noun", "Abbrv") | ("Abbrv", _) => Tur::Kisaltma,
-        ("Noun", _) => Tur::Isim,
-        ("Adj", _) => Tur::Sifat,
-        ("Num", _) => Tur::Sayi,
-        ("Adv", _) => Tur::Zarf,
-        ("Postp", _) => Tur::Edat,
-        ("Ques", _) => Tur::Soru,
-        ("Conj", _) => Tur::Baglac,
-        ("Interj", _) => Tur::Unlem,
-        ("Det", _) => Tur::Belirleyici,
-        ("Dup", _) => Tur::Ikileme,
-        ("", _) if buyuk => Tur::OzelIsim,
-        ("Verb", _) => Tur::Fiil,
-        ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Tur::Fiil,
-        ("", _) => Tur::Isim,
+        ("Pron", "Pers") => Pos::Pronoun(PronounKind::Personal),
+        ("Pron", "Demons") => Pos::Pronoun(PronounKind::Demonstrative),
+        ("Pron", "Ques") => Pos::Pronoun(PronounKind::Question),
+        ("Pron", "Reflex") => Pos::Pronoun(PronounKind::Reflexive),
+        ("Pron", "Quant") => Pos::Pronoun(PronounKind::Quantifier),
+        ("Pron", _) => Pos::Pronoun(PronounKind::Other),
+        ("Noun", "Prop") | ("Prop", _) => Pos::ProperNoun,
+        ("Noun", "Abbrv") | ("Abbrv", _) => Pos::Abbreviation,
+        ("Noun", _) => Pos::Noun,
+        ("Adj", _) => Pos::Adjective,
+        ("Num", _) => Pos::Numeral,
+        ("Adv", _) => Pos::Adverb,
+        ("Postp", _) => Pos::Postposition,
+        ("Ques", _) => Pos::Question,
+        ("Conj", _) => Pos::Conjunction,
+        ("Interj", _) => Pos::Interjection,
+        ("Det", _) => Pos::Determiner,
+        ("Dup", _) => Pos::Duplicator,
+        ("", _) if buyuk => Pos::ProperNoun,
+        ("Verb", _) => Pos::Verb,
+        ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Pos::Verb,
+        ("", _) => Pos::Noun,
         _ => {
             return if strict {
                 Err(KokekError::InvalidDictionaryLine {
@@ -356,7 +329,7 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
         .filter(|&c| c != '-' && c != '\'' && c != '’')
         .collect();
     // Zemberek generateRoot: fiilde -mak/-mek atılır.
-    let ham = if tur == Tur::Fiil && (ham.ends_with("mak") || ham.ends_with("mek")) {
+    let ham = if tur == Pos::Verb && (ham.ends_with("mak") || ham.ends_with("mek")) {
         ham[..ham.len() - 3].to_string()
     } else {
         ham
@@ -374,7 +347,7 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
     };
     // Zemberek getItem: okunuşu yazılmamış kısaltma tahminle, ünlüsüz kelime harf harf okunur
     // (Flynn → feleyenene).
-    if okunus.is_none() && (tur == Tur::Kisaltma || !kok.chars().any(unlu_mu)) {
+    if okunus.is_none() && (tur == Pos::Abbreviation || !kok.chars().any(unlu_mu)) {
         okunus = Some(kisaltma_okunusu(&kok));
     }
     let var = |a: &str| oz_listesi.contains(&a);
@@ -390,16 +363,19 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
     // Zemberek çıkarımı: çok heceli, süreksiz ünsüzle biten cins isimler yumuşar.
     let unlu_sayisi = kok.chars().filter(|&c| unlu_mu(c)).count();
     // Zemberek: Noun, Adjective, Duplicator için.
-    let ad_sifat = matches!(tur, Tur::Isim | Tur::Sifat);
+    let ad_sifat = matches!(tur, Pos::Noun | Pos::Adjective);
     if ad_sifat && unlu_sayisi > 1 && sert_durak(son) && !var("NoVoicing") && !oz.ters_uyum {
         oz.yumusama = true;
     }
     // Zemberek: Noun (özel isim hariç; kısaltma dahil), Adjective, Duplicator.
-    let nk_og = matches!(tur, Tur::Isim | Tur::Sifat | Tur::Kisaltma | Tur::Ikileme);
+    let nk_og = matches!(
+        tur,
+        Pos::Noun | Pos::Adjective | Pos::Abbreviation | Pos::Duplicator
+    );
     if nk_og && (kok.ends_with("nk") || kok.ends_with("og")) && !var("NoVoicing") {
         oz.yumusama = true;
     }
-    if tur == Tur::Fiil {
+    if tur == Pos::Verb {
         let unlu_son = unlu_mu(son);
         oz.aorist_a = var("Aorist_A");
         oz.aorist_i = var("Aorist_I");
@@ -444,11 +420,11 @@ pub(crate) fn satir(s: &str) -> Option<Kok> {
 pub(crate) fn son_unlu_duser_ref(kok: &str, tur: Tur) -> bool {
     matches!(
         (kok, tur),
-        ("içeri", Tur::Isim | Tur::Sifat)
-            | ("dışarı", Tur::Isim | Tur::Sifat | Tur::Edat)
-            | ("yukarı", Tur::Isim | Tur::Sifat)
-            | ("ileri", Tur::Isim)
-            | ("şura" | "bura" | "ora", Tur::Isim)
+        ("içeri", Pos::Noun | Pos::Adjective)
+            | ("dışarı", Pos::Noun | Pos::Adjective | Pos::Postposition)
+            | ("yukarı", Pos::Noun | Pos::Adjective)
+            | ("ileri", Pos::Noun)
+            | ("şura" | "bura" | "ora", Pos::Noun)
     )
 }
 
@@ -630,7 +606,7 @@ impl Sozluk {
 
     fn kok_yerlestir(&mut self, k: Kok) {
         let i = self.kokler.len();
-        if k.tur == Tur::Fiil {
+        if k.tur == Pos::Verb {
             for (yuzey, unlu_ister, fiil) in fiil_govdeleri(&k) {
                 self.govde_kaydet(Govde {
                     kok: i,
@@ -686,16 +662,16 @@ impl Sozluk {
         }
         // Zemberek `StemTransitionsBase.handleSpecialRoots`.
         let ozel = match (k.tur, k.kok.as_str()) {
-            (Tur::Zamir(ZamirTur::Kisi), "ben") => Some("ban"),
-            (Tur::Zamir(ZamirTur::Kisi), "sen") => Some("san"),
-            (Tur::Zamir(ZamirTur::Miktar), "birbiri") => Some("birbir"),
-            (Tur::Zamir(ZamirTur::Miktar), "çoğu") => Some("çok"),
-            (Tur::Zamir(ZamirTur::Miktar), "öbürü") => Some("öbür"),
-            (Tur::Zamir(ZamirTur::Miktar), "birçoğu") => Some("birçok"),
+            (Pos::Pronoun(PronounKind::Personal), "ben") => Some("ban"),
+            (Pos::Pronoun(PronounKind::Personal), "sen") => Some("san"),
+            (Pos::Pronoun(PronounKind::Quantifier), "birbiri") => Some("birbir"),
+            (Pos::Pronoun(PronounKind::Quantifier), "çoğu") => Some("çok"),
+            (Pos::Pronoun(PronounKind::Quantifier), "öbürü") => Some("öbür"),
+            (Pos::Pronoun(PronounKind::Quantifier), "birçoğu") => Some("birçok"),
             _ => None,
         };
         // Zemberek: bileşik isme iyeliksiz sahte kök (atkuyruğu → atkuyruk), yumuşamasız.
-        if let (Some(b), Tur::Isim | Tur::OzelIsim | Tur::Sifat) = (&k.bilesik_kok, k.tur) {
+        if let (Some(b), Pos::Noun | Pos::ProperNoun | Pos::Adjective) = (&k.bilesik_kok, k.tur) {
             self.govde_kaydet(Govde {
                 kok: i,
                 yuzey: b.clone(),
@@ -757,10 +733,10 @@ mod testler {
         let k = satir("kitap").unwrap();
         assert!(k.oz.yumusama);
         let f = satir("kanıtlamak").unwrap();
-        assert_eq!((f.tur, f.kok.as_str()), (Tur::Fiil, "kanıtla"));
+        assert_eq!((f.tur, f.kok.as_str()), (Pos::Verb, "kanıtla"));
         assert!(f.oz.ilerleyen_dusme && f.oz.aorist_i && f.oz.ettirgen_t);
         assert!(satir("gitmek [A:Voicing]").unwrap().oz.aorist_a);
         assert!(!satir("riayet [A:NoVoicing]").unwrap().oz.yumusama);
-        assert_eq!(satir("Abad [P: Noun,Prop]").unwrap().tur, Tur::OzelIsim);
+        assert_eq!(satir("Abad [P: Noun,Prop]").unwrap().tur, Pos::ProperNoun);
     }
 }

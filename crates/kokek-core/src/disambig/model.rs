@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::error::{KokekError, Result};
 use crate::lexicon::HizliMap;
 use crate::lexicon::binutil::AlignedBytes;
@@ -119,7 +119,7 @@ impl UposModel {
     }
 
     /// Soldan sağa UPOS seçimi; `kok` kök modelinin seçimleri, `c.turler` hazır olmalı.
-    pub fn sec(&self, c: &Cumle, kok: &[Option<Analiz>]) -> Vec<usize> {
+    pub fn sec(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
         let (mut t1, mut t2) = (BAS, BAS);
         let mut f = Vec::new();
         let mut v = Vec::with_capacity(kok.len());
@@ -144,7 +144,7 @@ impl UposModel {
 impl QuantizedUposModel {
     /// Soldan sağa sıfır kopyalı UPOS seçimi (`data/upos.kkm1`); `kok` kök modelinin seçimleri,
     /// `c.turler` hazır olmalı. `I16Linear` modunda saf `i32` biriktirme kullanır.
-    pub fn sec(&self, c: &Cumle, kok: &[Option<Analiz>]) -> Vec<usize> {
+    pub fn sec(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
         let reader = self.as_reader();
         let (mut t1, mut t2) = (BAS, BAS);
         let mut f = Vec::new();

@@ -5,14 +5,11 @@ fn main() {
     let m = std::fs::read_to_string(&a[2]).unwrap();
     if a[1] == "tok" {
         for s in m.lines() {
-            let t: Vec<&str> = kokek::bolutleme::parcalar(s)
-                .iter()
-                .map(|p| p.metin)
-                .collect();
+            let t: Vec<&str> = kokek::tokenize(s).iter().map(|p| p.text).collect();
             println!("{}", t.join("\t"));
         }
     } else {
-        for c in kokek::bolutleme::cumleler(&m) {
+        for c in kokek::sentences(&m) {
             println!("{}", c.replace('\n', " "));
         }
     }

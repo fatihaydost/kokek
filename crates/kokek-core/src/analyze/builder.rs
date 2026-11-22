@@ -1,4 +1,4 @@
-//! Builder interface (`AnalyzerBuilder`) for configuring [`Cozumleyici`].
+//! Builder interface (`AnalyzerBuilder`) for configuring [`Analyzer`].
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -12,9 +12,9 @@ use crate::error::Result;
 use crate::lexicon::{CompiledLexicon, LexiconSource, OverlayLexicon, parse_dict_line_strict};
 
 use super::cache::{CacheConfig, CacheHandle};
-use super::{AnalysisMode, Cozumleyici};
+use super::{AnalysisMode, Analyzer};
 
-/// Fluent builder for constructing a configured [`Cozumleyici`] (`Clone + Send + Sync`).
+/// Fluent builder for constructing a configured [`Analyzer`] (`Clone + Send + Sync`).
 #[derive(Clone, Default)]
 pub struct AnalyzerBuilder {
     mode: AnalysisMode,
@@ -96,7 +96,7 @@ impl AnalyzerBuilder {
     }
 
     /// Finalizes and validates the analyzer configuration.
-    pub fn build(self) -> Result<Cozumleyici> {
+    pub fn build(self) -> Result<Analyzer> {
         let lexicon = match self.lexicon_bytes {
             Some(bytes) => LexiconSource::from_compiled(CompiledLexicon::from_cow(bytes)?),
             None => LexiconSource::Static(CompiledLexicon::try_embedded()?),
@@ -125,7 +125,7 @@ impl AnalyzerBuilder {
             }
             (!ov.is_empty()).then(|| Arc::new(ov))
         };
-        Ok(Cozumleyici {
+        Ok(Analyzer {
             lexicon,
             overlay,
             analysis_model,

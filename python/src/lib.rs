@@ -5,8 +5,10 @@
 
 use std::sync::RwLock;
 
-use kokek_cekirdek::bolutleme::{self, ParcaTuru};
-use kokek_cekirdek::secim::tur_adi;
+use kokek_cekirdek::tr::{
+    Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, ParcaTuru, bolutleme, secim::tur_adi,
+    yedek_arama_koku as core_yedek_arama_koku,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -108,19 +110,23 @@ impl Analysis {
     }
 }
 
-impl From<kokek_cekirdek::Analiz> for Analysis {
-    fn from(a: kokek_cekirdek::Analiz) -> Self {
+impl From<Analiz> for Analysis {
+    fn from(a: Analiz) -> Self {
         let govde = a.govde();
-        let son_tur = tur_adi(a.son_tur());
+        let son_tur = tur_adi(a.derived_pos());
         let bolutleme = a.bolutleme();
         Analysis {
             bolutleme,
             govde,
-            tur: tur_adi(a.tur),
+            tur: tur_adi(a.pos),
             son_tur,
-            ekler: a.ekler.into_iter().map(|e| (e.kimlik, e.yuzey)).collect(),
-            kok: a.kok,
-            sozluk: a.lemma,
+            ekler: a
+                .morphemes
+                .into_iter()
+                .map(|e| (e.id.as_str(), e.surface))
+                .collect(),
+            kok: a.root,
+            sozluk: a.dictionary_form,
         }
     }
 }
@@ -289,12 +295,7 @@ impl Token {
 }
 
 fn tur_yazi(t: ParcaTuru) -> &'static str {
-    match t {
-        ParcaTuru::Kelime => "kelime",
-        ParcaTuru::Sayi => "sayi",
-        ParcaTuru::Noktalama => "noktalama",
-        ParcaTuru::Adres => "adres",
-    }
+    t.as_tr_str()
 }
 
 /// Artan bayt konumlarını tek geçişte karakter konumuna çeviren hafif imleç (`O(1)` ek bellek).
@@ -332,13 +333,13 @@ fn metin_parcalari(metin: &str) -> Vec<Span> {
     bolutleme::parcalar(metin)
         .into_iter()
         .map(|p| {
-            let bas = imlec.cevir(p.bas);
-            let son = imlec.cevir(p.son);
+            let bas = imlec.cevir(p.start);
+            let son = imlec.cevir(p.end);
             Span {
-                metin: p.metin.to_string(),
+                metin: p.text.to_string(),
                 bas,
                 son,
-                tur: tur_yazi(p.tur),
+                tur: tur_yazi(p.kind),
             }
         })
         .collect()
@@ -378,40 +379,40 @@ fn cumleler(py: Python<'_>, metin: &str) -> Vec<String> {
 /// Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir.
 #[pyfunction]
 fn fallback_root(py: Python<'_>, word: &str) -> String {
-    py.detach(|| kokek_cekirdek::yedek_arama_koku(word))
+    py.detach(|| core_yedek_arama_koku(word))
 }
 
 /// Sözlük dışı kelimeler için yüksek kesinlikli yedek arama kökü üretir (`fallback_root` takma adı).
 #[pyfunction]
 fn yedek_arama_koku(py: Python<'_>, kelime: &str) -> String {
-    py.detach(|| kokek_cekirdek::yedek_arama_koku(kelime))
+    py.detach(|| core_yedek_arama_koku(kelime))
 }
 
 /// Çözümleyici. İlk oluşturma sözlüğü yükler; nesne yeniden kullanılmalı ve iş parçacıkları
 /// arasında güvenle paylaşılabilir.
 #[pyclass(frozen, module = "kokek")]
-struct Analyzer(RwLock<kokek_cekirdek::Cozumleyici>);
+struct Analyzer(RwLock<Cozumleyici>);
 
 impl Analyzer {
     fn tek_terim(
-        ic: &kokek_cekirdek::Cozumleyici,
+        ic: &Cozumleyici,
         kelime: &str,
         esnek: bool,
         govde_kipi: bool,
     ) -> Option<String> {
         let parca = bolutleme::parcalar(kelime)
             .into_iter()
-            .find(|p| matches!(p.tur, ParcaTuru::Kelime | ParcaTuru::Sayi))?;
+            .find(|p| matches!(p.kind, ParcaTuru::Word | ParcaTuru::Number))?;
         Some(match (govde_kipi, esnek) {
-            (false, false) => ic.kok(parca.metin),
-            (false, true) => ic.kok_esnek(parca.metin),
-            (true, false) => ic.govde(parca.metin),
-            (true, true) => ic.govde_esnek(parca.metin),
+            (false, false) => ic.kok(parca.text),
+            (false, true) => ic.kok_esnek(parca.text),
+            (true, false) => ic.govde(parca.text),
+            (true, true) => ic.govde_esnek(parca.text),
         })
     }
 
     fn kelime_cozumle(
-        ic: &kokek_cekirdek::Cozumleyici,
+        ic: &Cozumleyici,
         kelime: &str,
         esnek: bool,
     ) -> Vec<Analysis> {
@@ -424,7 +425,7 @@ impl Analyzer {
     }
 
     fn metin_cozumle(
-        ic: &kokek_cekirdek::Cozumleyici,
+        ic: &Cozumleyici,
         metin: &str,
         esnek: bool,
     ) -> Vec<Vec<Token>> {
@@ -432,7 +433,7 @@ impl Analyzer {
         bolutleme::cumle_parcalari(metin)
             .into_iter()
             .map(|(_cumle, parca_listesi)| {
-                let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.metin).collect();
+                let yuzeyler: Vec<&str> = parca_listesi.iter().map(|x| x.text).collect();
                 let okumalar = if esnek {
                     ic.cumle_tam_esnek(&yuzeyler)
                 } else {
@@ -442,20 +443,20 @@ impl Analyzer {
                     .into_iter()
                     .zip(okumalar)
                     .map(|(x, o)| {
-                        let bas = imlec.cevir(x.bas);
-                        let son = imlec.cevir(x.son);
-                        let analiz = o.analiz.map(Analysis::from);
+                        let bas = imlec.cevir(x.start);
+                        let son = imlec.cevir(x.end);
+                        let analiz = o.analysis.map(Analysis::from);
                         let kok = analiz.as_ref().map(|a| a.kok.clone());
                         let govde = analiz.as_ref().map(|a| a.govde.clone());
                         Token {
-                            metin: x.metin.to_string(),
+                            metin: x.text.to_string(),
                             bas,
                             son,
-                            tur: tur_yazi(x.tur),
+                            tur: tur_yazi(x.kind),
                             kok,
                             govde,
-                            lemma: o.lemma.map(|l| l.kok),
-                            upos: o.upos,
+                            lemma: o.lemma.map(|l| l.root),
+                            upos: o.upos.as_str(),
                             analiz,
                         }
                     })
@@ -481,7 +482,7 @@ impl Analyzer {
         }
         let ek_satirlar = dictionary.or(sozluk);
         let ic = py.detach(|| {
-            let mut c = kokek_cekirdek::Cozumleyici::new();
+            let mut c = Cozumleyici::new();
             if let Some(satirlar) = ek_satirlar {
                 c.sozluk_ekle(satirlar);
             }

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::hash::Hasher;
 use std::sync::{Arc, RwLock};
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::lexicon::FxHasher;
 
 const MIN_CACHE_CAP: usize = 16;
@@ -13,6 +13,7 @@ const MAX_CACHE_CAP: usize = 1 << 20;
 
 /// Word-analysis cache policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CacheConfig {
     /// No caching (deterministic zero per-word cache memory).
     Disabled,
@@ -50,7 +51,7 @@ struct OnbellekYuvasi {
     karma: u64,
     uzunluk: u8,
     anahtar: [u8; 32],
-    adaylar: Vec<Analiz>,
+    adaylar: Vec<Analysis>,
 }
 
 impl OnbellekYuvasi {
@@ -65,7 +66,7 @@ impl OnbellekYuvasi {
     }
 
     #[inline]
-    fn store(&mut self, key: CacheKey, karma: u64, baytlar: &[u8], sonuc: &[Analiz]) {
+    fn store(&mut self, key: CacheKey, karma: u64, baytlar: &[u8], sonuc: &[Analysis]) {
         self.base_lexicon_id = key.base_lexicon_id;
         self.overlay_version = key.overlay_version;
         self.mode_tag = key.mode_tag;
@@ -104,8 +105,8 @@ impl BoundedCache {
         key: CacheKey,
         karma: u64,
         baytlar: &[u8],
-        compute: impl FnOnce() -> Vec<Analiz>,
-    ) -> Vec<Analiz> {
+        compute: impl FnOnce() -> Vec<Analysis>,
+    ) -> Vec<Analysis> {
         let idx = (karma as usize) & (self.cap - 1);
         {
             let tablo = self.slots.read().unwrap_or_else(|e| e.into_inner());
@@ -191,8 +192,8 @@ impl CacheHandle {
         &self,
         key: CacheKey,
         kelime: &str,
-        compute: impl FnOnce() -> Vec<Analiz>,
-    ) -> Vec<Analiz> {
+        compute: impl FnOnce() -> Vec<Analysis>,
+    ) -> Vec<Analysis> {
         let baytlar = kelime.as_bytes();
         if baytlar.is_empty() || baytlar.len() > 32 {
             return compute();

@@ -4,7 +4,7 @@
 //! Kelime başına kokek'in bölütleme kümesi altınla karşılaştırılır: kesinlik, duyarlılık ve
 //! kümesi birebir aynı olan kelime oranı. Altını boş kelimeler olumsuz örnektir.
 
-use kokek_core::Cozumleyici;
+use kokek_core::Analyzer;
 use std::collections::BTreeSet;
 
 fn main() {
@@ -12,7 +12,7 @@ fn main() {
         .nth(1)
         .expect("kullanım: olc_kume <kume.tsv>");
     let metin = std::fs::read_to_string(&yol).expect("dosya okunamadı");
-    let c = Cozumleyici::new();
+    let c = Analyzer::new();
     let (mut n, mut ayni, mut dp, mut yp, mut yn) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut fazla: Vec<String> = Vec::new();
     let mut eksik: Vec<String> = Vec::new();
@@ -26,7 +26,7 @@ fn main() {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        let bizim: BTreeSet<String> = c.cozumle(kelime).iter().map(|a| a.bolutleme()).collect();
+        let bizim: BTreeSet<String> = c.analyze(kelime).iter().map(|a| a.segmentation()).collect();
         if altin == bizim {
             ayni += 1;
         }

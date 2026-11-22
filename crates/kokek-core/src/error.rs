@@ -2,11 +2,7 @@
 
 use std::fmt;
 
-use crate::lexicon::Tur;
-
-/// Part-of-speech type alias used by [`KokekError::UnknownRoot`] (promoted to the English `Pos`
-/// enum in Slice S6).
-pub type Pos = Tur;
+use crate::types::Pos;
 
 /// Convenience result alias for fallible `kokek-core` operations.
 pub type Result<T> = std::result::Result<T, KokekError>;
@@ -213,7 +209,7 @@ mod tests {
             },
             KokekError::UnknownRoot {
                 root: "qwrtz".into(),
-                pos: Tur::Isim,
+                pos: Pos::Noun,
             },
             KokekError::InvalidMorphemeSequence {
                 state: "Root",

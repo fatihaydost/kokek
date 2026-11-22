@@ -7,6 +7,9 @@
 use std::io::{BufWriter, Write};
 use std::time::Instant;
 
+use kokek::disambig::{Cumle, Model, ozellikler_lemma};
+use kokek::{Analysis, Analyzer};
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (kip, arac, yol) = (a[1].as_str(), a[2].as_str(), &a[3]);
@@ -17,21 +20,21 @@ fn main() {
     let lemma = arac == "kokek-lemma";
     let acgozlu = arac == "kokek-acgozlu";
     let ud_kok = arac == "kokek-ud-kok";
-    let kokek = (arac == "kokek" || acgozlu || lemma || ud_kok).then(kokek::Cozumleyici::new);
+    let kokek = (arac == "kokek" || acgozlu || lemma || ud_kok).then(Analyzer::new);
     let ud_model = (ud_kok && kip == "cumle")
-        .then(|| kokek::secim::Model::baytlardan(include_bytes!("../../data/lemma.bin")));
+        .then(|| Model::baytlardan(include_bytes!("../../data/lemma.bin")));
     if let (Some(k), Some(m)) = (&kokek, &ud_model) {
-        let isinma = vec![k.cozumle("ev")];
-        let mut cu = kokek::secim::Cumle::new(&["ev"]);
+        let isinma = vec![k.analyze("ev")];
+        let mut cu = Cumle::new(&["ev"]);
         cu.turleri_kur(&isinma);
-        let _ = m.sec_ile(&cu, &isinma, kokek::secim::ozellikler_lemma);
+        let _ = m.sec_ile(&cu, &isinma, ozellikler_lemma);
     } else if let Some(k) = &kokek
         && kip == "cumle"
     {
         if lemma {
-            let _ = k.cumle_lemma(&["ev"]);
+            let _ = k.disambiguate_lemma(&["ev"]);
         } else {
-            let _ = k.cumle(&["ev"]);
+            let _ = k.disambiguate(&["ev"]);
         }
     }
     let akana = (arac == "akana").then(akana_core::TurkishMorphology::new);
@@ -44,11 +47,11 @@ fn main() {
     let kokler = |w: &str| -> Vec<String> {
         if let Some(k) = &kokek {
             let a = if lemma {
-                k.lemma_adaylari(w)
+                k.lemma_candidates(w)
             } else {
-                k.cozumle(w)
+                k.analyze(w)
             };
-            a.into_iter().map(|a| a.kok).collect()
+            a.into_iter().map(|a| a.root).collect()
         } else {
             akana
                 .as_ref()
@@ -79,26 +82,26 @@ fn main() {
                         .collect()
                 } else if let Some(m) = &ud_model {
                     let k = kokek.as_ref().unwrap();
-                    let ad_c: Vec<Vec<kokek::Analiz>> =
-                        toklar.iter().map(|w| k.cozumle(w)).collect();
-                    let mut cu = kokek::secim::Cumle::new(&toklar);
+                    let ad_c: Vec<Vec<Analysis>> =
+                        toklar.iter().map(|w| k.analyze(w)).collect();
+                    let mut cu = Cumle::new(&toklar);
                     cu.turleri_kur(&ad_c);
-                    let idx = m.sec_ile(&cu, &ad_c, kokek::secim::ozellikler_lemma);
+                    let idx = m.sec_ile(&cu, &ad_c, ozellikler_lemma);
                     ad_c.into_iter()
                         .zip(idx)
-                        .map(|(mut a, s)| s.map(|s| a.swap_remove(s).kok).unwrap_or_default())
+                        .map(|(mut a, s)| s.map(|s| a.swap_remove(s).root).unwrap_or_default())
                         .collect()
                 } else {
                     let k = kokek.as_ref().unwrap();
                     if lemma {
-                        k.cumle_lemma(&toklar)
+                        k.disambiguate_lemma(&toklar)
                     } else if acgozlu {
-                        k.cumle_acgozlu(&toklar)
+                        k.disambiguate_greedy(&toklar)
                     } else {
-                        k.cumle(&toklar)
+                        k.disambiguate(&toklar)
                     }
                     .into_iter()
-                    .map(|a| a.map(|a| a.kok).unwrap_or_default())
+                    .map(|a| a.map(|a| a.root).unwrap_or_default())
                     .collect()
                 };
                 writeln!(cikti, "{}", secilen.join(" ")).unwrap();

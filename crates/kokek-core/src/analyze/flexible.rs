@@ -2,48 +2,49 @@
 
 use std::borrow::Cow;
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::disambig::{Cumle, yuzey_w_w3};
-use crate::lexicon::Tur;
 use crate::normalize::{adaylardan_yuzey, analiz_yuzeyi};
 use crate::phonology::{ascii_katlanabilir_mi, cumle_turkce_harfli, kesme_mi, sapkali_mi};
-use crate::tokenize::{ParcaTuru, cumle_parcalari};
+use crate::tokenize::sentence_spans;
+use crate::types::{Pos, SpanKind};
 
-use super::Cozumleyici;
+use super::Analyzer;
 
 /// Sıfır Türkçe harfli cümlelerde sözlükte doğrudan çözümlenen temiz yüzey adayları için eşitlik bozma önyargısı.
 pub(crate) const DELTA_ASCII: f32 = 0.75;
 
-impl Cozumleyici {
+impl Analyzer {
     /// Bir analizin sözlük güvenirlik katmanını verir:
-    /// `0` = uydurma OOV, `1` = `proper-from-corpus.dict`, `2` = doğrulanmış sözlük veya `sozluk_ekle`.
+    /// `0` = uydurma OOV, `1` = `proper-from-corpus.dict`, `2` = doğrulanmış sözlük veya `add_dictionary`.
     #[inline]
-    fn sozluk_katmani(&self, a: &Analiz) -> u8 {
-        self.lexicon_view().root_tier(&a.kok, a.tur)
+    fn sozluk_katmani(&self, a: &Analysis) -> u8 {
+        self.lexicon_view().root_tier(&a.root, a.pos)
     }
 
     /// `normal` yalnızca OOV/derlem-özel-isim (`katman < 2`) veya büyük-harfli kesmeli cins isim
-    /// (`Corum'dan`) ürettiyse `cozumle_ascii` içindeki daha güvenilir adayları döndürür.
+    /// (`Corum'dan`) ürettiyse `analyze_ascii` içindeki daha güvenilir adayları döndürür.
     fn esnek_oncelikli_adaylar(
         &self,
         kelime: &str,
-        normal: &[Analiz],
+        normal: &[Analysis],
         kucuk_bas: bool,
         kesmeli: bool,
         belirsiz_ascii: bool,
-    ) -> Option<Vec<Analiz>> {
+    ) -> Option<Vec<Analysis>> {
         let normal_katman = normal
             .iter()
             .map(|a| self.sozluk_katmani(a))
             .max()
             .unwrap_or(0);
         if normal_katman < 2 {
-            let normal_turkce = normal.iter().any(|a| !a.kok.is_ascii());
-            let ust_adaylar: Vec<Analiz> = self
-                .cozumle_ascii(kelime)
+            let normal_turkce = normal.iter().any(|a| !a.root.is_ascii());
+            let ust_adaylar: Vec<Analysis> = self
+                .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|a| {
-                    if !kesmeli && kucuk_bas && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma) {
+                    if !kesmeli && kucuk_bas && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
+                    {
                         return false;
                     }
                     let katman = self.sozluk_katmani(a);
@@ -51,7 +52,7 @@ impl Cozumleyici {
                         || (katman == 1
                             && normal_katman == 1
                             && !normal_turkce
-                            && !a.kok.is_ascii())
+                            && !a.root.is_ascii())
                 })
                 .collect();
             if !ust_adaylar.is_empty() {
@@ -61,7 +62,7 @@ impl Cozumleyici {
                     .map(|a| self.sozluk_katmani(a))
                     .max()
                     .unwrap_or(0);
-                let secilen_ust: Vec<Analiz> = ust_adaylar
+                let secilen_ust: Vec<Analysis> = ust_adaylar
                     .into_iter()
                     .filter(|a| self.sozluk_katmani(a) == azami)
                     .collect();
@@ -71,13 +72,13 @@ impl Cozumleyici {
 
         // `Corum'dan`, `Mus'tan`: büyük harfli + kesmeli ASCII girdide `normal` yalnızca cins isim
         // (`corum`, `mus`) bulabildiyse, doğrulanmış sözlükteki Türkçe harfli özel ismi (`Çorum`, `Muş`) seç.
-        if belirsiz_ascii && !kucuk_bas && kesmeli && normal.iter().all(|a| a.tur == Tur::Isim) {
-            let ozel_ascii: Vec<Analiz> = self
-                .cozumle_ascii(kelime)
+        if belirsiz_ascii && !kucuk_bas && kesmeli && normal.iter().all(|a| a.pos == Pos::Noun) {
+            let ozel_ascii: Vec<Analysis> = self
+                .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|a| {
-                    matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma)
-                        && !a.kok.is_ascii()
+                    matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
+                        && !a.root.is_ascii()
                         && self.sozluk_katmani(a) == 2
                 })
                 .collect();
@@ -92,11 +93,11 @@ impl Cozumleyici {
     pub(crate) fn esnek_adaylar_detay<'a>(
         &self,
         kelime: &'a str,
-    ) -> (Vec<Analiz>, Cow<'a, str>, bool) {
+    ) -> (Vec<Analysis>, Cow<'a, str>, bool) {
         let lex = self.lexicon_view();
-        let normal = self.cozumle(kelime);
+        let normal = self.analyze_strict(kelime);
         if normal.is_empty() {
-            let ascii = self.cozumle_ascii(kelime);
+            let ascii = self.analyze_ascii(kelime);
             if ascii.is_empty() {
                 return (ascii, Cow::Borrowed(kelime), false);
             }
@@ -116,22 +117,24 @@ impl Cozumleyici {
 
         let yalniz_zayif = belirsiz_ascii
             && normal.iter().all(|a| {
-                a.lemma.chars().any(sapkali_mi)
-                    || (!kesmeli && kucuk_bas && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma))
+                a.dictionary_form.chars().any(sapkali_mi)
+                    || (!kesmeli
+                        && kucuk_bas
+                        && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation))
             });
         if yalniz_zayif {
-            let guclu: Vec<Analiz> = self
-                .cozumle_ascii(kelime)
+            let guclu: Vec<Analysis> = self
+                .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|a| {
-                    let turkce_harfli = !a.kok.is_ascii()
-                        || !a.lemma.is_ascii()
-                        || a.ekler.iter().any(|e| !e.yuzey.is_ascii());
+                    let turkce_harfli = !a.root.is_ascii()
+                        || !a.dictionary_form.is_ascii()
+                        || a.morphemes.iter().any(|e| !e.surface.is_ascii());
                     turkce_harfli
-                        && !a.lemma.chars().any(sapkali_mi)
+                        && !a.dictionary_form.chars().any(sapkali_mi)
                         && !(!kesmeli
                             && kucuk_bas
-                            && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma))
+                            && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation))
                 })
                 .collect();
             if !guclu.is_empty() {
@@ -142,19 +145,19 @@ impl Cozumleyici {
 
         // `ahlakin`, `insanin`, `vatanin`: şapkasız kayıtlı nispet `-i` sıfatı kalın ünlülü isim kökünü gölgelemesin.
         if belirsiz_ascii
-            && normal
-                .iter()
-                .all(|a| a.tur == Tur::Sifat && a.kok.ends_with('i') && !a.ekler.is_empty())
+            && normal.iter().all(|a| {
+                a.pos == Pos::Adjective && a.root.ends_with('i') && !a.morphemes.is_empty()
+            })
         {
-            let ek_isimler: Vec<Analiz> = self
-                .cozumle_ascii(kelime)
+            let ek_isimler: Vec<Analysis> = self
+                .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|b| {
-                    b.tur == Tur::Isim
-                        && (!b.kok.is_ascii() || b.ekler.iter().any(|e| !e.yuzey.is_ascii()))
+                    b.pos == Pos::Noun
+                        && (!b.root.is_ascii() || b.morphemes.iter().any(|e| !e.surface.is_ascii()))
                         && normal
                             .iter()
-                            .any(|a| a.kok.strip_suffix('i') == Some(b.kok.as_str()))
+                            .any(|a| a.root.strip_suffix('i') == Some(b.root.as_str()))
                 })
                 .collect();
             if !ek_isimler.is_empty() {
@@ -179,9 +182,9 @@ impl Cozumleyici {
         &self,
         kelime: &'a str,
         delta_ascii: f32,
-    ) -> (Vec<Analiz>, Cow<'a, str>, bool, Vec<(u64, u64)>, Vec<f32>) {
+    ) -> (Vec<Analysis>, Cow<'a, str>, bool, Vec<(u64, u64)>, Vec<f32>) {
         let lex = self.lexicon_view();
-        let normal = self.cozumle(kelime);
+        let normal = self.analyze_strict(kelime);
         if !ascii_katlanabilir_mi(kelime) {
             let ww3 = vec![yuzey_w_w3(kelime); normal.len()];
             let ek = vec![0.0f32; normal.len()];
@@ -189,7 +192,7 @@ impl Cozumleyici {
         }
 
         let (adaylar, yuzey, onarildi) = if normal.is_empty() {
-            let ascii = self.cozumle_ascii(kelime);
+            let ascii = self.analyze_ascii(kelime);
             if ascii.is_empty() {
                 return (ascii, Cow::Borrowed(kelime), false, Vec::new(), Vec::new());
             }
@@ -205,16 +208,17 @@ impl Cozumleyici {
                 let y = adaylardan_yuzey(lex, kelime, &secilen);
                 (secilen, y, true)
             } else {
-                let esnek = self.cozumle_ascii(kelime);
+                let esnek = self.analyze_ascii(kelime);
                 let ortak_tier2_var = normal.iter().chain(&esnek).any(|a| {
-                    self.sozluk_katmani(a) == 2 && !matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma)
+                    self.sozluk_katmani(a) == 2
+                        && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
                 });
                 let mut birlesik = normal.clone();
                 for a in esnek {
                     if !kesmeli
                         && !bas_buyuk
                         && ortak_tier2_var
-                        && matches!(a.tur, Tur::OzelIsim | Tur::Kisaltma)
+                        && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
                         && !normal.contains(&a)
                     {
                         continue;
@@ -247,7 +251,7 @@ impl Cozumleyici {
         kelimeler: &[&'a str],
         delta_ascii: f32,
     ) -> (
-        Vec<Vec<Analiz>>,
+        Vec<Vec<Analysis>>,
         Vec<Cow<'a, str>>,
         Vec<bool>,
         Vec<Option<usize>>,
@@ -344,23 +348,23 @@ impl Cozumleyici {
         let mut out = String::with_capacity(text.len() + text.len() / 8);
         let mut cursor = 0usize;
 
-        for (_sentence, spans) in cumle_parcalari(text) {
-            let tokens: Vec<&str> = spans.iter().map(|p| p.metin).collect();
+        for (_sentence, spans) in sentence_spans(text) {
+            let tokens: Vec<&str> = spans.iter().map(|p| p.text).collect();
             let (_adaylar, yuzeyler, onarildi, _secilen) =
                 self.esnek_cumle_coz(&tokens, DELTA_ASCII);
 
             for (span, (yuzey, &onar)) in spans.iter().zip(yuzeyler.iter().zip(&onarildi)) {
-                if span.bas >= cursor
-                    && let Some(gap) = text.get(cursor..span.bas)
+                if span.start >= cursor
+                    && let Some(gap) = text.get(cursor..span.start)
                 {
                     out.push_str(gap);
                 }
-                if onar && matches!(span.tur, ParcaTuru::Kelime | ParcaTuru::Sayi) {
+                if onar && matches!(span.kind, SpanKind::Word | SpanKind::Number) {
                     out.push_str(yuzey.as_ref());
                 } else {
-                    out.push_str(span.metin);
+                    out.push_str(span.text);
                 }
-                cursor = span.son;
+                cursor = span.end;
             }
         }
 
@@ -374,11 +378,11 @@ impl Cozumleyici {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use crate::Cozumleyici;
+    use crate::Analyzer;
 
     #[test]
     fn restore_diacritics_spec_examples_and_verbatim_preservation() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Core §3.4 spec example
         assert_eq!(

@@ -9,8 +9,11 @@
 use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock};
 
-use kokek::bolutleme::{self, ParcaTuru};
-use kokek::{Analiz, Cozumleyici, yedek_arama_kokleri, yedek_arama_koku};
+use kokek::tr::{
+    Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, ParcaTuru, bolutleme, yedek_arama_kokleri,
+    yedek_arama_koku,
+};
+use kokek::{Pos, PronounKind};
 
 static COZUMLEYICI: OnceLock<Mutex<Cozumleyici>> = OnceLock::new();
 static SONUC: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -170,16 +173,16 @@ pub unsafe extern "C" fn kokek_cozumle_ascii(ptr: usize, len: usize) -> usize {
 fn tek_terim_sec(girdi_metin: &str, esnek: bool, govde_kipi: bool) -> String {
     let Some(parca) = bolutleme::parcalar(girdi_metin)
         .into_iter()
-        .find(|p| matches!(p.tur, ParcaTuru::Kelime | ParcaTuru::Sayi))
+        .find(|p| matches!(p.kind, ParcaTuru::Word | ParcaTuru::Number))
     else {
         return String::new();
     };
     let c = cozumleyici().lock().unwrap();
     match (govde_kipi, esnek) {
-        (false, false) => c.kok(parca.metin),
-        (false, true) => c.kok_esnek(parca.metin),
-        (true, false) => c.govde(parca.metin),
-        (true, true) => c.govde_esnek(parca.metin),
+        (false, false) => c.kok(parca.text),
+        (false, true) => c.kok_esnek(parca.text),
+        (true, false) => c.govde(parca.text),
+        (true, true) => c.govde_esnek(parca.text),
     }
 }
 
@@ -351,11 +354,30 @@ impl<'a> BaytKarakterImleci<'a> {
 }
 
 fn parca_turu_adi(t: ParcaTuru) -> &'static str {
-    match t {
-        ParcaTuru::Kelime => "kelime",
-        ParcaTuru::Sayi => "sayi",
-        ParcaTuru::Noktalama => "noktalama",
-        ParcaTuru::Adres => "adres",
+    t.as_tr_str()
+}
+
+fn legacy_tur_debug(p: Pos) -> &'static str {
+    match p {
+        Pos::Noun => "Isim",
+        Pos::ProperNoun => "OzelIsim",
+        Pos::Abbreviation => "Kisaltma",
+        Pos::Pronoun(PronounKind::Personal) => "Zamir(Kisi)",
+        Pos::Pronoun(PronounKind::Demonstrative) => "Zamir(Isaret)",
+        Pos::Pronoun(PronounKind::Quantifier) => "Zamir(Miktar)",
+        Pos::Pronoun(PronounKind::Question) => "Zamir(Soru)",
+        Pos::Pronoun(PronounKind::Reflexive) => "Zamir(Donus)",
+        Pos::Pronoun(PronounKind::Other) => "Zamir(Diger)",
+        Pos::Verb => "Fiil",
+        Pos::Adjective => "Sifat",
+        Pos::Numeral => "Sayi",
+        Pos::Adverb => "Zarf",
+        Pos::Postposition => "Edat",
+        Pos::Question => "Soru",
+        Pos::Conjunction => "Baglac",
+        Pos::Interjection => "Unlem",
+        Pos::Determiner => "Belirleyici",
+        Pos::Duplicator => "Ikileme",
     }
 }
 
@@ -363,24 +385,24 @@ fn analiz_yaz(s: &mut String, a: &Analiz) {
     s.push_str("{\"bolutleme\":");
     json_kacis(s, &a.bolutleme());
     s.push_str(",\"kok\":");
-    json_kacis(s, &a.kok);
+    json_kacis(s, &a.root);
     s.push_str(",\"lemma\":");
-    json_kacis(s, &a.lemma);
+    json_kacis(s, &a.dictionary_form);
     s.push_str(",\"tur\":");
-    json_kacis(s, &format!("{:?}", a.tur));
+    json_kacis(s, legacy_tur_debug(a.pos));
     s.push_str(",\"son_tur\":");
-    json_kacis(s, &format!("{:?}", a.son_tur()));
+    json_kacis(s, legacy_tur_debug(a.derived_pos()));
     s.push_str(",\"govde\":");
     json_kacis(s, &a.govde());
     s.push_str(",\"ekler\":[");
-    for (j, e) in a.ekler.iter().enumerate() {
+    for (j, e) in a.morphemes.iter().enumerate() {
         if j > 0 {
             s.push(',');
         }
         s.push_str("{\"kimlik\":");
-        json_kacis(s, e.kimlik);
+        json_kacis(s, e.id.as_str());
         s.push_str(",\"yuzey\":");
-        json_kacis(s, &e.yuzey);
+        json_kacis(s, &e.surface);
         s.push('}');
     }
     s.push_str("]}");
@@ -422,15 +444,15 @@ fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
         if ci > 0 {
             s.push(',');
         }
-        let yuzeyler: Vec<&str> = parcalar.iter().map(|p| p.metin).collect();
+        let yuzeyler: Vec<&str> = parcalar.iter().map(|p| p.text).collect();
         let detaylar = c.cumle_detay(&yuzeyler, esnek);
 
         let konumlu: Vec<KonumluParca<'_>> = parcalar
             .into_iter()
             .zip(detaylar)
             .map(|(p, (secilen, adaylar))| {
-                let p_bas = imlec.cevir(p.bas);
-                let p_son = imlec.cevir(p.son);
+                let p_bas = imlec.cevir(p.start);
+                let p_son = imlec.cevir(p.end);
                 (p, p_bas, p_son, secilen, adaylar)
             })
             .collect();
@@ -445,7 +467,7 @@ fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
             if pi > 0 {
                 s.push(',');
             }
-            let cozumlenebilir = matches!(parca.tur, ParcaTuru::Kelime | ParcaTuru::Sayi);
+            let cozumlenebilir = matches!(parca.kind, ParcaTuru::Word | ParcaTuru::Number);
             if !cozumlenebilir {
                 adaylar.clear();
             }
@@ -456,11 +478,11 @@ fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
             };
 
             s.push_str("{\"metin\":");
-            json_kacis(&mut s, parca.metin);
+            json_kacis(&mut s, parca.text);
             let _ = write!(
                 s,
                 ",\"bas\":{p_bas},\"son\":{p_son},\"tur\":\"{}\",\"secim\":",
-                parca_turu_adi(parca.tur)
+                parca_turu_adi(parca.kind)
             );
             match secim {
                 Some(a) => analiz_yaz(&mut s, a),
@@ -470,9 +492,9 @@ fn metin_cozumle_json(metin: &str, esnek: bool) -> String {
             analiz_dizisi_yaz(&mut s, &adaylar);
             if cozumlenebilir && adaylar.is_empty() {
                 s.push_str(",\"yedek_kok\":");
-                json_kacis(&mut s, &yedek_arama_koku(parca.metin));
+                json_kacis(&mut s, &yedek_arama_koku(parca.text));
                 s.push_str(",\"yedek_kokler\":[");
-                for (yi, yk) in yedek_arama_kokleri(parca.metin).iter().enumerate() {
+                for (yi, yk) in yedek_arama_kokleri(parca.text).iter().enumerate() {
                     if yi > 0 {
                         s.push(',');
                     }

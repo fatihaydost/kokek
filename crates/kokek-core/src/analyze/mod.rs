@@ -1,5 +1,5 @@
-//! Morphological analyzer orchestration (`Cozumleyici`, `AnalyzerBuilder`, `AnalysisMode`,
-//! `CacheConfig`), zero-copy `KKL1` + `OverlayLexicon` lookup, stemming, and fallbacks.
+//! Morphological analyzer orchestration ([`Analyzer`], [`AnalyzerBuilder`], [`AnalysisMode`],
+//! [`CacheConfig`], [`Token`]), zero-copy `KKL1` + `OverlayLexicon` lookup, stemming, and fallbacks.
 
 pub mod builder;
 pub mod cache;
@@ -10,25 +10,31 @@ pub(crate) mod policy;
 pub(crate) mod search;
 pub mod stem;
 
-pub use crate::automaton::{Analiz, Ek};
+pub use crate::automaton::{Analysis, Morpheme};
 pub use builder::AnalyzerBuilder;
 pub use cache::CacheConfig;
-pub use fallback::{yedek_arama_kokleri, yedek_arama_koku};
+pub use fallback::{fallback_root, fallback_roots};
 
 #[cfg(feature = "ud")]
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use crate::automaton::EkId;
+#[cfg(feature = "rayon")]
+use rayon::prelude::*;
+
+use crate::automaton::MorphemeId;
 #[cfg(feature = "ud")]
 use crate::disambig::UposModelSource;
 use crate::disambig::{Cumle, ModelSource, secim_modeli};
 use crate::error::Result;
 use crate::generate::{SuffixSpec, attach_suffix, generate_forms};
-use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon, Tur};
-use crate::tokenize::{ParcaTuru, cumle_parcalari};
+use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon};
+use crate::tokenize::sentence_spans;
 #[cfg(feature = "ud")]
-use crate::ud::Okuma;
+use crate::types::UposTag;
+use crate::types::{Pos, SpanKind};
+#[cfg(feature = "ud")]
+use crate::ud::Reading;
 use crate::ud::lemma_adaylari;
 
 use cache::{CacheHandle, CacheKey};
@@ -38,6 +44,7 @@ use search::{AZAMI_KELIME_BAYT, analyze_uncached};
 
 /// Analysis orthographic strictness policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnalysisMode {
     /// Exact Turkish orthography; 100.00% Zemberek 0.17.1 candidate parity.
     #[default]
@@ -57,11 +64,31 @@ impl AnalysisMode {
             Self::Informal => 2,
         }
     }
+
+    #[inline]
+    const fn is_flexible(self) -> bool {
+        !matches!(self, Self::Strict)
+    }
+}
+
+/// Disambiguated token in a sentence or document, returned by [`Analyzer::analyze_text`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Token {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+    pub kind: SpanKind,
+    pub analysis: Option<Analysis>,
+    #[cfg(feature = "ud")]
+    pub lemma: Option<String>,
+    #[cfg(feature = "ud")]
+    pub upos: UposTag,
 }
 
 /// Zero-copy, O(1)-cloneable, thread-safe (`Clone + Send + Sync`) Turkish morphological analyzer.
 #[derive(Clone)]
-pub struct Cozumleyici {
+pub struct Analyzer {
     pub(crate) lexicon: LexiconSource,
     pub(crate) overlay: Option<Arc<OverlayLexicon>>,
     pub(crate) analysis_model: ModelSource,
@@ -76,21 +103,21 @@ pub struct Cozumleyici {
 // Compile-time thread-safety contract (`ARCHITECTURE.md` §6, `docs/specs/core-engine.md` §1.4).
 const _: fn() = || {
     fn assert_clone_send_sync<T: Clone + Send + Sync>() {}
-    assert_clone_send_sync::<Cozumleyici>();
+    assert_clone_send_sync::<Analyzer>();
     assert_clone_send_sync::<AnalyzerBuilder>();
 };
 
-impl Default for Cozumleyici {
+impl Default for Analyzer {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Cozumleyici {
+impl Analyzer {
     /// Constructs an analyzer backed by the immutable zero-copy embedded `KKL1` lexicon and
     /// `KKM1` models (`< 0.01 ms` release init, 0 B lexicon/model heap allocation).
     pub fn new() -> Self {
-        Cozumleyici {
+        Analyzer {
             lexicon: LexiconSource::embedded(),
             overlay: None,
             analysis_model: ModelSource::Static(secim_modeli()),
@@ -108,6 +135,7 @@ impl Cozumleyici {
         AnalyzerBuilder::new()
     }
 
+    /// Returns the analyzer's active [`AnalysisMode`].
     #[inline]
     pub fn mode(&self) -> AnalysisMode {
         self.mode
@@ -121,9 +149,16 @@ impl Cozumleyici {
         cloned
     }
 
+    /// Returns the active [`CacheConfig`].
     #[inline]
     pub fn cache_config(&self) -> CacheConfig {
         self.cache.config()
+    }
+
+    /// Returns the total number of roots across the base `KKL1` lexicon and any loaded overlay.
+    #[inline]
+    pub fn root_count(&self) -> usize {
+        self.lexicon_view().root_count()
     }
 
     #[inline]
@@ -140,17 +175,15 @@ impl Cozumleyici {
         }
     }
 
-    /// Zemberek `.dict` biçimindeki kullanıcı satırlarını (`"Trendyol [P:Prop]"`, `"fintek"`,
-    /// `"logla [P:Verb]"`) çalışma zamanında ek sözlüğe (`OverlayLexicon`) ekler; yeni eklenen kök
-    /// sayısını verir (geriye dönük uyumlu hoşgörülü ayrıştırma).
-    pub fn sozluk_ekle(&mut self, satirlar: &str) -> usize {
+    /// Lenient dictionary loader backing legacy `CozumleyiciTrExt::sozluk_ekle`.
+    pub(crate) fn add_dictionary_lenient(&mut self, lines: &str) -> usize {
         let base = self.lexicon.as_compiled();
         if let Some(ov_arc) = self.overlay.as_mut() {
             let ov = Arc::make_mut(ov_arc);
-            ov.add_dictionary_lenient(base, satirlar)
+            ov.add_dictionary_lenient(base, lines)
         } else {
             let mut ov = OverlayLexicon::new();
-            let added = ov.add_dictionary_lenient(base, satirlar);
+            let added = ov.add_dictionary_lenient(base, lines);
             if added > 0 {
                 self.overlay = Some(Arc::new(ov));
             }
@@ -161,14 +194,14 @@ impl Cozumleyici {
     /// Strictly parses and layers Zemberek `.dict` lines onto this analyzer's [`OverlayLexicon`]
     /// (transactional: malformed lines return `Err(KokekError::InvalidDictionaryLine)` with zero
     /// partial mutation). Returns the number of newly added roots.
-    pub fn add_dictionary(&mut self, satirlar: &str) -> Result<usize> {
+    pub fn add_dictionary(&mut self, lines: &str) -> Result<usize> {
         let base = self.lexicon.as_compiled();
         if let Some(ov_arc) = self.overlay.as_mut() {
             let ov = Arc::make_mut(ov_arc);
-            ov.add_dictionary(base, satirlar)
+            ov.add_dictionary(base, lines)
         } else {
             let mut ov = OverlayLexicon::new();
-            let added = ov.add_dictionary(base, satirlar)?;
+            let added = ov.add_dictionary(base, lines)?;
             if added > 0 {
                 self.overlay = Some(Arc::new(ov));
             }
@@ -182,17 +215,45 @@ impl Cozumleyici {
         self.overlay = None;
     }
 
-    /// Çalışma zamanında eklenen kullanıcı sözlüğü girdilerini O(1) sürede sıfırlar.
-    #[inline]
-    pub fn sozluk_sifirla(&mut self) {
-        self.reset_dictionary();
+    /// Exact orthographic analysis ignoring `self.mode`.
+    pub(crate) fn analyze_strict(&self, word: &str) -> Vec<Analysis> {
+        if word.len() > AZAMI_KELIME_BAYT {
+            return Vec::new();
+        }
+        let lex = self.lexicon_view();
+        let key = self.cache_key(AnalysisMode::Strict);
+        self.cache
+            .lookup_or_compute(key, word, || analyze_uncached::<ExactPolicy>(lex, word))
     }
 
-    /// Cümledeki her kelimenin en olası çözümlemesi (Exact Viterbi dizi çözümlemesi; çözülemeyen
-    /// kelime `None`). Model TrMor2018'den eğitilmiş yapısal perceptrondur (`secim` modülü).
-    pub fn cumle(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
-        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
-        let c = Cumle::new(kelimeler);
+    /// Diacritic-tolerant ASCII-folded analysis ignoring `self.mode`.
+    pub(crate) fn analyze_ascii(&self, word: &str) -> Vec<Analysis> {
+        if word.len() > AZAMI_KELIME_BAYT {
+            return Vec::new();
+        }
+        let lex = self.lexicon_view();
+        let key = self.cache_key(AnalysisMode::Flexible);
+        self.cache
+            .lookup_or_compute(key, word, || analyze_uncached::<AsciiPolicy>(lex, word))
+    }
+
+    /// Returns all valid morphological parses of `word` under this analyzer's configured [`AnalysisMode`].
+    pub fn analyze(&self, word: &str) -> Vec<Analysis> {
+        self.analyze_with_mode(word, self.mode)
+    }
+
+    /// Returns all valid morphological parses of `word` under an explicit [`AnalysisMode`].
+    pub fn analyze_with_mode(&self, word: &str, mode: AnalysisMode) -> Vec<Analysis> {
+        match mode {
+            AnalysisMode::Strict => self.analyze_strict(word),
+            AnalysisMode::Flexible | AnalysisMode::Informal => self.analyze_ascii(word),
+        }
+    }
+
+    /// Exact Viterbi sentence disambiguation in strict mode.
+    pub(crate) fn disambiguate_strict(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
+        let c = Cumle::new(words);
         let secilen = self.analysis_model.as_model().sec(&c, &adaylar);
         adaylar
             .into_iter()
@@ -201,10 +262,30 @@ impl Cozumleyici {
             .collect()
     }
 
-    /// Cümledeki her kelimenin soldan sağa açgözlü (greedy) adımla seçilmiş çözümlemesi.
-    pub fn cumle_acgozlu(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
-        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
-        let c = Cumle::new(kelimeler);
+    /// Two-pass surface-restoring flexible Viterbi sentence disambiguation.
+    pub(crate) fn disambiguate_flexible(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words, DELTA_ASCII);
+        adaylar
+            .into_iter()
+            .zip(secilen)
+            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
+            .collect()
+    }
+
+    /// Disambiguates a pre-tokenized sentence using exact Viterbi decoding under `self.mode()`.
+    pub fn disambiguate(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        if self.mode.is_flexible() {
+            self.disambiguate_flexible(words)
+        } else {
+            self.disambiguate_strict(words)
+        }
+    }
+
+    /// Disambiguates a pre-tokenized sentence using left-to-right greedy decoding (strict mode;
+    /// primarily for ablation and speed/accuracy comparison against Viterbi).
+    pub fn disambiguate_greedy(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
+        let c = Cumle::new(words);
         let secilen = self.analysis_model.as_model().sec_acgozlu(&c, &adaylar);
         adaylar
             .into_iter()
@@ -213,92 +294,137 @@ impl Cozumleyici {
             .collect()
     }
 
-    /// Cümledeki her kelime için seçilen aday dizinini ve tüm aday listesini tek geçişte döndürür.
-    pub fn cumle_detay(
+    /// Returns `(selected_index, all_candidates)` per token for explicit strict/flexible mode.
+    pub(crate) fn disambiguate_detailed_with_flex(
         &self,
-        kelimeler: &[&str],
-        esnek: bool,
-    ) -> Vec<(Option<usize>, Vec<Analiz>)> {
-        if esnek {
-            let (adaylar, _, _, secilen) = self.esnek_cumle_coz(kelimeler, DELTA_ASCII);
+        words: &[&str],
+        flexible: bool,
+    ) -> Vec<(Option<usize>, Vec<Analysis>)> {
+        if flexible {
+            let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words, DELTA_ASCII);
             secilen.into_iter().zip(adaylar).collect()
         } else {
-            let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
-            let c = Cumle::new(kelimeler);
+            let adaylar: Vec<Vec<Analysis>> =
+                words.iter().map(|w| self.analyze_strict(w)).collect();
+            let c = Cumle::new(words);
             let secilen = self.analysis_model.as_model().sec(&c, &adaylar);
             secilen.into_iter().zip(adaylar).collect()
         }
     }
 
-    /// ASCII/klavye katlamalı esnek cümle çözümlemesi: önce normal `cozumle` adaylarına bakar;
-    /// boşsa ya da girdi Türkçe harf içermiyorsa `cozumle_ascii` adaylarını da aday havuzuna
-    /// katarak aday-bazlı onarılmış Türkçe yüzey bağlamıyla belirsizliği giderir
-    /// (`"yeni gozluk aldi."` → `gözlük`, `"is sagligi"` → `iş`, `"Onlarin kitabini aldi."` → `P3sg`).
-    pub fn cumle_esnek(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
-        let (adaylar, _, _, secilen) = self.esnek_cumle_coz(kelimeler, DELTA_ASCII);
-        adaylar
-            .into_iter()
-            .zip(secilen)
-            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
-            .collect()
+    /// Disambiguates a sentence and returns `(selected_index, all_candidates)` for every token in
+    /// a single pass under `self.mode()`.
+    pub fn disambiguate_detailed(&self, words: &[&str]) -> Vec<(Option<usize>, Vec<Analysis>)> {
+        self.disambiguate_detailed_with_flex(words, self.mode.is_flexible())
     }
 
-    /// Cümledeki her kelimenin bağlamsal olarak seçilmiş yapım-koruyan gövdesi.
-    pub fn cumle_govde(&self, kelimeler: &[&str]) -> Vec<Option<String>> {
-        self.cumle(kelimeler)
-            .into_iter()
-            .map(|o| o.map(|a| a.govde()))
-            .collect()
+    /// Segments `text` into sentences and tokens, disambiguating each sentence under `self.mode()`.
+    ///
+    /// When the `ud` feature is enabled, each [`Token`] is also populated with its UD `lemma` and
+    /// `upos` tag.
+    pub fn analyze_text(&self, text: &str) -> Vec<Vec<Token>> {
+        let mut sentences_out = Vec::new();
+        for (_sentence, spans) in sentence_spans(text) {
+            let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
+            #[cfg(feature = "ud")]
+            let tokens = {
+                let readings = self.disambiguate_full(&surfaces);
+                spans
+                    .into_iter()
+                    .zip(readings)
+                    .map(|(span, reading)| Token {
+                        text: span.text.to_string(),
+                        start: span.start,
+                        end: span.end,
+                        kind: span.kind,
+                        analysis: reading.analysis,
+                        lemma: reading.lemma.map(|l| l.root),
+                        upos: reading.upos,
+                    })
+                    .collect()
+            };
+            #[cfg(not(feature = "ud"))]
+            let tokens = {
+                let analyses = self.disambiguate(&surfaces);
+                spans
+                    .into_iter()
+                    .zip(analyses)
+                    .map(|(span, analysis)| Token {
+                        text: span.text.to_string(),
+                        start: span.start,
+                        end: span.end,
+                        kind: span.kind,
+                        analysis,
+                    })
+                    .collect()
+            };
+            sentences_out.push(tokens);
+        }
+        sentences_out
     }
 
-    /// ASCII hoşgörülü cümle çözümlemesiyle her kelimenin yapım-koruyan gövdesi.
-    pub fn cumle_govde_esnek(&self, kelimeler: &[&str]) -> Vec<Option<String>> {
-        self.cumle_esnek(kelimeler)
-            .into_iter()
-            .map(|o| o.map(|a| a.govde()))
-            .collect()
-    }
-
-    /// Tek kelimenin en olası en derin sözlük kökü; çözülemezse `yedek_arama_koku`.
-    pub fn kok(&self, kelime: &str) -> String {
-        self.cumle(&[kelime])
+    /// Returns the most likely deep dictionary root of `word` under `self.mode()`, falling back to
+    /// [`fallback_root`] when unanalyzable.
+    pub fn root(&self, word: &str) -> String {
+        self.disambiguate(&[word])
             .into_iter()
             .next()
             .flatten()
-            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
+            .map_or_else(|| fallback_root(word), |a| a.root)
     }
 
-    /// Tek kelimenin ASCII hoşgörülü en derin sözlük kökü; çözülemezse `yedek_arama_koku`.
-    pub fn kok_esnek(&self, kelime: &str) -> String {
-        self.cumle_esnek(&[kelime])
+    /// Returns the most likely derivation-preserving stem of `word` under `self.mode()`, falling
+    /// back to [`fallback_root`] when unanalyzable.
+    pub fn stem(&self, word: &str) -> String {
+        self.disambiguate(&[word])
             .into_iter()
             .next()
             .flatten()
-            .map_or_else(|| yedek_arama_koku(kelime), |a| a.kok)
+            .map_or_else(|| fallback_root(word), |a| a.stem())
     }
 
-    /// Tek kelimenin en olası yapım-koruyan gövdesi; çözülemezse `yedek_arama_koku`.
-    pub fn govde(&self, kelime: &str) -> String {
-        self.cumle(&[kelime])
-            .into_iter()
-            .next()
-            .flatten()
-            .map_or_else(|| yedek_arama_koku(kelime), |a| a.govde())
+    pub(crate) fn search_terms_with_flex(
+        &self,
+        text: &str,
+        flexible: bool,
+        transform: impl Fn(Analysis) -> String,
+    ) -> Vec<String> {
+        let mut terms = Vec::new();
+        for (_sentence, spans) in sentence_spans(text) {
+            let surfaces: Vec<&str> = spans.iter().map(|p| p.text).collect();
+            let chosen = if flexible {
+                self.disambiguate_flexible(&surfaces)
+            } else {
+                self.disambiguate_strict(&surfaces)
+            };
+            for (span, item) in spans.into_iter().zip(chosen) {
+                if !matches!(span.kind, SpanKind::Word | SpanKind::Number) {
+                    continue;
+                }
+                match item {
+                    Some(a) => terms.push(transform(a)),
+                    None => terms.push(fallback_root(span.text)),
+                }
+            }
+        }
+        terms
     }
 
-    /// Tek kelimenin ASCII hoşgörülü yapım-koruyan gövdesi; çözülemezse `yedek_arama_koku`.
-    pub fn govde_esnek(&self, kelime: &str) -> String {
-        self.cumle_esnek(&[kelime])
-            .into_iter()
-            .next()
-            .flatten()
-            .map_or_else(|| yedek_arama_koku(kelime), |a| a.govde())
+    /// Returns contextual search roots for all word and number tokens in `text` under `self.mode()`.
+    pub fn search_roots(&self, text: &str) -> Vec<String> {
+        self.search_terms_with_flex(text, self.mode.is_flexible(), |a| a.root)
+    }
+
+    /// Returns contextual derivation-preserving search stems for all word and number tokens in
+    /// `text` under `self.mode()`.
+    pub fn search_stems(&self, text: &str) -> Vec<String> {
+        self.search_terms_with_flex(text, self.mode.is_flexible(), |a| a.stem())
     }
 
     /// Generates all grammatically valid surface realizations of `(root, pos)` inflected or
     /// derived with `morphemes`, verified by the exact same CSR automaton and phonology rules
-    /// used by `cozumle()`.
-    pub fn generate(&self, root: &str, pos: Tur, morphemes: &[EkId]) -> Result<Vec<String>> {
+    /// used by [`Self::analyze`].
+    pub fn generate(&self, root: &str, pos: Pos, morphemes: &[MorphemeId]) -> Result<Vec<String>> {
         generate_forms(self.lexicon_view(), root, pos, morphemes)
     }
 
@@ -310,70 +436,30 @@ impl Cozumleyici {
         attach_suffix(self.lexicon_view(), word, spec)
     }
 
-    fn arama_terimleri(
-        &self,
-        metin: &str,
-        esnek: bool,
-        donustur: impl Fn(Analiz) -> String,
-    ) -> Vec<String> {
-        let mut terimler = Vec::new();
-        for (_cumle, parca_listesi) in cumle_parcalari(metin) {
-            let yuzeyler: Vec<&str> = parca_listesi.iter().map(|p| p.metin).collect();
-            let secimler = if esnek {
-                self.cumle_esnek(&yuzeyler)
-            } else {
-                self.cumle(&yuzeyler)
-            };
-            for (parca, secim) in parca_listesi.into_iter().zip(secimler) {
-                if !matches!(parca.tur, ParcaTuru::Kelime | ParcaTuru::Sayi) {
-                    continue;
-                }
-                match secim {
-                    Some(a) => terimler.push(donustur(a)),
-                    None => terimler.push(yedek_arama_koku(parca.metin)),
-                }
-            }
-        }
-        terimler
+    /// Generates rule-based UD lemma candidates for `word` (every parse root, every derivational
+    /// prefix with `ğ -> k` restoration, `mi` for question particles, and the normalized word).
+    pub fn lemma_candidates(&self, word: &str) -> Vec<Analysis> {
+        lemma_adaylari(word, &self.analyze_strict(word))
     }
 
-    /// Metindeki tüm kelime ve sayı parçalarının bağlamsal arama köklerini döndürür.
-    pub fn arama_kokleri(&self, metin: &str, esnek: bool) -> Vec<String> {
-        self.arama_terimleri(metin, esnek, |a| a.kok)
-    }
-
-    /// Metindeki tüm kelime ve sayı parçalarının bağlamsal yapım-koruyan arama gövdelerini döndürür.
-    pub fn arama_govdeleri(&self, metin: &str, esnek: bool) -> Vec<String> {
-        self.arama_terimleri(metin, esnek, |a| a.govde())
-    }
-
-    /// Cümledeki her kelimenin UD tarzı lemması (sözlükleşmiş biçim: `tarafından`, `artış`,
-    /// `gerçekleş`); seçilen adayın `kok` alanı lemmadır. Bilinmeyen kelimenin lemması kendisidir.
-    /// Model UD BOUN/Kenet/Penn eğitim bölümlerinden eğitilmiştir (`data/lemma.kkm1`, CC BY-SA 4.0).
+    /// Selects the most likely UD-style lexicalized lemma per token in a sentence (`data/lemma.kkm1`,
+    /// CC BY-SA 4.0). The chosen candidate's `root` field holds the UD lemma.
     #[cfg(feature = "ud")]
-    pub fn cumle_lemma(&self, kelimeler: &[&str]) -> Vec<Option<Analiz>> {
-        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.lemma_adaylari(w)).collect();
+    pub fn disambiguate_lemma(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.lemma_candidates(w)).collect();
         crate::ud::lemma::cumle_lemma(
-            kelimeler,
+            words,
             adaylar,
             self.lexicon_view(),
             self.lemma_model.as_model(),
         )
     }
 
-    /// Lemma adayları: her çözümlemenin kökü, her türev ekinde kalan önek (sözlük biçimiyle,
-    /// mezarlığ → mezarlık), soru ekinde `mi` ve noktalama dışındaki kelimenin kendisi/gövdesi.
-    pub fn lemma_adaylari(&self, kelime: &str) -> Vec<Analiz> {
-        lemma_adaylari(kelime, &self.cozumle(kelime))
-    }
-
-    /// Kök, lemma ve UPOS birlikte; kelimeler bir kez çözümlenir. `analiz`, kök modelinin seçtiği
-    /// kökün UPOS'la uyumlu okumasıdır (`kısa`: ADJ ise sıfat; `eskimiş`: ADJ ise sıfat-fiil).
     #[cfg(feature = "ud")]
-    pub fn cumle_tam(&self, kelimeler: &[&str]) -> Vec<Okuma> {
-        let adaylar: Vec<Vec<Analiz>> = kelimeler.iter().map(|w| self.cozumle(w)).collect();
+    pub(crate) fn disambiguate_full_strict(&self, words: &[&str]) -> Vec<Reading> {
+        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
         crate::ud::upos::cumle_tam_sec(
-            kelimeler,
+            words,
             adaylar,
             self.lexicon_view(),
             self.analysis_model.as_model(),
@@ -382,13 +468,11 @@ impl Cozumleyici {
         )
     }
 
-    /// ASCII/klavye katlamalı metin için Türkçe yüzey bağlamı onarılmış tam cümle çözümlemesi:
-    /// kök (`analiz`), UD tarzı `lemma` ve `upos` birlikte döner.
     #[cfg(feature = "ud")]
-    pub fn cumle_tam_esnek(&self, kelimeler: &[&str]) -> Vec<Okuma> {
+    pub(crate) fn disambiguate_full_flexible(&self, words: &[&str]) -> Vec<Reading> {
         let lex = self.lexicon_view();
-        let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(kelimeler, DELTA_ASCII);
-        let uyumlu_adaylar: Vec<Vec<Analiz>> = (0..kelimeler.len())
+        let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(words, DELTA_ASCII);
+        let uyumlu_adaylar: Vec<Vec<Analysis>> = (0..words.len())
             .map(|i| {
                 if !ascii_onarildi[i] {
                     adaylar[i].clone()
@@ -396,7 +480,7 @@ impl Cozumleyici {
                     let hedef = yuzeyler[i].as_ref();
                     adaylar[i]
                         .iter()
-                        .filter(|a| crate::normalize::analiz_yuzeyi(lex, kelimeler[i], a) == hedef)
+                        .filter(|a| crate::normalize::analiz_yuzeyi(lex, words[i], a) == hedef)
                         .cloned()
                         .collect()
                 }
@@ -414,55 +498,37 @@ impl Cozumleyici {
         )
     }
 
-    /// Cümledeki her token'ın UD evrensel sözcük türü (`secim::UPOS`).
+    /// Jointly predicts UPOS-aligned morphological analysis, UD lemma, and [`UposTag`] for every
+    /// token in `words` under `self.mode()` (`data/lemma.kkm1` + `data/upos.kkm1`, CC BY-SA 4.0).
     #[cfg(feature = "ud")]
-    pub fn cumle_upos(&self, kelimeler: &[&str]) -> Vec<&'static str> {
-        self.cumle_tam(kelimeler)
+    pub fn disambiguate_full(&self, words: &[&str]) -> Vec<Reading> {
+        if self.mode.is_flexible() {
+            self.disambiguate_full_flexible(words)
+        } else {
+            self.disambiguate_full_strict(words)
+        }
+    }
+
+    /// Predicts Universal Dependencies [`UposTag`] tags for every token in `words` under `self.mode()`.
+    #[cfg(feature = "ud")]
+    pub fn disambiguate_upos(&self, words: &[&str]) -> Vec<UposTag> {
+        self.disambiguate_full(words)
             .into_iter()
-            .map(|o| o.upos)
+            .map(|r| r.upos)
             .collect()
     }
 
-    #[inline]
-    pub fn kok_sayisi(&self) -> usize {
-        self.lexicon_view().root_count()
+    /// Analyzes a batch of words in parallel across Rayon's thread pool under `self.mode()`.
+    #[cfg(feature = "rayon")]
+    pub fn analyze_batch_par(&self, words: &[&str]) -> Vec<Vec<Analysis>> {
+        words.par_iter().map(|w| self.analyze(w)).collect()
     }
 
-    #[inline]
-    pub fn root_count(&self) -> usize {
-        self.kok_sayisi()
-    }
-
-    /// Analyzes a single word under an explicit [`AnalysisMode`].
-    pub fn analyze_with_mode(&self, kelime: &str, mode: AnalysisMode) -> Vec<Analiz> {
-        match mode {
-            AnalysisMode::Strict => self.cozumle(kelime),
-            AnalysisMode::Flexible | AnalysisMode::Informal => self.cozumle_ascii(kelime),
-        }
-    }
-
-    /// Kelimenin olası bütün çözümlemeleri; çözülemezse boş.
-    pub fn cozumle(&self, kelime: &str) -> Vec<Analiz> {
-        if kelime.len() > AZAMI_KELIME_BAYT {
-            return Vec::new();
-        }
-        let lex = self.lexicon_view();
-        let key = self.cache_key(AnalysisMode::Strict);
-        self.cache
-            .lookup_or_compute(key, kelime, || analyze_uncached::<ExactPolicy>(lex, kelime))
-    }
-
-    /// Türkçe harflerin ASCII karşılıklarıyla yazıldığı girdileri (`"isiktan"`, `"gonlumuzden"`,
-    /// `"kitabini"`) $2^k$ dallanma yapmadan `KKL1` ASCII tablosu ve morfotaktik ünlü/ünsüz
-    /// uyumu doğrulamasıyla çözümler.
-    pub fn cozumle_ascii(&self, kelime: &str) -> Vec<Analiz> {
-        if kelime.len() > AZAMI_KELIME_BAYT {
-            return Vec::new();
-        }
-        let lex = self.lexicon_view();
-        let key = self.cache_key(AnalysisMode::Flexible);
-        self.cache
-            .lookup_or_compute(key, kelime, || analyze_uncached::<AsciiPolicy>(lex, kelime))
+    /// Tokenizes and disambiguates a batch of documents in parallel across Rayon's thread pool
+    /// under `self.mode()`.
+    #[cfg(feature = "rayon")]
+    pub fn analyze_text_batch_par(&self, texts: &[&str]) -> Vec<Vec<Vec<Token>>> {
+        texts.par_iter().map(|t| self.analyze_text(t)).collect()
     }
 }
 
@@ -471,39 +537,50 @@ mod testler {
     use super::fallback::YEDEK_ARAMA_EKLERI;
     use super::*;
     use crate::error::KokekError;
-    use crate::lexicon::Tur;
     use crate::normalize::adaylardan_yuzey;
+    use crate::tr::{AnalizTrExt, CozumleyiciTrExt};
+    use crate::types::{Pos, UposTag};
     use crate::ud::upos_uyumlu_sec;
 
     #[test]
     fn upos_hizalama_son_tur_ve_secim_koruma() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
-        // "Eskimiş ayakkabıyı attı." cümlesinde kök modeli Narr seçse bile UPOS == "ADJ" iken
-        // sıfat-fiil (NarrPart, son_tur == Sifat) okumasına geçilmeli.
+        // "Eskimiş ayakkabıyı attı." cümlesinde kök modeli Narr seçse bile UPOS == ADJ iken
+        // sıfat-fiil (NarrPart, derived_pos == Adjective) okumasına geçilmeli.
         let secilen = c
-            .cumle(&["Eskimiş", "ayakkabıyı", "attı", "."])
+            .disambiguate(&["Eskimiş", "ayakkabıyı", "attı", "."])
             .into_iter()
             .next()
             .flatten()
             .unwrap();
-        let adaylar = c.cozumle("Eskimiş");
-        let sifat_okuma = upos_uyumlu_sec(secilen.clone(), adaylar.clone(), "ADJ");
-        assert_eq!(sifat_okuma.son_tur(), Tur::Sifat);
-        assert!(sifat_okuma.ekler.iter().any(|e| e.kimlik == "NarrPart"));
+        let adaylar = c.analyze("Eskimiş");
+        let sifat_okuma = upos_uyumlu_sec(secilen.clone(), adaylar.clone(), UposTag::Adj);
+        assert_eq!(sifat_okuma.derived_pos(), Pos::Adjective);
+        assert!(
+            sifat_okuma
+                .morphemes
+                .iter()
+                .any(|e| e.id == MorphemeId::NarrPart)
+        );
 
-        let fiil_okuma = upos_uyumlu_sec(sifat_okuma, adaylar, "VERB");
-        assert_eq!(fiil_okuma.son_tur(), Tur::Fiil);
-        assert!(fiil_okuma.ekler.iter().any(|e| e.kimlik == "Narr"));
+        let fiil_okuma = upos_uyumlu_sec(sifat_okuma, adaylar, UposTag::Verb);
+        assert_eq!(fiil_okuma.derived_pos(), Pos::Verb);
+        assert!(
+            fiil_okuma
+                .morphemes
+                .iter()
+                .any(|e| e.id == MorphemeId::Narr)
+        );
 
         // Seçilen aday zaten UPOS ile uyumluysa iç ek ayrımı (P3sg vs P2sg) korunmalı.
-        let kitap_adaylari = c.cozumle("kitabını");
+        let kitap_adaylari = c.analyze("kitabını");
         let p3 = kitap_adaylari
             .iter()
-            .find(|a| a.kok == "kitap" && a.ekler.iter().any(|e| e.kimlik == "P3sg"))
+            .find(|a| a.root == "kitap" && a.morphemes.iter().any(|e| e.id == MorphemeId::P3sg))
             .unwrap()
             .clone();
-        let korunan = upos_uyumlu_sec(p3.clone(), kitap_adaylari, "NOUN");
+        let korunan = upos_uyumlu_sec(p3.clone(), kitap_adaylari, UposTag::Noun);
         assert_eq!(korunan, p3);
     }
 
@@ -516,7 +593,7 @@ mod testler {
             "YEDEK_ARAMA_EKLERI en uzundan en kısaya sıralı olmalı"
         );
 
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
         for (girdi, beklenen) in [
             ("gozluk", "gözlük"),
             ("aldi", "aldı"),
@@ -549,7 +626,7 @@ mod testler {
 
     #[test]
     fn yapim_koruyan_govde_ornekleri() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
         for (kelime, beklenen_govde) in [
             ("gözlükler", "gözlük"),
             ("gözlüğüm", "gözlük"),
@@ -571,20 +648,21 @@ mod testler {
             ("affedici", "affedici"),
             ("ayırıcı", "ayırıcı"),
         ] {
-            assert_eq!(c.govde(kelime), beklenen_govde, "{kelime} gövde hatası");
+            assert_eq!(c.stem(kelime), beklenen_govde, "{kelime} gövde hatası");
         }
-        assert_eq!(c.govde_esnek("gozlugum"), "gözlük");
-        assert_eq!(c.govde_esnek("bakanligin"), "bakanlık");
-        assert_eq!(c.govde_esnek("kulakligim"), "kulaklık");
+        let flex = c.with_mode(AnalysisMode::Flexible);
+        assert_eq!(flex.stem("gozlugum"), "gözlük");
+        assert_eq!(flex.stem("bakanligin"), "bakanlık");
+        assert_eq!(flex.stem("kulakligim"), "kulaklık");
         assert_eq!(
-            c.arama_govdeleri("Yeni gözlükler ve kulaklığım önemlidir.", false),
+            c.search_stems("Yeni gözlükler ve kulaklığım önemlidir."),
             ["yeni", "gözlük", "ve", "kulaklık", "önemli"]
         );
     }
 
     #[test]
     fn denetci_kenar_durumlari_ve_onbellek() {
-        let mut c = Cozumleyici::new();
+        let mut c = Analyzer::new();
 
         // Hata 1: Kesme + ASCII sözlük kökleri
         for (girdi, beklenen_kok) in [
@@ -608,7 +686,7 @@ mod testler {
         // Hata 2: Gerçek OOV kesmeli ASCII özel isimler
         assert_eq!(c.kok_esnek("Karabayindir'dan"), "karabayindir");
         assert_eq!(c.kok_esnek("karabayindir'dan"), "karabayindir");
-        assert_eq!(c.kok("Mordasov'dakiler"), "mordasov");
+        assert_eq!(c.root("Mordasov'dakiler"), "mordasov");
 
         // Hata 3: Sayılar ve sıra sayılarında ASCII ek çözümleme
         for (girdi, beklenen_kok) in [
@@ -634,13 +712,13 @@ mod testler {
         assert_eq!(
             c.cumle_esnek(&["Toplum", "ahlakin", "temelidir", "."])[1]
                 .as_ref()
-                .map(|a| a.kok.as_str()),
+                .map(|a| a.root.as_str()),
             Some("ahlak")
         );
         assert_eq!(
             c.cumle_esnek(&["Her", "insanin", "hakki", "var", "."])[1]
                 .as_ref()
-                .map(|a| a.kok.as_str()),
+                .map(|a| a.root.as_str()),
             Some("insan")
         );
 
@@ -654,32 +732,28 @@ mod testler {
             ("Angular", "angular"),
             ("Angular'da", "angular"),
         ] {
-            assert_eq!(
-                yedek_arama_koku(girdi),
-                beklenen,
-                "{girdi} yedek kök hatası"
-            );
+            assert_eq!(fallback_root(girdi), beklenen, "{girdi} yedek kök hatası");
         }
 
-        assert!(c.cozumle("finteklerden").is_empty());
+        assert!(c.analyze("finteklerden").is_empty());
         assert_eq!(c.sozluk_ekle("fintek\nKur’an-ı [P:Prop]"), 2);
-        assert_eq!(c.kok("finteklerden"), "fintek");
-        assert_eq!(c.govde("fintekçilikten"), "fintekçilik");
+        assert_eq!(c.root("finteklerden"), "fintek");
+        assert_eq!(c.stem("fintekçilikten"), "fintekçilik");
     }
 
     #[test]
     fn kisa_kelime_ascii_es_sesli_ve_iki_gecisli_secim() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Aday havuzu: sıfır Türkçe harfli girdilerde kısa ASCII kelimeler artık Türkçe karşılıklarını içerir.
         let detay_is = c.cumle_detay(&["is", "sagligi", "ve", "guvenligi"], true);
         assert!(
-            detay_is[0].1.iter().any(|a| a.kok == "iş"),
+            detay_is[0].1.iter().any(|a| a.root == "iş"),
             "\"is\" adaylarında \"iş\" bulunmalı"
         );
         let detay_yasayan = c.cumle_detay(&["yasayan"], true);
         assert!(
-            detay_yasayan[0].1.iter().any(|a| a.kok == "yaşa"),
+            detay_yasayan[0].1.iter().any(|a| a.root == "yaşa"),
             "\"yasayan\" adaylarında \"yaşa\" bulunmalı"
         );
         let detay_unlu = c.cumle_detay(&["unlu"], true);
@@ -687,12 +761,12 @@ mod testler {
             detay_unlu[0]
                 .1
                 .iter()
-                .any(|a| a.kok == "ün" && a.govde() == "ünlü"),
+                .any(|a| a.root == "ün" && a.stem() == "ünlü"),
             "\"unlu\" adaylarında \"ünlü\" bulunmalı"
         );
         let detay_oldu = c.cumle_detay(&["Dedem", "gecen", "yil", "oldu", "."], true);
         assert!(
-            detay_oldu[3].1.iter().any(|a| a.kok == "öl"),
+            detay_oldu[3].1.iter().any(|a| a.root == "öl"),
             "\"oldu\" adaylarında \"öl\" bulunmalı"
         );
 
@@ -700,7 +774,7 @@ mod testler {
         let urun: Vec<String> = c
             .cumle_esnek(&["yeni", "urun", "fiyatlari"])
             .into_iter()
-            .map(|o| o.unwrap().kok)
+            .map(|o| o.unwrap().root)
             .collect();
         assert_eq!(urun, ["yeni", "ürün", "fiyat"]);
 
@@ -709,32 +783,32 @@ mod testler {
 
         // Durum 1 (cümlede açık Türkçe harf var): asimetrik koruma temiz Türkçe cümleyi bozmaz.
         let ali_oldu = c.cumle_esnek(&["Ali", "dün", "oldu", "."]);
-        assert_eq!(ali_oldu[2].as_ref().unwrap().kok, "ol");
+        assert_eq!(ali_oldu[2].as_ref().unwrap().root, "ol");
 
         // Çift geçişli yüzey güncellemesi: tam analiz (lemma + UPOS) disambigüe edilen yüzeyi görür.
         #[cfg(feature = "ud")]
         {
             let tam_urun = c.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"]);
-            assert_eq!(tam_urun[1].analiz.as_ref().unwrap().kok, "ürün");
-            assert_eq!(tam_urun[1].lemma.as_ref().unwrap().kok, "ürün");
-            assert_eq!(tam_urun[1].upos, "NOUN");
+            assert_eq!(tam_urun[1].analysis.as_ref().unwrap().root, "ürün");
+            assert_eq!(tam_urun[1].lemma.as_ref().unwrap().root, "ürün");
+            assert_eq!(tam_urun[1].upos, UposTag::Noun);
 
             let tam_is = c.cumle_tam_esnek(&["is", "sagligi", "ve", "guvenligi"]);
-            assert_eq!(tam_is[1].analiz.as_ref().unwrap().kok, "sağlık");
-            assert_eq!(tam_is[1].lemma.as_ref().unwrap().kok, "sağlık");
-            assert_eq!(tam_is[3].analiz.as_ref().unwrap().kok, "güvenlik");
-            assert_eq!(tam_is[3].lemma.as_ref().unwrap().kok, "güvenlik");
+            assert_eq!(tam_is[1].analysis.as_ref().unwrap().root, "sağlık");
+            assert_eq!(tam_is[1].lemma.as_ref().unwrap().root, "sağlık");
+            assert_eq!(tam_is[3].analysis.as_ref().unwrap().root, "güvenlik");
+            assert_eq!(tam_is[3].lemma.as_ref().unwrap().root, "güvenlik");
 
             // İki geçişli bağlam: Onlarin -> Onların (P3sg), Senin -> Senin (P2sg)
             let tam_onlar = c.cumle_tam_esnek(&["Onlarin", "yeni", "urun", "fiyatlari"]);
-            assert_eq!(tam_onlar[2].analiz.as_ref().unwrap().kok, "ürün");
-            assert_eq!(tam_onlar[2].upos, "NOUN");
+            assert_eq!(tam_onlar[2].analysis.as_ref().unwrap().root, "ürün");
+            assert_eq!(tam_onlar[2].upos, UposTag::Noun);
         }
     }
 
     #[test]
     fn match_policy_subset_circumflex_and_panic_freedom() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // ExactPolicy ⊆ AsciiPolicy for standard Turkish inputs (without circumflex suffix guard).
         for w in [
@@ -760,11 +834,11 @@ mod testler {
         }
 
         // #111: şapkalı harf ekte reddedilir, kökte kabul edilir.
-        assert!(!c.cozumle("hâlâ").iter().any(|a| a.bolutleme() == "hal+a"));
+        assert!(!c.analyze("hâlâ").iter().any(|a| a.bolutleme() == "hal+a"));
         assert!(
-            c.cozumle("kâğıdı")
+            c.analyze("kâğıdı")
                 .iter()
-                .any(|a| a.bolutleme() == "kağıt+ı")
+                .any(|a| a.segmentation() == "kağıt+ı")
         );
 
         // Keyfi / bozuk UTF-8 girdilerinde sıfır panik.
@@ -802,10 +876,10 @@ mod testler {
     #[test]
     fn clone_send_sync_and_o1_reset_dictionary() {
         fn assert_send_sync<T: Clone + Send + Sync + 'static>() {}
-        assert_send_sync::<Cozumleyici>();
+        assert_send_sync::<Analyzer>();
         assert_send_sync::<AnalyzerBuilder>();
 
-        let base = Cozumleyici::new();
+        let base = Analyzer::new();
         let base_roots = base.root_count();
         assert_eq!(base_roots, 66_770);
 
@@ -814,17 +888,17 @@ mod testler {
         assert_eq!(cloned.add_dictionary("fintek\nTogg [P:Prop]\n").unwrap(), 2);
         assert_eq!(cloned.root_count(), base_roots + 2);
         assert_eq!(base.root_count(), base_roots);
-        assert!(!cloned.cozumle("finteklerden").is_empty());
-        assert!(base.cozumle("finteklerden").is_empty());
+        assert!(!cloned.analyze("finteklerden").is_empty());
+        assert!(base.analyze("finteklerden").is_empty());
 
         // O(1) reset_dictionary clears overlay and immediately invalidates cache.
         cloned.reset_dictionary();
         assert_eq!(cloned.root_count(), base_roots);
-        assert!(cloned.cozumle("finteklerden").is_empty());
+        assert!(cloned.analyze("finteklerden").is_empty());
 
         // Concurrent lock-free reads across threads.
         let shared = Arc::new(
-            Cozumleyici::builder()
+            Analyzer::builder()
                 .cache(CacheConfig::Bounded(64))
                 .add_dictionary("fintek\n")
                 .unwrap()
@@ -836,9 +910,9 @@ mod testler {
                 let a = Arc::clone(&shared);
                 std::thread::spawn(move || {
                     for _ in 0..32 {
-                        assert_eq!(a.kok("kitaplarımızdan"), "kitap");
-                        assert_eq!(a.kok("finteklerden"), "fintek");
-                        assert_eq!(a.govde("gözlüğüm"), "gözlük");
+                        assert_eq!(a.root("kitaplarımızdan"), "kitap");
+                        assert_eq!(a.root("finteklerden"), "fintek");
+                        assert_eq!(a.stem("gözlüğüm"), "gözlük");
                     }
                 })
             })
@@ -851,13 +925,13 @@ mod testler {
     #[test]
     fn analyzer_builder_modes_caches_and_overlay_stem_override() {
         // Strict malformed dictionary line fails fast in builder.
-        let err = Cozumleyici::builder().add_dictionary("bad [P:NotAPos]");
+        let err = Analyzer::builder().add_dictionary("bad [P:NotAPos]");
         assert!(matches!(
             err,
             Err(KokekError::InvalidDictionaryLine { line: 1, .. })
         ));
 
-        let expected = Cozumleyici::new().cozumle("kitaplarımızdan");
+        let expected = Analyzer::new().analyze("kitaplarımızdan");
         for cfg in [
             CacheConfig::Disabled,
             CacheConfig::ThreadLocal(0),
@@ -865,7 +939,7 @@ mod testler {
             CacheConfig::Bounded(0),
             CacheConfig::Bounded(64),
         ] {
-            let a = Cozumleyici::builder()
+            let a = Analyzer::builder()
                 .mode(AnalysisMode::Flexible)
                 .cache(cfg)
                 .build()
@@ -880,27 +954,29 @@ mod testler {
             assert_eq!(a.cozumle("kitaplarımızdan"), expected);
             // Cross-mode cache isolation on same word ("isik": strict empty, flexible finds "ışık").
             assert!(a.cozumle("isik").is_empty());
-            assert!(a.cozumle_ascii("isik").iter().any(|x| x.kok == "ışık"));
+            assert!(a.analyze("isik").iter().any(|x| x.root == "ışık"));
             assert!(a.cozumle("isik").is_empty());
             assert!(
                 a.analyze_with_mode("isik", AnalysisMode::Flexible)
                     .iter()
-                    .any(|x| x.kok == "ışık")
+                    .any(|x| x.root == "ışık")
             );
         }
 
-        // Overlay voicing root carries stem_override so Analiz::govde() works even detached.
-        let a = Cozumleyici::builder()
+        // Overlay voicing root carries stem_override so Analysis::stem() works even detached.
+        let a = Analyzer::builder()
             .add_dictionary("çörçilok [P:Noun; A:Voicing]\n")
             .unwrap()
             .build()
             .unwrap();
-        let parses = a.cozumle("çörçiloğumsular");
+        let parses = a.analyze("çörçiloğumsular");
         let hit = parses
             .iter()
-            .find(|p| p.kok == "çörçilok" && p.ekler.iter().any(|e| e.kimlik == "JustLike"))
+            .find(|p| {
+                p.root == "çörçilok" && p.morphemes.iter().any(|e| e.id == MorphemeId::JustLike)
+            })
             .expect("voicing overlay root should analyze with -ImsI");
-        assert_eq!(hit.govde(), "çörçiloğumsu");
+        assert_eq!(hit.stem(), "çörçiloğumsu");
     }
 
     #[test]
@@ -909,7 +985,7 @@ mod testler {
 
         // Rejects corrupt magic / checksum cleanly.
         assert!(matches!(
-            Cozumleyici::builder()
+            Analyzer::builder()
                 .with_lexicon_bytes(b"NOPE".to_vec())
                 .build(),
             Err(KokekError::TruncatedData { format: "KKL1", .. })
@@ -917,16 +993,16 @@ mod testler {
         let mut bad_crc = embedded_bytes.to_vec();
         bad_crc[500] ^= 0x55;
         assert!(matches!(
-            Cozumleyici::builder().with_lexicon_bytes(bad_crc).build(),
+            Analyzer::builder().with_lexicon_bytes(bad_crc).build(),
             Err(KokekError::CorruptChecksum { format: "KKL1", .. })
         ));
 
         // Valid custom bytes allocate a distinct base_lexicon_id >= 2 and never collide in ThreadLocal cache.
-        let default_a = Cozumleyici::builder()
+        let default_a = Analyzer::builder()
             .cache(CacheConfig::ThreadLocal(64))
             .build()
             .unwrap();
-        let mut custom_a = Cozumleyici::builder()
+        let mut custom_a = Analyzer::builder()
             .cache(CacheConfig::ThreadLocal(64))
             .with_lexicon_bytes(embedded_bytes.to_vec())
             .build()
@@ -935,13 +1011,13 @@ mod testler {
         assert_eq!(custom_a.add_dictionary("zorbak\n").unwrap(), 1);
 
         // Interleave same-thread ThreadLocal lookups on default vs custom+overlay analyzers.
-        assert!(default_a.cozumle("zorbaklar").is_empty());
-        assert!(!custom_a.cozumle("zorbaklar").is_empty());
-        assert!(default_a.cozumle("zorbaklar").is_empty());
-        assert!(!custom_a.cozumle("zorbaklar").is_empty());
+        assert!(default_a.analyze("zorbaklar").is_empty());
+        assert!(!custom_a.analyze("zorbaklar").is_empty());
+        assert!(default_a.analyze("zorbaklar").is_empty());
+        assert!(!custom_a.analyze("zorbaklar").is_empty());
 
         custom_a.reset_dictionary();
-        assert!(custom_a.cozumle("zorbaklar").is_empty());
+        assert!(custom_a.analyze("zorbaklar").is_empty());
     }
 
     fn recompute_kkm1_crc32(buf: &mut [u8]) {
@@ -960,7 +1036,7 @@ mod testler {
 
         // TruncatedData
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(b"KKM1".to_vec()),
+            Analyzer::builder().with_analysis_model_bytes(b"KKM1".to_vec()),
             Err(KokekError::TruncatedData { format: "KKM1", .. })
         ));
 
@@ -968,7 +1044,7 @@ mod testler {
         let mut bad_magic = secim_bytes.to_vec();
         bad_magic[0..4].copy_from_slice(b"NOPE");
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(bad_magic),
+            Analyzer::builder().with_analysis_model_bytes(bad_magic),
             Err(KokekError::InvalidMagic {
                 expected: [b'K', b'K', b'M', b'1'],
                 found: [b'N', b'O', b'P', b'E']
@@ -979,7 +1055,7 @@ mod testler {
         let mut bad_ver = secim_bytes.to_vec();
         bad_ver[4..6].copy_from_slice(&2u16.to_le_bytes());
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(bad_ver),
+            Analyzer::builder().with_analysis_model_bytes(bad_ver),
             Err(KokekError::UnsupportedVersion {
                 format: "KKM1",
                 found: 2,
@@ -991,7 +1067,7 @@ mod testler {
         let mut bad_crc = secim_bytes.to_vec();
         bad_crc[1024] ^= 0xA5;
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(bad_crc),
+            Analyzer::builder().with_analysis_model_bytes(bad_crc),
             Err(KokekError::CorruptChecksum { format: "KKM1", .. })
         ));
 
@@ -1000,7 +1076,7 @@ mod testler {
         bad_schema[8] ^= 0x01;
         recompute_kkm1_crc32(&mut bad_schema);
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(bad_schema),
+            Analyzer::builder().with_analysis_model_bytes(bad_schema),
             Err(KokekError::SchemaMismatch { model: "secim", .. })
         ));
 
@@ -1009,7 +1085,7 @@ mod testler {
         bad_kind[6] = 2;
         recompute_kkm1_crc32(&mut bad_kind);
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(bad_kind),
+            Analyzer::builder().with_analysis_model_bytes(bad_kind),
             Err(KokekError::ModelKindMismatch {
                 expected: 1,
                 found: 2
@@ -1021,27 +1097,27 @@ mod testler {
         bad_scale[16..20].copy_from_slice(&0.0f32.to_le_bytes());
         recompute_kkm1_crc32(&mut bad_scale);
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(bad_scale),
+            Analyzer::builder().with_analysis_model_bytes(bad_scale),
             Err(KokekError::InvalidLayout { format: "KKM1", .. })
         ));
 
         // Happy path: both borrowed &'static [u8] and owned Vec<u8> match default analyzer exactly.
-        let default_a = Cozumleyici::new();
-        let borrowed_a = Cozumleyici::builder()
+        let default_a = Analyzer::new();
+        let borrowed_a = Analyzer::builder()
             .with_analysis_model_bytes(secim_bytes)
             .unwrap()
             .build()
             .unwrap();
-        let owned_a = Cozumleyici::builder()
+        let owned_a = Analyzer::builder()
             .with_analysis_model_bytes(secim_bytes.to_vec())
             .unwrap()
             .build()
             .unwrap();
 
         let sentence = &["Sen", "Ali'nin", "kitabını", "aldın", "."];
-        let expected = default_a.cumle(sentence);
-        assert_eq!(borrowed_a.cumle(sentence), expected);
-        assert_eq!(owned_a.cumle(sentence), expected);
+        let expected = default_a.disambiguate(sentence);
+        assert_eq!(borrowed_a.disambiguate(sentence), expected);
+        assert_eq!(owned_a.disambiguate(sentence), expected);
         assert_eq!(
             owned_a.cumle_esnek(&["yeni", "urun", "fiyatlari"]),
             default_a.cumle_esnek(&["yeni", "urun", "fiyatlari"])
@@ -1073,21 +1149,21 @@ mod testler {
 
         // Swapped model kinds rejected with typed ModelKindMismatch.
         assert!(matches!(
-            Cozumleyici::builder().with_lemma_model_bytes(secim_bytes),
+            Analyzer::builder().with_lemma_model_bytes(secim_bytes),
             Err(KokekError::ModelKindMismatch {
                 expected: 2,
                 found: 1
             })
         ));
         assert!(matches!(
-            Cozumleyici::builder().with_upos_model_bytes(lemma_bytes),
+            Analyzer::builder().with_upos_model_bytes(lemma_bytes),
             Err(KokekError::ModelKindMismatch {
                 expected: 3,
                 found: 2
             })
         ));
         assert!(matches!(
-            Cozumleyici::builder().with_analysis_model_bytes(upos_bytes),
+            Analyzer::builder().with_analysis_model_bytes(upos_bytes),
             Err(KokekError::ModelKindMismatch {
                 expected: 1,
                 found: 3
@@ -1098,7 +1174,7 @@ mod testler {
         let mut bad_lemma_crc = lemma_bytes.to_vec();
         bad_lemma_crc[2048] ^= 0x3C;
         assert!(matches!(
-            Cozumleyici::builder().with_lemma_model_bytes(bad_lemma_crc),
+            Analyzer::builder().with_lemma_model_bytes(bad_lemma_crc),
             Err(KokekError::CorruptChecksum { format: "KKM1", .. })
         ));
 
@@ -1106,14 +1182,14 @@ mod testler {
         bad_lemma_schema[8] ^= 0x04;
         recompute_kkm1_crc32(&mut bad_lemma_schema);
         assert!(matches!(
-            Cozumleyici::builder().with_lemma_model_bytes(bad_lemma_schema),
+            Analyzer::builder().with_lemma_model_bytes(bad_lemma_schema),
             Err(KokekError::SchemaMismatch { model: "lemma", .. })
         ));
 
         let mut bad_upos_crc = upos_bytes.to_vec();
         bad_upos_crc[2048] ^= 0x7E;
         assert!(matches!(
-            Cozumleyici::builder().with_upos_model_bytes(bad_upos_crc),
+            Analyzer::builder().with_upos_model_bytes(bad_upos_crc),
             Err(KokekError::CorruptChecksum { format: "KKM1", .. })
         ));
 
@@ -1121,13 +1197,13 @@ mod testler {
         bad_upos_schema[8] ^= 0x08;
         recompute_kkm1_crc32(&mut bad_upos_schema);
         assert!(matches!(
-            Cozumleyici::builder().with_upos_model_bytes(bad_upos_schema),
+            Analyzer::builder().with_upos_model_bytes(bad_upos_schema),
             Err(KokekError::SchemaMismatch { model: "upos", .. })
         ));
 
         // Happy path: full custom analysis + lemma + upos analyzer matches default identically.
-        let default_a = Cozumleyici::new();
-        let custom_a = Cozumleyici::builder()
+        let default_a = Analyzer::new();
+        let custom_a = Analyzer::builder()
             .with_analysis_model_bytes(secim_bytes.to_vec())
             .unwrap()
             .with_lemma_model_bytes(lemma_bytes.to_vec())
@@ -1146,13 +1222,155 @@ mod testler {
             ".",
         ];
         assert_eq!(
-            custom_a.cumle_lemma(sentence),
-            default_a.cumle_lemma(sentence)
+            custom_a.disambiguate_lemma(sentence),
+            default_a.disambiguate_lemma(sentence)
         );
-        assert_eq!(custom_a.cumle_tam(sentence), default_a.cumle_tam(sentence));
+        assert_eq!(
+            custom_a.disambiguate_full(sentence),
+            default_a.disambiguate_full(sentence)
+        );
         assert_eq!(
             custom_a.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"]),
             default_a.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"])
         );
+    }
+
+    #[test]
+    fn english_primary_api_and_tr_compat_parity() {
+        let strict = Analyzer::new();
+        let flex = strict.with_mode(AnalysisMode::Flexible);
+
+        // Pos & SpanKind canonical English vs legacy Turkish strings.
+        assert_eq!(Pos::Noun.as_str(), "Noun");
+        assert_eq!(Pos::Noun.as_tr_str(), "Isim");
+        assert_eq!(Pos::ProperNoun.as_str(), "ProperNoun");
+        assert_eq!(Pos::ProperNoun.as_tr_str(), "Ozel");
+        assert_eq!(Pos::Abbreviation.as_str(), "Abbreviation");
+        assert_eq!(Pos::Abbreviation.as_tr_str(), "Kisa");
+        assert_eq!(SpanKind::Word.as_str(), "word");
+        assert_eq!(SpanKind::Word.as_tr_str(), "kelime");
+        assert_eq!(SpanKind::Number.as_str(), "number");
+        assert_eq!(SpanKind::Number.as_tr_str(), "sayi");
+        assert_eq!(SpanKind::Punctuation.as_str(), "punctuation");
+        assert_eq!(SpanKind::Punctuation.as_tr_str(), "noktalama");
+        assert_eq!(SpanKind::Address.as_str(), "address");
+        assert_eq!(SpanKind::Address.as_tr_str(), "adres");
+
+        // UposTag roundtrip.
+        for idx in 0..17 {
+            let tag = UposTag::from_index(idx).unwrap();
+            assert_eq!(UposTag::parse(tag.as_str()), Some(tag));
+            assert_eq!(tag.as_str(), crate::disambig::UPOS[idx]);
+        }
+        assert_eq!(UposTag::from_index(17), None);
+
+        // analyze_text end-to-end (Strict & Flexible).
+        let docs = strict.analyze_text("Ali kitabını aldı. Gözlüğüm burada!");
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0][1].text, "kitabını");
+        assert_eq!(docs[0][1].kind, SpanKind::Word);
+        assert_eq!(docs[0][1].analysis.as_ref().unwrap().root, "kitap");
+        assert_eq!(docs[1][0].analysis.as_ref().unwrap().stem(), "gözlük");
+        #[cfg(feature = "ud")]
+        {
+            assert_eq!(docs[0][1].upos, UposTag::Noun);
+            assert_eq!(docs[0][1].lemma.as_deref(), Some("kitap"));
+        }
+
+        // Mode-aware search_roots / search_stems vs tr compat.
+        assert_eq!(
+            flex.search_roots("Yeni gozluk aldi."),
+            strict.arama_kokleri("Yeni gozluk aldi.", true)
+        );
+        assert_eq!(
+            flex.search_stems("Yeni gozlugum geldi."),
+            strict.arama_govdeleri("Yeni gozlugum geldi.", true)
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serde_json_roundtrip_all_public_value_types() {
+        let a = Analyzer::new();
+        let analyses = a.analyze("kitaplarımızdan");
+        let first = analyses
+            .iter()
+            .find(|x| x.root == "kitap" && x.pos == Pos::Noun)
+            .unwrap();
+        let json = serde_json::to_string(first).unwrap();
+        let back: Analysis = serde_json::from_str(&json).unwrap();
+        assert_eq!(&back, first);
+
+        // UdFeats custom zero-leak Deserialize roundtrip (both non-empty and empty).
+        let feats = first.to_ud_feats();
+        let feats_json = serde_json::to_string(&feats).unwrap();
+        let feats_back: crate::UdFeats = serde_json::from_str(&feats_json).unwrap();
+        assert_eq!(feats_back, feats);
+
+        let empty_feats = crate::UdFeats::default();
+        let empty_back: crate::UdFeats =
+            serde_json::from_str(&serde_json::to_string(&empty_feats).unwrap()).unwrap();
+        assert_eq!(empty_back, empty_feats);
+
+        // Reject invalid UdFeats value cleanly.
+        assert!(serde_json::from_str::<crate::UdFeats>(r#"{"case":"Bogus"}"#).is_err());
+
+        // SpanKind & UposTag canonical lowercase / UPPERCASE JSON strings.
+        assert_eq!(serde_json::to_string(&SpanKind::Word).unwrap(), "\"word\"");
+        assert_eq!(
+            serde_json::from_str::<SpanKind>("\"address\"").unwrap(),
+            SpanKind::Address
+        );
+        assert_eq!(serde_json::to_string(&UposTag::Noun).unwrap(), "\"NOUN\"");
+        assert_eq!(
+            serde_json::from_str::<UposTag>("\"VERB\"").unwrap(),
+            UposTag::Verb
+        );
+
+        // Token, AnalysisMode, CacheConfig, ApostrophePolicy.
+        let tokens = a.analyze_text("Ali kitabını aldı.");
+        let tok_json = serde_json::to_string(&tokens).unwrap();
+        let tok_back: Vec<Vec<Token>> = serde_json::from_str(&tok_json).unwrap();
+        assert_eq!(tok_back, tokens);
+
+        let mode_back: AnalysisMode =
+            serde_json::from_str(&serde_json::to_string(&AnalysisMode::Flexible).unwrap()).unwrap();
+        assert_eq!(mode_back, AnalysisMode::Flexible);
+
+        let cache_back: CacheConfig =
+            serde_json::from_str(&serde_json::to_string(&CacheConfig::Bounded(128)).unwrap())
+                .unwrap();
+        assert_eq!(cache_back, CacheConfig::Bounded(128));
+
+        let apos_back: crate::ApostrophePolicy =
+            serde_json::from_str(&serde_json::to_string(&crate::ApostrophePolicy::Always).unwrap())
+                .unwrap();
+        assert_eq!(apos_back, crate::ApostrophePolicy::Always);
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn rayon_parallel_batches_match_sequential_exactly() {
+        let a = Analyzer::new();
+        let words = [
+            "kitaplarımızdan",
+            "okuyamadım",
+            "Ankara'ya",
+            "1923'te",
+            "gözlüğüm",
+            "evdekiler",
+        ];
+        let seq: Vec<Vec<Analysis>> = words.iter().map(|w| a.analyze(w)).collect();
+        let par = a.analyze_batch_par(&words);
+        assert_eq!(par, seq);
+
+        let docs = [
+            "Ali kitabını aldı.",
+            "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı.",
+            "1923'te Cumhuriyet ilan edildi.",
+        ];
+        let seq_docs: Vec<Vec<Vec<Token>>> = docs.iter().map(|d| a.analyze_text(d)).collect();
+        let par_docs = a.analyze_text_batch_par(&docs);
+        assert_eq!(par_docs, seq_docs);
     }
 }

@@ -105,7 +105,7 @@ impl Yontem {
             Yontem::Secimli
             | Yontem::SecimliEsnek
             | Yontem::IkiAsamali
-            | Yontem::IkiAsamaliEsnek => kokek_tantivy::AD,
+            | Yontem::IkiAsamaliEsnek => kokek_tantivy::TOKENIZER_NAME,
         }
     }
 
@@ -120,9 +120,9 @@ impl Yontem {
                         .build(),
                 );
             }
-            Yontem::Secimli | Yontem::SecimliEsnek => kokek_tantivy::kaydet(index),
+            Yontem::Secimli | Yontem::SecimliEsnek => kokek_tantivy::register(index),
             Yontem::IkiAsamali | Yontem::IkiAsamaliEsnek => {
-                kokek_tantivy::kaydet_iki_asamali(index);
+                kokek_tantivy::register_two_stage(index);
             }
         }
     }
@@ -131,9 +131,9 @@ impl Yontem {
         match self {
             Yontem::Snowball | Yontem::Secimli => QueryParser::for_index(index, vec![alan]),
             Yontem::SecimliEsnek | Yontem::IkiAsamaliEsnek => {
-                kokek_tantivy::sorgu_ayristirici_esnek(index, vec![alan])
+                kokek_tantivy::query_parser_flexible(index, vec![alan])
             }
-            Yontem::IkiAsamali => kokek_tantivy::sorgu_ayristirici(index, vec![alan]),
+            Yontem::IkiAsamali => kokek_tantivy::query_parser(index, vec![alan]),
         }
     }
 }
@@ -240,14 +240,9 @@ fn hiz_olc(yontem: Yontem, tekrar: usize) -> tantivy::Result<(f64, f64)> {
     let belge_kelime: usize = BELGELER
         .iter()
         .map(|b| {
-            kokek::bolutleme::parcalar(b)
+            kokek::tokenize(b)
                 .iter()
-                .filter(|p| {
-                    matches!(
-                        p.tur,
-                        kokek::bolutleme::ParcaTuru::Kelime | kokek::bolutleme::ParcaTuru::Sayi
-                    )
-                })
+                .filter(|p| matches!(p.kind, kokek::SpanKind::Word | kokek::SpanKind::Number))
                 .count()
         })
         .sum();

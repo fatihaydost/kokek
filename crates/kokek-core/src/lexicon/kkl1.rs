@@ -16,7 +16,7 @@ use super::binutil::{
     offset_2l_rel_base_256, read_u16_le, read_u32_le, read_u64_le, validate_offset_2l,
 };
 use super::overlay::OverlayLexicon;
-use super::{FiilGovde, Kok, Oznitelik, Tur, ZamirTur, next_lexicon_version, tur_no};
+use super::{FiilGovde, Kok, Oznitelik, Pos, PronounKind, next_lexicon_version, tur_no};
 
 pub const KKL1_MAGIC: [u8; 4] = *b"KKL1";
 pub const KKL1_VERSION: u16 = 1;
@@ -195,29 +195,29 @@ fn starts_with_ascii_folded(tr_str: &str, ascii_prefix: &str) -> bool {
     true
 }
 
-/// Maps canonical `KKL1` POS code (`1..=19`) back to [`Tur`].
+/// Maps canonical `KKL1` POS code (`1..=19`) back to [`Pos`].
 #[inline]
-pub fn pos_from_raw(raw: u8) -> Option<Tur> {
+pub fn pos_from_raw(raw: u8) -> Option<Pos> {
     match raw {
-        1 => Some(Tur::Isim),
-        2 => Some(Tur::OzelIsim),
-        3 => Some(Tur::Kisaltma),
-        4 => Some(Tur::Zamir(ZamirTur::Kisi)),
-        5 => Some(Tur::Fiil),
-        6 => Some(Tur::Sifat),
-        7 => Some(Tur::Sayi),
-        8 => Some(Tur::Zarf),
-        9 => Some(Tur::Edat),
-        10 => Some(Tur::Soru),
-        11 => Some(Tur::Baglac),
-        12 => Some(Tur::Unlem),
-        13 => Some(Tur::Belirleyici),
-        14 => Some(Tur::Ikileme),
-        15 => Some(Tur::Zamir(ZamirTur::Isaret)),
-        16 => Some(Tur::Zamir(ZamirTur::Donus)),
-        17 => Some(Tur::Zamir(ZamirTur::Soru)),
-        18 => Some(Tur::Zamir(ZamirTur::Miktar)),
-        19 => Some(Tur::Zamir(ZamirTur::Diger)),
+        1 => Some(Pos::Noun),
+        2 => Some(Pos::ProperNoun),
+        3 => Some(Pos::Abbreviation),
+        4 => Some(Pos::Pronoun(PronounKind::Personal)),
+        5 => Some(Pos::Verb),
+        6 => Some(Pos::Adjective),
+        7 => Some(Pos::Numeral),
+        8 => Some(Pos::Adverb),
+        9 => Some(Pos::Postposition),
+        10 => Some(Pos::Question),
+        11 => Some(Pos::Conjunction),
+        12 => Some(Pos::Interjection),
+        13 => Some(Pos::Determiner),
+        14 => Some(Pos::Duplicator),
+        15 => Some(Pos::Pronoun(PronounKind::Demonstrative)),
+        16 => Some(Pos::Pronoun(PronounKind::Reflexive)),
+        17 => Some(Pos::Pronoun(PronounKind::Question)),
+        18 => Some(Pos::Pronoun(PronounKind::Quantifier)),
+        19 => Some(Pos::Pronoun(PronounKind::Other)),
         _ => None,
     }
 }
@@ -366,7 +366,7 @@ pub struct KokRef<'a> {
     pub kok: &'a str,
     pub ham: &'a str,
     pub okunus: Option<&'a str>,
-    pub tur: Tur,
+    pub tur: Pos,
     pub oz: Oznitelik,
     pub zaman: bool,
     pub bilesik_kok: Option<&'a str>,
@@ -1433,7 +1433,7 @@ impl CompiledLexicon {
     }
 
     #[inline]
-    pub fn root_pos(&self, root_id: u32) -> Option<Tur> {
+    pub fn root_pos(&self, root_id: u32) -> Option<Pos> {
         pos_from_raw(self.root_pos_raw(root_id)?)
     }
 
@@ -1607,11 +1607,11 @@ impl CompiledLexicon {
         false
     }
 
-    /// Reliability tier of `(root, pos)`: `2` = verified 5-dict root (or `Tur::Sayi`),
+    /// Reliability tier of `(root, pos)`: `2` = verified 5-dict root (or `Pos::Numeral`),
     /// `1` = `proper-from-corpus.dict`, `0` = not present.
     #[inline]
-    pub fn root_tier(&self, root: &str, pos: Tur) -> u8 {
-        if pos == Tur::Sayi {
+    pub fn root_tier(&self, root: &str, pos: Pos) -> u8 {
+        if pos == Pos::Numeral {
             return 2;
         }
         let Some(stem_id) = self.get_stem_id(root) else {
@@ -1652,7 +1652,7 @@ impl CompiledLexicon {
     /// Derives `(compound_root, vowel_stem)` for `(root, pos)` (replaces
     /// `analyze::stem::govde_taban_haritasi` with 0 separate hash map and 0 startup cost).
     #[inline]
-    pub fn stem_base_override(&self, root: &str, pos: Tur) -> Option<(Option<&str>, Option<&str>)> {
+    pub fn stem_base_override(&self, root: &str, pos: Pos) -> Option<(Option<&str>, Option<&str>)> {
         let stem_id = self.get_stem_id(root)?;
         let pos_code = tur_no(pos) as u8;
         for rec in self.stem_records(stem_id) {
@@ -1758,7 +1758,7 @@ impl CompiledLexicon {
             if rec.is_canonical_root()
                 && rec.root_id() < self.header.verified_root_count
                 && let Some(pos) = self.root_pos(rec.root_id())
-                && !matches!(pos, Tur::OzelIsim | Tur::Kisaltma)
+                && !matches!(pos, Pos::ProperNoun | Pos::Abbreviation)
             {
                 return true;
             }
@@ -1872,8 +1872,8 @@ impl<'a> LexiconView<'a> {
 
     /// Reliability tier of `(root, pos)`: overlay roots are tier `2` (verified), checked alongside `base`.
     #[inline]
-    pub fn root_tier(&self, root: &str, pos: Tur) -> u8 {
-        if pos == Tur::Sayi {
+    pub fn root_tier(&self, root: &str, pos: Pos) -> u8 {
+        if pos == Pos::Numeral {
             return 2;
         }
         if self.overlay.is_some_and(|ov| ov.root_tier(root, pos) == 2) {
@@ -1893,7 +1893,7 @@ impl<'a> LexiconView<'a> {
     pub fn stem_base_override(
         &self,
         root: &str,
-        pos: Tur,
+        pos: Pos,
     ) -> Option<(Option<&'a str>, Option<&'a str>)> {
         self.base
             .stem_base_override(root, pos)

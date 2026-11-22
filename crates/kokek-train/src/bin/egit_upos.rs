@@ -3,22 +3,24 @@
 //! Çok sözcüklü tokenlar yüzeyiyle, ilk alt sözcüğün UPOS'uyla (kiyas/upos_olc.py gibi). ALAN=1:
 //! dosya başına ek ağırlıklar, modele yalnız ortak ağırlıklar yazılır.
 
-use kokek_core::Analiz;
-use kokek_core::secim::{Cumle, Egitici, Model, UPOS, UposModel, upos_anahtar, upos_ozellikleri};
+use kokek_core::disambig::{
+    Cumle, Egitici, Model, UPOS, UposModel, upos_anahtar, upos_ozellikleri,
+};
+use kokek_core::{Analysis, Analyzer};
 use std::collections::HashMap;
 
 struct Ornek {
     kelimeler: Vec<String>,
     altin: Vec<usize>,
-    kok: Vec<Option<Analiz>>,
-    lemma: Vec<Vec<Analiz>>,
+    kok: Vec<Option<Analysis>>,
+    lemma: Vec<Vec<Analysis>>,
     alan: usize,
 }
 
-fn ornek_yap(k: Vec<String>, a: Vec<usize>, alan: usize, c: &kokek_core::Cozumleyici) -> Ornek {
+fn ornek_yap(k: Vec<String>, a: Vec<usize>, alan: usize, c: &Analyzer) -> Ornek {
     let ham: Vec<&str> = k.iter().map(String::as_str).collect();
-    let kok = c.cumle(&ham);
-    let lemma = ham.iter().map(|w| c.lemma_adaylari(w)).collect();
+    let kok = c.disambiguate(&ham);
+    let lemma = ham.iter().map(|w| c.lemma_candidates(w)).collect();
     Ornek {
         kelimeler: k,
         altin: a,
@@ -28,7 +30,7 @@ fn ornek_yap(k: Vec<String>, a: Vec<usize>, alan: usize, c: &kokek_core::Cozumle
     }
 }
 
-fn oku(yol: &str, alan: usize, alt_ekle: bool, c: &kokek_core::Cozumleyici) -> Vec<Ornek> {
+fn oku(yol: &str, alan: usize, alt_ekle: bool, c: &Analyzer) -> Vec<Ornek> {
     let metin = std::fs::read_to_string(yol).expect("ud");
     let mut v = Vec::new();
     for blok in metin.split("\n\n") {
@@ -95,7 +97,7 @@ fn olc(m: &Model, o: &[&Ornek]) -> f64 {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let turlar: usize = a.get(3).map_or(8, |s| s.parse().unwrap());
-    let c = kokek_core::Cozumleyici::new();
+    let c = Analyzer::new();
     let oku_hep = |s: &str, alt_ekle: bool| -> Vec<Ornek> {
         s.split(',')
             .enumerate()

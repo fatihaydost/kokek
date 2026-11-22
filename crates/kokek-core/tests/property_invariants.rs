@@ -7,18 +7,18 @@
 
 use std::sync::OnceLock;
 
-use kokek_core::automaton::EkId::{self, *};
-use kokek_core::bolutleme::{ByteCharCursor, cumle_parcalari, cumleler, parcalar};
-use kokek_core::lexicon::{Tur, ZamirTur};
 use kokek_core::phonology::{kucult, sapkali_mi, sapkasiz};
 use kokek_core::{
-    Analiz, ApostrophePolicy, Cozumleyici, SuffixSpec, UdFeats, syllabify, syllabify_strict,
+    Analysis, AnalysisMode, Analyzer, ApostrophePolicy, ByteCharCursor,
+    MorphemeId::{self, *},
+    Pos, PronounKind, SuffixSpec, UdFeats, sentence_spans, sentences, syllabify, syllabify_strict,
+    tokenize,
 };
 use proptest::prelude::*;
 
-fn analyzer() -> &'static Cozumleyici {
-    static A: OnceLock<Cozumleyici> = OnceLock::new();
-    A.get_or_init(Cozumleyici::new)
+fn analyzer() -> &'static Analyzer {
+    static A: OnceLock<Analyzer> = OnceLock::new();
+    A.get_or_init(Analyzer::new)
 }
 
 fn assert_ud_feats_well_formed(feats: &UdFeats) {
@@ -79,7 +79,7 @@ const NOUN_ROOTS: &[&str] = &[
     "öğrenci",
 ];
 
-const NOUN_CHAINS: &[&[EkId]] = &[
+const NOUN_CHAINS: &[&[MorphemeId]] = &[
     &[],
     &[Acc],
     &[Dat],
@@ -118,7 +118,7 @@ const VERB_ROOTS: &[&str] = &[
     "gör", "sev", "koş", "bak", "otur", "konuş", "çalış",
 ];
 
-const VERB_CHAINS: &[&[EkId]] = &[
+const VERB_CHAINS: &[&[MorphemeId]] = &[
     &[],
     &[Neg],
     &[Past],
@@ -158,7 +158,7 @@ const VERB_CHAINS: &[&[EkId]] = &[
 
 const ADJ_ROOTS: &[&str] = &["güzel", "kısa", "büyük", "küçük", "temiz", "yeşil", "yeni"];
 
-const ADJ_CHAINS: &[&[EkId]] = &[
+const ADJ_CHAINS: &[&[MorphemeId]] = &[
     &[],
     &[Ness],
     &[Ness, Abl],
@@ -169,21 +169,21 @@ const ADJ_CHAINS: &[&[EkId]] = &[
     &[Ly],
 ];
 
-const IRREGULAR_CASES: &[(&str, Tur, &[EkId])] = &[
-    ("ben", Tur::Zamir(ZamirTur::Kisi), &[Dat]),
-    ("ben", Tur::Zamir(ZamirTur::Kisi), &[Gen]),
-    ("sen", Tur::Zamir(ZamirTur::Kisi), &[Dat]),
-    ("sen", Tur::Zamir(ZamirTur::Kisi), &[Ins]),
-    ("o", Tur::Zamir(ZamirTur::Kisi), &[A3pl, Abl]),
-    ("biz", Tur::Zamir(ZamirTur::Kisi), &[Gen]),
-    ("kendi", Tur::Zamir(ZamirTur::Donus), &[P1sg, Loc]),
-    ("kendi", Tur::Zamir(ZamirTur::Donus), &[P3sg, Dat]),
-    ("gibi", Tur::Edat, &[P3sg, Dat]),
-    ("mı", Tur::Soru, &[Past, A2sg]),
-    ("mı", Tur::Soru, &[A1sg]),
+const IRREGULAR_CASES: &[(&str, Pos, &[MorphemeId])] = &[
+    ("ben", Pos::Pronoun(PronounKind::Personal), &[Dat]),
+    ("ben", Pos::Pronoun(PronounKind::Personal), &[Gen]),
+    ("sen", Pos::Pronoun(PronounKind::Personal), &[Dat]),
+    ("sen", Pos::Pronoun(PronounKind::Personal), &[Ins]),
+    ("o", Pos::Pronoun(PronounKind::Personal), &[A3pl, Abl]),
+    ("biz", Pos::Pronoun(PronounKind::Personal), &[Gen]),
+    ("kendi", Pos::Pronoun(PronounKind::Reflexive), &[P1sg, Loc]),
+    ("kendi", Pos::Pronoun(PronounKind::Reflexive), &[P3sg, Dat]),
+    ("gibi", Pos::Postposition, &[P3sg, Dat]),
+    ("mı", Pos::Question, &[Past, A2sg]),
+    ("mı", Pos::Question, &[A1sg]),
 ];
 
-fn verify_roundtrip(c: &Cozumleyici, root: &str, pos: Tur, chain: &[EkId]) {
+fn verify_roundtrip(c: &Analyzer, root: &str, pos: Pos, chain: &[MorphemeId]) {
     let Ok(surfaces) = c.generate(root, pos, chain) else {
         return;
     };
@@ -192,16 +192,12 @@ fn verify_roundtrip(c: &Cozumleyici, root: &str, pos: Tur, chain: &[EkId]) {
         "generate returned Ok(vec![]) for ({root:?}, {pos:?}, {chain:?})"
     );
     let canonical_root = sapkasiz(&kucult(root));
-    let expected_ids: Vec<&str> = chain.iter().map(|e| e.as_str()).collect();
     for surface in surfaces {
-        let parses = c.cozumle(&surface);
+        let parses = c.analyze(&surface);
         let matched = parses.iter().find(|a| {
-            a.kok == canonical_root
-                && a.tur == pos
-                && a.ekler
-                    .iter()
-                    .map(|e| e.kimlik)
-                    .eq(expected_ids.iter().copied())
+            a.root == canonical_root
+                && a.pos == pos
+                && a.morphemes.iter().map(|e| e.id).eq(chain.iter().copied())
         });
         assert!(
             matched.is_some(),
@@ -219,36 +215,36 @@ fn golden_alternation_matrix_roundtrip_and_ud_feats() {
 
     // Exhaustive golden alternation checks: Voicing, InverseHarmony, LastVowelDrop, Doubling,
     // CompoundP3sg, ProgressiveVowelDrop, DeYe/DiYi, Su, Irregular Pronouns, Copula, Derivations.
-    let matrix: &[(&str, Tur, &[EkId], &str)] = &[
-        ("kitap", Tur::Isim, &[Acc], "kitabı"),
-        ("kitap", Tur::Isim, &[A3pl, P1pl, Abl], "kitaplarımızdan"),
-        ("ağaç", Tur::Isim, &[Dat], "ağaca"),
-        ("renk", Tur::Isim, &[P3sg], "rengi"),
-        ("kalp", Tur::Isim, &[Acc], "kalbi"),
-        ("saat", Tur::Isim, &[A3pl], "saatler"),
-        ("saat", Tur::Isim, &[Loc], "saatte"),
-        ("hayal", Tur::Isim, &[Dat], "hayale"),
-        ("burun", Tur::Isim, &[P1sg], "burnum"),
-        ("oğul", Tur::Isim, &[P3sg], "oğlu"),
-        ("hak", Tur::Isim, &[P3sg], "hakkı"),
-        ("sır", Tur::Isim, &[Acc], "sırrı"),
-        ("su", Tur::Isim, &[Gen], "suyun"),
-        ("anasınıfı", Tur::Isim, &[Loc], "anasınıfında"),
-        ("zeytinyağı", Tur::Isim, &[With], "zeytinyağlı"),
-        ("baştacı", Tur::Isim, &[A3pl, P3sg], "baştaçları"),
-        ("git", Tur::Fiil, &[Prog1, A1sg], "gidiyorum"),
-        ("başla", Tur::Fiil, &[Prog1, A1sg], "başlıyorum"),
-        ("kavur", Tur::Fiil, &[Pass, Past], "kavruldu"),
-        ("de", Tur::Fiil, &[Prog1, A1sg], "diyorum"),
-        ("ye", Tur::Fiil, &[Fut, A1sg], "yiyeceğim"),
-        ("oku", Tur::Fiil, &[Unable, Past, A1sg], "okuyamadım"),
-        ("oku", Tur::Fiil, &[Fut, Past], "okuyacaktı"),
-        ("ev", Tur::Isim, &[Loc, Rel, A3pl], "evdekiler"),
-        ("güzel", Tur::Sifat, &[Ness, Abl], "güzellikten"),
-        ("temiz", Tur::Sifat, &[Become, Past], "temizleşti"),
-        ("ben", Tur::Zamir(ZamirTur::Kisi), &[Dat], "bana"),
-        ("gibi", Tur::Edat, &[P3sg, Dat], "gibisine"),
-        ("mı", Tur::Soru, &[Past, A2sg], "mıydın"),
+    let matrix: &[(&str, Pos, &[MorphemeId], &str)] = &[
+        ("kitap", Pos::Noun, &[Acc], "kitabı"),
+        ("kitap", Pos::Noun, &[A3pl, P1pl, Abl], "kitaplarımızdan"),
+        ("ağaç", Pos::Noun, &[Dat], "ağaca"),
+        ("renk", Pos::Noun, &[P3sg], "rengi"),
+        ("kalp", Pos::Noun, &[Acc], "kalbi"),
+        ("saat", Pos::Noun, &[A3pl], "saatler"),
+        ("saat", Pos::Noun, &[Loc], "saatte"),
+        ("hayal", Pos::Noun, &[Dat], "hayale"),
+        ("burun", Pos::Noun, &[P1sg], "burnum"),
+        ("oğul", Pos::Noun, &[P3sg], "oğlu"),
+        ("hak", Pos::Noun, &[P3sg], "hakkı"),
+        ("sır", Pos::Noun, &[Acc], "sırrı"),
+        ("su", Pos::Noun, &[Gen], "suyun"),
+        ("anasınıfı", Pos::Noun, &[Loc], "anasınıfında"),
+        ("zeytinyağı", Pos::Noun, &[With], "zeytinyağlı"),
+        ("baştacı", Pos::Noun, &[A3pl, P3sg], "baştaçları"),
+        ("git", Pos::Verb, &[Prog1, A1sg], "gidiyorum"),
+        ("başla", Pos::Verb, &[Prog1, A1sg], "başlıyorum"),
+        ("kavur", Pos::Verb, &[Pass, Past], "kavruldu"),
+        ("de", Pos::Verb, &[Prog1, A1sg], "diyorum"),
+        ("ye", Pos::Verb, &[Fut, A1sg], "yiyeceğim"),
+        ("oku", Pos::Verb, &[Unable, Past, A1sg], "okuyamadım"),
+        ("oku", Pos::Verb, &[Fut, Past], "okuyacaktı"),
+        ("ev", Pos::Noun, &[Loc, Rel, A3pl], "evdekiler"),
+        ("güzel", Pos::Adjective, &[Ness, Abl], "güzellikten"),
+        ("temiz", Pos::Adjective, &[Become, Past], "temizleşti"),
+        ("ben", Pos::Pronoun(PronounKind::Personal), &[Dat], "bana"),
+        ("gibi", Pos::Postposition, &[P3sg, Dat], "gibisine"),
+        ("mı", Pos::Question, &[Past, A2sg], "mıydın"),
     ];
 
     for &(root, pos, chain, expected_surface) in matrix {
@@ -269,28 +265,29 @@ proptest! {
     #[test]
     fn arbitrary_utf8_panic_freedom(s in "\\PC{0,64}") {
         let c = analyzer();
+        let flex = c.with_mode(AnalysisMode::Flexible);
 
-        let exact = c.cozumle(&s);
-        let ascii = c.cozumle_ascii(&s);
+        let exact = c.analyze(&s);
+        let ascii = flex.analyze(&s);
         for a in exact.iter().chain(&ascii) {
             assert_ud_feats_well_formed(&a.to_ud_feats());
         }
 
-        let _ = c.cumle(&[s.as_str()]);
-        let _ = c.cumle_esnek(&[s.as_str()]);
-        let _ = c.arama_kokleri(&s, false);
-        let _ = c.arama_kokleri(&s, true);
-        let _ = c.arama_govdeleri(&s, false);
+        let _ = c.disambiguate(&[s.as_str()]);
+        let _ = flex.disambiguate(&[s.as_str()]);
+        let _ = c.search_roots(&s);
+        let _ = flex.search_roots(&s);
+        let _ = c.search_stems(&s);
 
-        let spans = parcalar(&s);
+        let spans = tokenize(&s);
         let mut prev_end = 0usize;
         for sp in &spans {
-            assert!(sp.bas >= prev_end && sp.bas <= sp.son && sp.son <= s.len());
-            assert_eq!(sp.metin, &s[sp.bas..sp.son]);
-            prev_end = sp.son;
+            assert!(sp.start >= prev_end && sp.start <= sp.end && sp.end <= s.len());
+            assert_eq!(sp.text, &s[sp.start..sp.end]);
+            prev_end = sp.end;
         }
-        let _ = cumle_parcalari(&s);
-        let _ = cumleler(&s);
+        let _ = sentence_spans(&s);
+        let _ = sentences(&s);
 
         let syls = syllabify(&s);
         assert_eq!(syls.concat(), s);
@@ -317,17 +314,18 @@ proptest! {
         s in "[a-zA-ZçğıİöşüÇĞIÖŞÜâîû0-9'’.,!?\\-: \n\t@#🚀]{0,96}"
     ) {
         let c = analyzer();
+        let flex = c.with_mode(AnalysisMode::Flexible);
 
-        let spans = parcalar(&s);
+        let spans = tokenize(&s);
         let mut cursor = ByteCharCursor::new(&s);
         for sp in &spans {
-            assert_eq!(cursor.byte_to_char(sp.bas), s[..sp.bas].chars().count());
-            assert_eq!(cursor.byte_to_char(sp.son), s[..sp.son].chars().count());
+            assert_eq!(cursor.byte_to_char(sp.start), s[..sp.start].chars().count());
+            assert_eq!(cursor.byte_to_char(sp.end), s[..sp.end].chars().count());
         }
 
         let _ = c.restore_diacritics(&s);
-        let _ = c.arama_kokleri(&s, true);
-        let _ = c.arama_govdeleri(&s, true);
+        let _ = flex.search_roots(&s);
+        let _ = flex.search_stems(&s);
         assert_eq!(syllabify(&s).concat(), s);
         let _ = c.attach(&s, &SuffixSpec::from_morphemes(&[A3pl, P1pl, Abl]));
         let _ = c.split_compound(&s);
@@ -344,17 +342,17 @@ proptest! {
             0 => {
                 let root = NOUN_ROOTS[root_idx % NOUN_ROOTS.len()];
                 let chain = NOUN_CHAINS[chain_idx % NOUN_CHAINS.len()];
-                verify_roundtrip(c, root, Tur::Isim, chain);
+                verify_roundtrip(c, root, Pos::Noun, chain);
             }
             1 => {
                 let root = VERB_ROOTS[root_idx % VERB_ROOTS.len()];
                 let chain = VERB_CHAINS[chain_idx % VERB_CHAINS.len()];
-                verify_roundtrip(c, root, Tur::Fiil, chain);
+                verify_roundtrip(c, root, Pos::Verb, chain);
             }
             2 => {
                 let root = ADJ_ROOTS[root_idx % ADJ_ROOTS.len()];
                 let chain = ADJ_CHAINS[chain_idx % ADJ_CHAINS.len()];
-                verify_roundtrip(c, root, Tur::Sifat, chain);
+                verify_roundtrip(c, root, Pos::Adjective, chain);
             }
             _ => {
                 let (root, pos, chain) = IRREGULAR_CASES[root_idx % IRREGULAR_CASES.len()];
@@ -374,17 +372,17 @@ proptest! {
         let (root, pos, chain) = match kind {
             0 => (
                 NOUN_ROOTS[root_idx % NOUN_ROOTS.len()],
-                Tur::Isim,
+                Pos::Noun,
                 NOUN_CHAINS[chain_idx % NOUN_CHAINS.len()],
             ),
             1 => (
                 VERB_ROOTS[root_idx % VERB_ROOTS.len()],
-                Tur::Fiil,
+                Pos::Verb,
                 VERB_CHAINS[chain_idx % VERB_CHAINS.len()],
             ),
             _ => (
                 ADJ_ROOTS[root_idx % ADJ_ROOTS.len()],
-                Tur::Sifat,
+                Pos::Adjective,
                 ADJ_CHAINS[chain_idx % ADJ_CHAINS.len()],
             ),
         };
@@ -407,8 +405,8 @@ proptest! {
             } else {
                 form
             };
-            let exact: Vec<Analiz> = c.cozumle(&word);
-            let ascii: Vec<Analiz> = c.cozumle_ascii(&word);
+            let exact: Vec<Analysis> = c.analyze_with_mode(&word, AnalysisMode::Strict);
+            let ascii: Vec<Analysis> = c.analyze_with_mode(&word, AnalysisMode::Flexible);
             for a in &exact {
                 prop_assert!(
                     ascii.contains(a),

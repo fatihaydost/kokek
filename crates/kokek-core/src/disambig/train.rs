@@ -1,6 +1,6 @@
 //! Offline training hooks isolated behind `#[cfg(feature = "train-hooks")]` for `kokek-train`.
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 use crate::lexicon::HizliMap;
 
 use super::context::Cumle;
@@ -41,8 +41,8 @@ pub fn ozellikler_ablasyon(
     seviye: u8,
     c: &Cumle,
     i: usize,
-    a: &Analiz,
-    onceki: Option<&Analiz>,
+    a: &Analysis,
+    onceki: Option<&Analysis>,
     f: &mut Vec<u64>,
 ) {
     ozellikler_seviye(seviye, c, i, a, onceki, f);

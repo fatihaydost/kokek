@@ -1,26 +1,16 @@
-//! Ham metni kelimelere ve cümlelere böler. Kural tabanlı, dize ayırmaz (parçalar metinden dilim).
-//! Noktalı kısaltma listesi ön-derlenmiş sıfır-kopya `KKL1` sözlüğünden okunur (bkz. NOTICE).
+//! Zero-copy Turkish rule-based tokenizer and sentence splitter.
+//!
+//! Splits raw text into [`Span`] slices (`text`, byte `start`/`end`, [`SpanKind`]) backed by
+//! compiled `KKL1` abbreviation tables (see `NOTICE`).
 
 use crate::lexicon::CompiledLexicon;
 use crate::phonology::kesme_mi;
+pub use crate::types::{Span, SpanKind};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParcaTuru {
-    Kelime,
-    Sayi,
-    Noktalama,
-    /// URL, e-posta, #etiket, @kullanıcı.
-    Adres,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Parca<'a> {
-    pub metin: &'a str,
-    /// Bayt konumları.
-    pub bas: usize,
-    pub son: usize,
-    pub tur: ParcaTuru,
-}
+/// Turkish compatibility alias for [`SpanKind`].
+pub type ParcaTuru = SpanKind;
+/// Turkish compatibility alias for [`Span`].
+pub type Parca<'a> = Span<'a>;
 
 /// Artan UTF-8 bayt konumlarını tek geçişte karakter konumuna çeviren hafif imleç (`O(1)` ek bellek).
 /// Python ve WebAssembly bağlayıcıları arasında ortak kullanılır.
@@ -102,11 +92,11 @@ fn adres_sonu(metin: &str, i: usize) -> Option<usize> {
     (url || eposta).then(|| i + temiz.len())
 }
 
-/// Metni parçalara böler.
-pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
-    let harfler: Vec<(usize, char)> = metin.char_indices().collect();
+/// Tokenizes `text` into zero-copy [`Span`] slices with UTF-8 byte offsets.
+pub fn tokenize(text: &str) -> Vec<Span<'_>> {
+    let harfler: Vec<(usize, char)> = text.char_indices().collect();
     let harf = |j: usize| harfler.get(j).map(|x| x.1);
-    let konum = |j: usize| harfler.get(j).map_or(metin.len(), |x| x.0);
+    let konum = |j: usize| harfler.get(j).map_or(text.len(), |x| x.0);
     let mut v = Vec::new();
     let mut j = 0;
     while j < harfler.len() {
@@ -115,18 +105,18 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
             j += 1;
             continue;
         }
-        let mut ekle = |son_j: usize, tur| {
-            let son = konum(son_j);
-            v.push(Parca {
-                metin: &metin[i..son],
-                bas: i,
-                son,
-                tur,
+        let mut ekle = |son_j: usize, kind| {
+            let end = konum(son_j);
+            v.push(Span {
+                text: &text[i..end],
+                start: i,
+                end,
+                kind,
             });
         };
-        if let Some(son) = c.is_alphanumeric().then(|| adres_sonu(metin, i)).flatten() {
+        if let Some(son) = c.is_alphanumeric().then(|| adres_sonu(text, i)).flatten() {
             let k = harfler.partition_point(|x| x.0 < son);
-            ekle(k, ParcaTuru::Adres);
+            ekle(k, SpanKind::Address);
             j = k;
             continue;
         }
@@ -135,7 +125,7 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
             while harf(k).is_some_and(|c| c.is_alphanumeric() || c == '_') {
                 k += 1;
             }
-            ekle(k, ParcaTuru::Adres);
+            ekle(k, SpanKind::Address);
             j = k;
             continue;
         }
@@ -169,7 +159,7 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                         && kesme_mi(b)
                         && harf(k + 2).is_some_and(char::is_alphabetic)
                         && {
-                            let on = &metin[i..konum(k)];
+                            let on = &text[i..konum(k)];
                             kisaltma_mi(on)
                                 || nokta_dizisi_mi(on)
                                 || (k == j + 1 && c.is_uppercase())
@@ -182,12 +172,12 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                 }
                 k += 1;
             }
-            let govde = &metin[i..konum(k)];
+            let govde = &text[i..konum(k)];
             let sayi = govde.chars().next().is_some_and(|c| c.is_ascii_digit());
-            let mut tur = if sayi {
-                ParcaTuru::Sayi
+            let mut kind = if sayi {
+                SpanKind::Number
             } else {
-                ParcaTuru::Kelime
+                SpanKind::Word
             };
             if harf(k) == Some('.') {
                 let mut s = k + 1;
@@ -211,11 +201,11 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                 if gecerli_kisaltma || tek_buyuk || nokta_dizisi_mi(govde) || sira {
                     k += 1;
                     if !sira {
-                        tur = ParcaTuru::Kelime;
+                        kind = SpanKind::Word;
                     }
                 }
             }
-            ekle(k, tur);
+            ekle(k, kind);
             j = k;
             continue;
         }
@@ -226,35 +216,41 @@ pub fn parcalar(metin: &str) -> Vec<Parca<'_>> {
                 k += 1;
             }
         }
-        ekle(k, ParcaTuru::Noktalama);
+        ekle(k, SpanKind::Punctuation);
         j = k;
     }
     v
 }
 
-fn cumle_sinirlari(p: &[Parca<'_>], mut ekle: impl FnMut(usize, usize)) {
+/// Turkish compatibility alias for [`tokenize`].
+#[inline]
+pub fn parcalar(metin: &str) -> Vec<Span<'_>> {
+    tokenize(metin)
+}
+
+fn cumle_sinirlari(p: &[Span<'_>], mut ekle: impl FnMut(usize, usize)) {
     let mut bas_i: Option<usize> = None;
     let kapanis = |t: &str| matches!(t, "\"" | "'" | "”" | "’" | "»" | ")" | "]");
     let mut i = 0;
     while i < p.len() {
         let b = *bas_i.get_or_insert(i);
-        let bitis = p[i].tur == ParcaTuru::Noktalama
-            && (p[i].metin.starts_with('.') || matches!(p[i].metin, "!" | "?" | "…"));
+        let bitis = p[i].kind == SpanKind::Punctuation
+            && (p[i].text.starts_with('.') || matches!(p[i].text, "!" | "?" | "…"));
         if bitis {
             let mut k = i + 1;
             // Bitişik kapanış tırnağı ve ek noktalama cümleye dahil (`?"`); boşluklu tırnak yeni cümle.
             while k < p.len()
-                && p[k].bas == p[k - 1].son
-                && (kapanis(p[k].metin)
-                    || matches!(p[k].metin, "!" | "?" | "…")
-                    || p[k].metin.starts_with('.'))
+                && p[k].start == p[k - 1].end
+                && (kapanis(p[k].text)
+                    || matches!(p[k].text, "!" | "?" | "…")
+                    || p[k].text.starts_with('.'))
             {
                 k += 1;
             }
             // Sonraki parça küçük harfle başlıyorsa cümle sürer.
             let surer = p
                 .get(k)
-                .is_some_and(|x| x.metin.chars().next().is_some_and(char::is_lowercase));
+                .is_some_and(|x| x.text.chars().next().is_some_and(char::is_lowercase));
             if !surer {
                 ekle(b, k);
                 bas_i = None;
@@ -269,25 +265,37 @@ fn cumle_sinirlari(p: &[Parca<'_>], mut ekle: impl FnMut(usize, usize)) {
     }
 }
 
-/// Metni tek geçişte cümle dilimlerine ve cümle içi parçalara böler; parçaların `bas` ve `son`
-/// konumları doğrudan `metin` içindeki bayt konumlarıdır.
-pub fn cumle_parcalari(metin: &str) -> Vec<(&str, Vec<Parca<'_>>)> {
-    let p = parcalar(metin);
+/// Splits `text` in a single pass into `(sentence_slice, token_spans)` pairs whose `start`/`end`
+/// byte offsets index directly into `text`.
+pub fn sentence_spans(text: &str) -> Vec<(&str, Vec<Span<'_>>)> {
+    let p = tokenize(text);
     let mut v = Vec::new();
     cumle_sinirlari(&p, |b, s| {
-        v.push((&metin[p[b].bas..p[s - 1].son], p[b..s].to_vec()));
+        v.push((&text[p[b].start..p[s - 1].end], p[b..s].to_vec()));
     });
     v
 }
 
-/// Metni cümlelere böler; her cümle kırpılmış metin dilimidir.
-pub fn cumleler(metin: &str) -> Vec<&str> {
-    let p = parcalar(metin);
+/// Turkish compatibility alias for [`sentence_spans`].
+#[inline]
+pub fn cumle_parcalari(metin: &str) -> Vec<(&str, Vec<Span<'_>>)> {
+    sentence_spans(metin)
+}
+
+/// Splits `text` into trimmed sentence slices.
+pub fn sentences(text: &str) -> Vec<&str> {
+    let p = tokenize(text);
     let mut v = Vec::new();
     cumle_sinirlari(&p, |b, s| {
-        v.push(&metin[p[b].bas..p[s - 1].son]);
+        v.push(&text[p[b].start..p[s - 1].end]);
     });
     v
+}
+
+/// Turkish compatibility alias for [`sentences`].
+#[inline]
+pub fn cumleler(metin: &str) -> Vec<&str> {
+    sentences(metin)
 }
 
 #[cfg(test)]
@@ -295,19 +303,19 @@ mod testler {
     use super::*;
 
     fn t(m: &str) -> Vec<&str> {
-        parcalar(m).iter().map(|p| p.metin).collect()
+        tokenize(m).iter().map(|p| p.text).collect()
     }
 
     #[test]
     fn byte_char_cursor_monotonic_and_rewind() {
         let text = "İstanbul'dan önemli örnekler!";
         let mut cur = ByteCharCursor::new(text);
-        let spans = parcalar(text);
+        let spans = tokenize(text);
         for span in &spans {
-            let start = cur.byte_to_char(span.bas);
-            let end = cur.byte_to_char(span.son);
-            let expected_start = text[..span.bas].chars().count();
-            let expected_end = text[..span.son].chars().count();
+            let start = cur.byte_to_char(span.start);
+            let end = cur.byte_to_char(span.end);
+            let expected_start = text[..span.start].chars().count();
+            let expected_end = text[..span.end].chars().count();
             assert_eq!(start, expected_start);
             assert_eq!(end, expected_end);
         }
@@ -342,10 +350,10 @@ mod testler {
     #[test]
     fn kesmeli_sira_sayilari() {
         for ornek in ["5.'si", "1.'lik", "2.’ye", "100.'sü"] {
-            let p = parcalar(ornek);
+            let p = tokenize(ornek);
             assert_eq!(p.len(), 1, "{ornek}: tek parça olmalı");
-            assert_eq!(p[0].tur, ParcaTuru::Sayi);
-            assert_eq!((p[0].bas, p[0].son), (0, ornek.len()));
+            assert_eq!(p[0].kind, SpanKind::Number);
+            assert_eq!((p[0].start, p[0].end), (0, ornek.len()));
         }
         // Tek tırnak kapaması kesmeli sıra sayısıyla karışmamalı.
         assert_eq!(
@@ -357,67 +365,67 @@ mod testler {
     #[test]
     fn cumle_bolme() {
         assert_eq!(
-            cumleler("Dr. Ali geldi. Gitti mi? \"Evet.\" dedi."),
+            sentences("Dr. Ali geldi. Gitti mi? \"Evet.\" dedi."),
             ["Dr. Ali geldi.", "Gitti mi?", "\"Evet.\" dedi."]
         );
-        assert_eq!(cumleler("Bitmeyen cümle"), ["Bitmeyen cümle"]);
+        assert_eq!(sentences("Bitmeyen cümle"), ["Bitmeyen cümle"]);
     }
 
     #[test]
     fn tek_gecis_cumle_parcalari() {
         let metin = "  İstanbul'dan 5.'si geldi!  \"Önemli bir e-posta mı?\" dedi. ";
-        let cp = cumle_parcalari(metin);
+        let cp = sentence_spans(metin);
         let c_dilimleri: Vec<&str> = cp.iter().map(|(c, _)| *c).collect();
-        assert_eq!(c_dilimleri, cumleler(metin));
+        assert_eq!(c_dilimleri, sentences(metin));
 
-        let duz_parcalar: Vec<Parca<'_>> = cp.iter().flat_map(|(_, p)| p.iter().copied()).collect();
-        assert_eq!(duz_parcalar, parcalar(metin));
+        let duz_parcalar: Vec<Span<'_>> = cp.iter().flat_map(|(_, p)| p.iter().copied()).collect();
+        assert_eq!(duz_parcalar, tokenize(metin));
 
         for (cumle, parca_listesi) in &cp {
             assert!(!parca_listesi.is_empty());
-            let ilk = parca_listesi.first().unwrap().bas;
-            let son = parca_listesi.last().unwrap().son;
+            let ilk = parca_listesi.first().unwrap().start;
+            let son = parca_listesi.last().unwrap().end;
             assert_eq!(*cumle, &metin[ilk..son]);
             for p in parca_listesi {
-                assert_eq!(p.metin, &metin[p.bas..p.son]);
+                assert_eq!(p.text, &metin[p.start..p.end]);
             }
         }
-        assert!(cumle_parcalari("   \n\t  ").is_empty());
+        assert!(sentence_spans("   \n\t  ").is_empty());
     }
 
     #[test]
     fn kisaltma_cakisma_ve_kesmeli_kisaltma() {
         // Küçük harfli kelime/emir fiili cümle sonunda noktalı kısaltma sanılmaz.
-        assert_eq!(cumleler("Onu bul. Sonra ara."), ["Onu bul.", "Sonra ara."]);
+        assert_eq!(sentences("Onu bul. Sonra ara."), ["Onu bul.", "Sonra ara."]);
         assert_eq!(
             t("Onu bul. Sonra ara."),
             ["Onu", "bul", ".", "Sonra", "ara", "."]
         );
         assert_eq!(
-            cumleler("Erken doğ. Geç öl. Hep gör."),
+            sentences("Erken doğ. Geç öl. Hep gör."),
             ["Erken doğ.", "Geç öl.", "Hep gör."]
         );
         // Gerçek kısaltma kullanımları korunur.
-        assert_eq!(cumleler("Dr. Ali geldi."), ["Dr. Ali geldi."]);
+        assert_eq!(sentences("Dr. Ali geldi."), ["Dr. Ali geldi."]);
         assert_eq!(
-            cumleler("Atatürk Bul. No: 5 açıldı."),
+            sentences("Atatürk Bul. No: 5 açıldı."),
             ["Atatürk Bul. No: 5 açıldı."]
         );
         assert_eq!(
-            cumleler("bkz. Bölüm 2 ve vb. Başlıklar."),
+            sentences("bkz. Bölüm 2 ve vb. Başlıklar."),
             ["bkz. Bölüm 2 ve vb. Başlıklar."]
         );
         assert_eq!(
-            cumleler("elma, armut vs. Meyveler alındı."),
+            sentences("elma, armut vs. Meyveler alındı."),
             ["elma, armut vs. Meyveler alındı."]
         );
 
         // Noktalı kısaltma + kesme + ek tek Kelime parçası olarak kalır.
-        let p = parcalar("Co.'nun Corp.'un ve Prof.'un A.B.D.'de T.C.'nin Inc.'den ofisi var.");
+        let p = tokenize("Co.'nun Corp.'un ve Prof.'un A.B.D.'de T.C.'nin Inc.'den ofisi var.");
         let kelimeler: Vec<&str> = p
             .iter()
-            .filter(|x| x.tur == ParcaTuru::Kelime)
-            .map(|x| x.metin)
+            .filter(|x| x.kind == SpanKind::Word)
+            .map(|x| x.text)
             .collect();
         assert_eq!(
             kelimeler,
@@ -438,19 +446,19 @@ mod testler {
     #[test]
     fn sira_sayisi_ve_ozel_isim() {
         assert_eq!(
-            cumleler("1. Dünya Savaşı başladı. 2. gün bitti."),
+            sentences("1. Dünya Savaşı başladı. 2. gün bitti."),
             ["1. Dünya Savaşı başladı.", "2. gün bitti."]
         );
         assert_eq!(
-            cumleler("2. Abdülhamid döneminde 3. Lig yoktu. Tarih 1923. Yeni dönem başladı."),
+            sentences("2. Abdülhamid döneminde 3. Lig yoktu. Tarih 1923. Yeni dönem başladı."),
             [
                 "2. Abdülhamid döneminde 3. Lig yoktu.",
                 "Tarih 1923.",
                 "Yeni dönem başladı.",
             ]
         );
-        let p = parcalar("1. Dünya Savaşı");
-        assert_eq!(p[0].metin, "1.");
-        assert_eq!(p[0].tur, ParcaTuru::Sayi);
+        let p = tokenize("1. Dünya Savaşı");
+        assert_eq!(p[0].text, "1.");
+        assert_eq!(p[0].kind, SpanKind::Number);
     }
 }

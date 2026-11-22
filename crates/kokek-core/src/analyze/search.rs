@@ -2,12 +2,13 @@
 //! over zero-copy [`LexiconView`].
 
 use crate::automaton::{
-    Analiz, Durum, Ek, EkId, baslangic_ref,
+    Analysis, Durum, Morpheme, MorphemeId, baslangic_ref,
     guards::{GuardId, History, eval_guard},
     table::{PAT_EMPTY, state_edges, state_meta},
 };
-use crate::lexicon::{FiilGovde, Kok, KokRef, LexiconView, Tur, kisaltma, ozel_isim};
+use crate::lexicon::{FiilGovde, Kok, KokRef, LexiconView, kisaltma, ozel_isim};
 use crate::phonology::{Baglam, harf_arasi_tiresiz, kesme_mi, sayi_okunusu, unlu_mu};
+use crate::types::Pos;
 
 use super::policy::MatchPolicy;
 
@@ -20,7 +21,7 @@ const AZAMI_EK_DERINLIGI: usize = 32;
 pub(crate) fn analyze_uncached<P: for<'w> MatchPolicy<'w>>(
     lex: LexiconView<'_>,
     kelime: &str,
-) -> Vec<Analiz> {
+) -> Vec<Analysis> {
     let r = analyze_lexicon::<P>(lex, kelime);
     if !r.is_empty() {
         return r;
@@ -36,7 +37,7 @@ pub(crate) fn analyze_uncached<P: for<'w> MatchPolicy<'w>>(
 
 /// Rakamla yazılmış sayı (1923'te, 5., 3,5'i): Zemberek `tryNumeral` gibi son okunan sözcük
 /// üstünden çözümlenir, kök rakamlı yazımdır.
-fn analyze_number<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str) -> Vec<Analiz> {
+fn analyze_number<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str) -> Vec<Analysis> {
     let ham = P::normalize_input(kelime).replace('’', "'");
     let (kok, ek) = match ham.split_once('\'') {
         Some(x) => x,
@@ -60,10 +61,10 @@ fn analyze_number<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str
     };
     search_word::<P>(lex, &cozulecek, None)
         .into_iter()
-        .filter(|a| a.tur == Tur::Sayi)
-        .map(|a| Analiz {
-            kok: kok.to_string(),
-            lemma: kok.to_string(),
+        .filter(|a| a.pos == Pos::Numeral)
+        .map(|a| Analysis {
+            root: kok.to_string(),
+            dictionary_form: kok.to_string(),
             stem_override: None,
             ..a
         })
@@ -71,7 +72,10 @@ fn analyze_number<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str
 }
 
 /// Sözlük ve kesmeli özel isim/kısaltma çözümlemesi (`ExactPolicy` ve `AsciiPolicy` için tek yol).
-fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str) -> Vec<Analiz> {
+fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(
+    lex: LexiconView<'_>,
+    kelime: &str,
+) -> Vec<Analysis> {
     let norm = P::normalize_input(kelime);
     let Some((kesme_harf, (kesme_bayt, kesme_c))) = norm
         .char_indices()
@@ -99,13 +103,13 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &st
         .collect();
     let duz = format!("{on}{ek_duz}");
     let check = P::prepare_apostrophe_check(&duz, &on);
-    let govde_tutar = |a: &Analiz| P::matches_apostrophe(&check, a);
+    let govde_tutar = |a: &Analysis| P::matches_apostrophe(&check, a);
 
-    let sonuc: Vec<Analiz> = search_word::<P>(lex, &duz, None)
+    let sonuc: Vec<Analysis> = search_word::<P>(lex, &duz, None)
         .into_iter()
         .filter(|a| {
-            matches!(a.tur, Tur::Isim | Tur::OzelIsim | Tur::Kisaltma)
-                && (govde_tutar(a) || a.ekler.iter().any(|e| e.kimlik == "P3sg"))
+            matches!(a.pos, Pos::Noun | Pos::ProperNoun | Pos::Abbreviation)
+                && (govde_tutar(a) || a.morphemes.iter().any(|e| e.id == MorphemeId::P3sg))
         })
         .collect();
     if !sonuc.is_empty() {
@@ -118,9 +122,9 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &st
             let Some(gecici) = kisaltma(&on, ters_uyum) else {
                 break;
             };
-            let r: Vec<Analiz> = search_word::<P>(lex, &duz, Some(&gecici))
+            let r: Vec<Analysis> = search_word::<P>(lex, &duz, Some(&gecici))
                 .into_iter()
-                .filter(|a| a.tur == Tur::Kisaltma && govde_tutar(a))
+                .filter(|a| a.pos == Pos::Abbreviation && govde_tutar(a))
                 .collect();
             if !r.is_empty() || !iki_deneme {
                 return r;
@@ -134,9 +138,9 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &st
     let Some(gecici) = ozel_isim(&on) else {
         return Vec::new();
     };
-    let r: Vec<Analiz> = search_word::<P>(lex, &duz, Some(&gecici))
+    let r: Vec<Analysis> = search_word::<P>(lex, &duz, Some(&gecici))
         .into_iter()
-        .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
+        .filter(|a| a.pos == Pos::ProperNoun && govde_tutar(a))
         .collect();
     if !r.is_empty() || !P::ALLOW_ASCII_OOV_FALLBACK {
         return r;
@@ -175,9 +179,9 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &st
             };
             let mut alt = gecici.clone();
             alt.okunus = Some(ok);
-            let r2: Vec<Analiz> = search_word::<P>(lex, &duz, Some(&alt))
+            let r2: Vec<Analysis> = search_word::<P>(lex, &duz, Some(&alt))
                 .into_iter()
-                .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
+                .filter(|a| a.pos == Pos::ProperNoun && govde_tutar(a))
                 .collect();
             if !r2.is_empty() {
                 return r2;
@@ -192,15 +196,15 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
     lex: LexiconView<'_>,
     girdi: &str,
     gecici: Option<&Kok>,
-) -> Vec<Analiz> {
+) -> Vec<Analysis> {
     if girdi.len() > AZAMI_KELIME_BAYT {
         return Vec::new();
     }
     let (kelime_cow, son_sapka) = P::prepare_word(girdi);
     let kelime = kelime_cow.as_ref();
     let custom_lex = lex.overlay.is_some() || lex.base.base_id() != 1;
-    let mut sonuc: Vec<Analiz> = Vec::new();
-    let mut yol: Vec<(EkId, <P as MatchPolicy<'_>>::Surface)> = Vec::new();
+    let mut sonuc: Vec<Analysis> = Vec::new();
+    let mut yol: Vec<(MorphemeId, <P as MatchPolicy<'_>>::Surface)> = Vec::new();
 
     P::for_each_prefix_hit(lex, kelime, son_sapka, gecici, |g, kalan| {
         let kok = g.kok;
@@ -244,15 +248,15 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
             } else {
                 None
             };
-            let a = Analiz {
-                kok: kok.kok.to_string(),
-                lemma: kok.ham.to_string(),
-                tur: kok.tur,
-                ekler: ekler
+            let a = Analysis {
+                root: kok.kok.to_string(),
+                dictionary_form: kok.ham.to_string(),
+                pos: kok.tur,
+                morphemes: ekler
                     .iter()
-                    .map(|&(kimlik, yuzey)| Ek {
-                        kimlik: kimlik.as_str(),
-                        yuzey: P::materialize(yuzey),
+                    .map(|&(id, yuzey)| Morpheme {
+                        id,
+                        surface: P::materialize(yuzey),
                     })
                     .collect(),
                 stem_override,
@@ -272,11 +276,11 @@ fn dfs<'w, P, F>(
     b: Baglam,
     h: History,
     kalan: &'w str,
-    yol: &mut Vec<(EkId, P::Surface)>,
+    yol: &mut Vec<(MorphemeId, P::Surface)>,
     bulundu: &mut F,
 ) where
     P: MatchPolicy<'w>,
-    F: FnMut(&[(EkId, P::Surface)]),
+    F: FnMut(&[(MorphemeId, P::Surface)]),
 {
     if kalan.is_empty() && state_meta(d).is_terminal() {
         bulundu(yol);

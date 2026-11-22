@@ -29,6 +29,8 @@ include = [
 [features]
 default = []
 ud = ["kokek-core/ud"]
+serde = ["kokek-core/serde"]
+rayon = ["kokek-core/rayon"]
 
 [dependencies]
 kokek-core = { version = "0.1.0", path = "crates/kokek-core", default-features = false }

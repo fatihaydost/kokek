@@ -9,135 +9,138 @@ pub(crate) use inflect::generate_forms;
 
 #[cfg(test)]
 mod tests {
-    use crate::analyze::Cozumleyici;
-    use crate::automaton::EkId::*;
+    use crate::analyze::Analyzer;
+    use crate::automaton::MorphemeId::{self, *};
     use crate::error::KokekError;
-    use crate::lexicon::{Tur, ZamirTur};
+    use crate::types::{Pos, PronounKind};
 
     use super::{ApostrophePolicy, SuffixSpec};
 
     #[test]
     fn generate_spec_examples_and_irregulars() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Core §3.2 examples
         assert_eq!(
-            c.generate("kitap", Tur::Isim, &[A3pl, P1pl, Abl]).unwrap(),
+            c.generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl]).unwrap(),
             vec!["kitaplarımızdan"]
         );
         assert_eq!(
-            c.generate("kitap", Tur::Isim, &[Acc]).unwrap(),
+            c.generate("kitap", Pos::Noun, &[Acc]).unwrap(),
             vec!["kitabı"]
         );
         assert_eq!(
-            c.generate("git", Tur::Fiil, &[Prog1, A1sg]).unwrap(),
+            c.generate("git", Pos::Verb, &[Prog1, A1sg]).unwrap(),
             vec!["gidiyorum"]
         );
         assert_eq!(
-            c.generate("saat", Tur::Isim, &[A3pl]).unwrap(),
+            c.generate("saat", Pos::Noun, &[A3pl]).unwrap(),
             vec!["saatler"]
         );
         assert_eq!(
-            c.generate("burun", Tur::Isim, &[P1sg]).unwrap(),
+            c.generate("burun", Pos::Noun, &[P1sg]).unwrap(),
             vec!["burnum"]
         );
-        let hak_p3sg = c.generate("hak", Tur::Isim, &[P3sg]).unwrap();
+        let hak_p3sg = c.generate("hak", Pos::Noun, &[P3sg]).unwrap();
         assert_eq!(hak_p3sg.first().map(String::as_str), Some("hakkı"));
         assert_eq!(
-            c.generate("oku", Tur::Fiil, &[Fut, A1sg]).unwrap(),
+            c.generate("oku", Pos::Verb, &[Fut, A1sg]).unwrap(),
             vec!["okuyacağım"]
         );
         assert_eq!(
-            c.generate("oku", Tur::Fiil, &[Fut, Past]).unwrap(),
+            c.generate("oku", Pos::Verb, &[Fut, Past]).unwrap(),
             vec!["okuyacaktı"]
         );
 
         // Special stems, irregular pronouns, compounds, long zero chains, circumflex roots
         assert_eq!(
-            c.generate("de", Tur::Fiil, &[Prog1, A1sg]).unwrap(),
+            c.generate("de", Pos::Verb, &[Prog1, A1sg]).unwrap(),
             vec!["diyorum"]
         );
         assert_eq!(
-            c.generate("ye", Tur::Fiil, &[Prog1, A1sg]).unwrap(),
+            c.generate("ye", Pos::Verb, &[Prog1, A1sg]).unwrap(),
             vec!["yiyorum"]
         );
         assert_eq!(
-            c.generate("ben", Tur::Zamir(ZamirTur::Kisi), &[Dat])
+            c.generate("ben", Pos::Pronoun(PronounKind::Personal), &[Dat])
                 .unwrap(),
             vec!["bana"]
         );
-        assert_eq!(c.generate("su", Tur::Isim, &[Gen]).unwrap(), vec!["suyun"]);
+        assert_eq!(c.generate("su", Pos::Noun, &[Gen]).unwrap(), vec!["suyun"]);
         assert_eq!(
-            c.generate("anasınıfı", Tur::Isim, &[Loc]).unwrap(),
+            c.generate("anasınıfı", Pos::Noun, &[Loc]).unwrap(),
             vec!["anasınıfında"]
         );
         assert_eq!(
-            c.generate("zeytinyağı", Tur::Isim, &[With])
+            c.generate("zeytinyağı", Pos::Noun, &[With])
                 .unwrap()
                 .first()
                 .map(String::as_str),
             Some("zeytinyağlı")
         );
-        assert_eq!(c.generate("ev", Tur::Isim, &[Cop]).unwrap(), vec!["evdir"]);
+        assert_eq!(c.generate("ev", Pos::Noun, &[Cop]).unwrap(), vec!["evdir"]);
         assert_eq!(
-            c.generate("güzel", Tur::Sifat, &[Cop]).unwrap(),
+            c.generate("güzel", Pos::Adjective, &[Cop]).unwrap(),
             vec!["güzeldir"]
         );
-        assert_eq!(c.generate("mı", Tur::Soru, &[A1sg]).unwrap(), vec!["mıyım"]);
         assert_eq!(
-            c.generate("mı", Tur::Soru, &[Pres, A1sg]).unwrap(),
+            c.generate("mı", Pos::Question, &[A1sg]).unwrap(),
             vec!["mıyım"]
         );
         assert_eq!(
-            c.generate("gibi", Tur::Edat, &[P3sg, Dat]).unwrap(),
+            c.generate("mı", Pos::Question, &[Pres, A1sg]).unwrap(),
+            vec!["mıyım"]
+        );
+        assert_eq!(
+            c.generate("gibi", Pos::Postposition, &[P3sg, Dat]).unwrap(),
             vec!["gibisine"]
         );
         assert!(
-            c.generate("içeri", Tur::Isim, &[Loc])
+            c.generate("içeri", Pos::Noun, &[Loc])
                 .unwrap()
                 .contains(&"içerde".to_string())
         );
         assert_eq!(
-            c.generate("kâğıt", Tur::Isim, &[Acc]).unwrap(),
+            c.generate("kâğıt", Pos::Noun, &[Acc]).unwrap(),
             vec!["kağıdı"]
         );
         assert_eq!(
-            c.generate("başla", Tur::Fiil, &[Prog1, A1sg]).unwrap(),
+            c.generate("başla", Pos::Verb, &[Prog1, A1sg]).unwrap(),
             vec!["başlıyorum"]
         );
         assert_eq!(
-            c.generate("kavur", Tur::Fiil, &[Pass, Past]).unwrap(),
+            c.generate("kavur", Pos::Verb, &[Pass, Past]).unwrap(),
             vec!["kavruldu"]
         );
 
         // Runtime overlay lexicon generation
-        let custom = Cozumleyici::builder()
+        let custom = Analyzer::builder()
             .add_dictionary("çörçilok [P:Noun; A:Voicing]")
             .unwrap()
             .build()
             .unwrap();
         assert_eq!(
-            custom.generate("çörçilok", Tur::Isim, &[Acc]).unwrap(),
+            custom.generate("çörçilok", Pos::Noun, &[Acc]).unwrap(),
             vec!["çörçiloğu"]
         );
     }
 
     #[test]
     fn generate_errors_are_typed_and_informative() {
-        let c = Cozumleyici::new();
-        let err_unknown = c.generate("olmayankokxyz", Tur::Isim, &[Loc]).unwrap_err();
+        let c = Analyzer::new();
+        let err_unknown = c.generate("olmayankokxyz", Pos::Noun, &[Loc]).unwrap_err();
         assert!(matches!(
             err_unknown,
-            KokekError::UnknownRoot { pos: Tur::Isim, .. }
+            KokekError::UnknownRoot { pos: Pos::Noun, .. }
         ));
 
-        let err_seq = c.generate("kitap", Tur::Isim, &[Prog1]).unwrap_err();
+        let err_seq = c.generate("kitap", Pos::Noun, &[Prog1]).unwrap_err();
         assert!(matches!(
             err_seq,
             KokekError::InvalidMorphemeSequence { ref morpheme, .. } if morpheme == "Prog1"
         ));
 
-        let err_double_neg = c.generate("git", Tur::Fiil, &[Neg, Neg]).unwrap_err();
+        let err_double_neg = c.generate("git", Pos::Verb, &[Neg, Neg]).unwrap_err();
         assert!(matches!(
             err_double_neg,
             KokekError::InvalidMorphemeSequence {
@@ -149,42 +152,42 @@ mod tests {
 
     #[test]
     fn generate_to_analyze_roundtrip_invariant() {
-        let c = Cozumleyici::new();
-        let cases: &[(&str, Tur, &[crate::automaton::EkId])] = &[
-            ("kitap", Tur::Isim, &[]),
-            ("kitap", Tur::Isim, &[Acc]),
-            ("kitap", Tur::Isim, &[A3pl, P1pl, Abl]),
-            ("ev", Tur::Isim, &[Loc, Rel, A3pl, Gen]),
-            ("ev", Tur::Isim, &[Past, A1sg]),
-            ("ev", Tur::Isim, &[Cop]),
-            ("saat", Tur::Isim, &[A3pl, Loc]),
-            ("kalp", Tur::Isim, &[Acc]),
-            ("burun", Tur::Isim, &[P1sg, Abl]),
-            ("hak", Tur::Isim, &[P3sg, Dat]),
-            ("renk", Tur::Isim, &[P3sg]),
-            ("su", Tur::Isim, &[Gen]),
-            ("su", Tur::Isim, &[P1sg]),
-            ("anasınıfı", Tur::Isim, &[Loc]),
-            ("zeytinyağı", Tur::Isim, &[With]),
-            ("git", Tur::Fiil, &[Prog1, A1sg]),
-            ("git", Tur::Fiil, &[Aor, A1pl]),
-            ("gel", Tur::Fiil, &[Neg, Past, A1sg]),
-            ("oku", Tur::Fiil, &[Fut, A1sg]),
-            ("oku", Tur::Fiil, &[Fut, Past]),
-            ("oku", Tur::Fiil, &[Unable, Past, A1sg]),
-            ("oku", Tur::Fiil, &[Inf1, Abl]),
-            ("oku", Tur::Fiil, &[PastPart, P1sg]),
-            ("de", Tur::Fiil, &[Prog1, A1sg]),
-            ("ye", Tur::Fiil, &[Fut, A1sg]),
-            ("başla", Tur::Fiil, &[Prog1, A3pl]),
-            ("güzel", Tur::Sifat, &[Ness, Abl]),
-            ("güzel", Tur::Sifat, &[Cop]),
-            ("ben", Tur::Zamir(ZamirTur::Kisi), &[Dat]),
-            ("ben", Tur::Zamir(ZamirTur::Kisi), &[Gen]),
-            ("o", Tur::Zamir(ZamirTur::Kisi), &[A3pl, Abl]),
-            ("kendi", Tur::Zamir(ZamirTur::Donus), &[P1sg, Loc]),
-            ("gibi", Tur::Edat, &[P3sg, Dat]),
-            ("mı", Tur::Soru, &[Past, A2sg]),
+        let c = Analyzer::new();
+        let cases: &[(&str, Pos, &[MorphemeId])] = &[
+            ("kitap", Pos::Noun, &[]),
+            ("kitap", Pos::Noun, &[Acc]),
+            ("kitap", Pos::Noun, &[A3pl, P1pl, Abl]),
+            ("ev", Pos::Noun, &[Loc, Rel, A3pl, Gen]),
+            ("ev", Pos::Noun, &[Past, A1sg]),
+            ("ev", Pos::Noun, &[Cop]),
+            ("saat", Pos::Noun, &[A3pl, Loc]),
+            ("kalp", Pos::Noun, &[Acc]),
+            ("burun", Pos::Noun, &[P1sg, Abl]),
+            ("hak", Pos::Noun, &[P3sg, Dat]),
+            ("renk", Pos::Noun, &[P3sg]),
+            ("su", Pos::Noun, &[Gen]),
+            ("su", Pos::Noun, &[P1sg]),
+            ("anasınıfı", Pos::Noun, &[Loc]),
+            ("zeytinyağı", Pos::Noun, &[With]),
+            ("git", Pos::Verb, &[Prog1, A1sg]),
+            ("git", Pos::Verb, &[Aor, A1pl]),
+            ("gel", Pos::Verb, &[Neg, Past, A1sg]),
+            ("oku", Pos::Verb, &[Fut, A1sg]),
+            ("oku", Pos::Verb, &[Fut, Past]),
+            ("oku", Pos::Verb, &[Unable, Past, A1sg]),
+            ("oku", Pos::Verb, &[Inf1, Abl]),
+            ("oku", Pos::Verb, &[PastPart, P1sg]),
+            ("de", Pos::Verb, &[Prog1, A1sg]),
+            ("ye", Pos::Verb, &[Fut, A1sg]),
+            ("başla", Pos::Verb, &[Prog1, A3pl]),
+            ("güzel", Pos::Adjective, &[Ness, Abl]),
+            ("güzel", Pos::Adjective, &[Cop]),
+            ("ben", Pos::Pronoun(PronounKind::Personal), &[Dat]),
+            ("ben", Pos::Pronoun(PronounKind::Personal), &[Gen]),
+            ("o", Pos::Pronoun(PronounKind::Personal), &[A3pl, Abl]),
+            ("kendi", Pos::Pronoun(PronounKind::Reflexive), &[P1sg, Loc]),
+            ("gibi", Pos::Postposition, &[P3sg, Dat]),
+            ("mı", Pos::Question, &[Past, A2sg]),
         ];
 
         for &(root, pos, morphemes) in cases {
@@ -195,15 +198,15 @@ mod tests {
                 !surfaces.is_empty(),
                 "empty generation for ({root:?}, {pos:?}, {morphemes:?})"
             );
-            let expected_ids: Vec<&str> = morphemes.iter().map(|m| m.as_str()).collect();
+            let expected_ids: Vec<MorphemeId> = morphemes.to_vec();
             for surf in surfaces {
-                let parses = c.cozumle(&surf);
+                let parses = c.analyze(&surf);
                 let matched = parses.iter().any(|a| {
-                    a.kok == root
-                        && a.tur == pos
-                        && a.ekler
+                    a.root == root
+                        && a.pos == pos
+                        && a.morphemes
                             .iter()
-                            .map(|e| e.kimlik)
+                            .map(|e| e.id)
                             .eq(expected_ids.iter().copied())
                 });
                 assert!(
@@ -216,7 +219,7 @@ mod tests {
 
     #[test]
     fn attach_spec_examples_and_policies() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Numerals
         assert_eq!(
@@ -308,7 +311,7 @@ mod tests {
         assert_eq!(
             c.attach(
                 "Van",
-                &SuffixSpec::from_morphemes(&[Dat]).with_pos(Tur::OzelIsim)
+                &SuffixSpec::from_morphemes(&[Dat]).with_pos(Pos::ProperNoun)
             ),
             "Van'a"
         );

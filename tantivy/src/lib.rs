@@ -1,21 +1,26 @@
-//! Tantivy 0.27 için Türkçe morfolojik tokenizer (`kokek`, saf MIT OR Apache-2.0).
+//! Turkish morphological tokenizer for Tantivy 0.27 powered by [`kokek`] (pure `MIT OR Apache-2.0`).
 //!
-//! Üç kök üretme kipi ve esnek sorgu yardımcıları sunar:
-//! 1. **Seçimli tek kök kipi (varsayılan — [`KokekTokenizer::secimli`], [`kaydet`]):**
-//!    Metni tek geçişli `kokek::bolutleme::cumle_parcalari` ile cümle ve parçalara ayırır,
-//!    `Cozumleyici::cumle` ile bağlama göre belirsizliği giderilmiş **tek** sözlük kökü üretir.
-//!    `QueryParser::for_index` ile tek kelimeli sorgular, öbek sorguları ve pozisyonsuz
-//!    (`IndexRecordOption::Basic`) şemalarda kutudan çıktığı gibi çalışır.
-//! 2. **ASCII / klavye hoşgörülü esnek sorgu kipi ([`KokekTokenizer::esnek`],
-//!    [`sorgu_ayristirici_esnek`]):**
-//!    `Cozumleyici::cumle_esnek` ile İngilizce klavyeyle yazılmış sorguları (`"isiktan"`,
-//!    `"gonlumuzden"`, `"ogrencilerin"`, `"sirketine"`, `"kitabini"`, `"okuyamadim"`) morfolojik
-//!    ünlü/ünsüz uyumu doğrulamasıyla gerçek Türkçe köklerine indirger; hem seçimli hem iki
-//!    aşamalı indekslerle birlikte kullanılabilir.
-//! 3. **İki aşamalı yüksek duyarlılık kipi ([`KokekTokenizer::tum_kokler`] indeks +
-//!    [`sorgu_ayristirici`] veya [`sorgu_ayristirici_esnek`] sorgu):**
-//!    İndekslemede kelimenin olası bütün köklerini aynı pozisyonda yazar, sorguda ise tek kök
-//!    üreten [`SORGU_AD`] ya da [`ESNEK_SORGU_AD`] analizörünü kullanır.
+//! Provides disambiguated root/stem indexing, two-stage high-recall indexing, and ASCII/diacritic-
+//! tolerant query parsing:
+//!
+//! 1. **Disambiguated single-root mode (default — [`KokekTokenizer::disambiguated`], [`register`]):**
+//!    Segments text in a single pass via [`kokek::sentence_spans`] and selects one context-aware
+//!    deep dictionary root per word using [`Analyzer::disambiguate`]. Works out of the box with
+//!    `QueryParser::for_index`, phrase queries, and positionless (`IndexRecordOption::Basic`) schemas.
+//! 2. **ASCII / diacritic-tolerant query mode ([`KokekTokenizer::flexible`], [`query_parser_flexible`]):**
+//!    Maps keyboard-folded Turkish queries (`"isiktan"`, `"gonlumuzden"`, `"ogrencilerin"`,
+//!    `"sirketine"`, `"kitabini"`, `"okuyamadim"`) to their true Turkish roots under full
+//!    phonological harmony; works against both single-stage and two-stage indexes.
+//! 3. **Two-stage high-recall mode ([`KokekTokenizer::all_roots`] at index time +
+//!    [`query_parser`] / [`query_parser_flexible`] at query time):**
+//!    Emits all candidate roots at the same token position during indexing and disambiguates
+//!    queries to a single root via [`QUERY_TOKENIZER_NAME`] or [`FLEXIBLE_QUERY_TOKENIZER_NAME`].
+//! 4. **Derivation-preserving stem modes ([`register_stem`], [`register_stem_two_stage`],
+//!    [`query_parser_stem`], [`query_parser_stem_flexible`]):**
+//!    Preserves derivational stems (`"gözlüğüm"` → `"gözlük"`, `"bakanlıktan"` → `"bakanlık"`)
+//!    while stripping inflectional suffixes.
+//!
+//! Zero-overhead Turkish compatibility aliases live in [`tr`].
 //!
 //! ```
 //! use tantivy::Index;
@@ -23,504 +28,978 @@
 //! use tantivy::schema::{IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
 //!
 //! let mut sb = Schema::builder();
-//! let secenek = TextOptions::default().set_indexing_options(
+//! let text_opts = TextOptions::default().set_indexing_options(
 //!     TextFieldIndexing::default()
-//!         .set_tokenizer(kokek_tantivy::AD)
+//!         .set_tokenizer(kokek_tantivy::TOKENIZER_NAME)
 //!         .set_index_option(IndexRecordOption::WithFreqsAndPositions),
 //! );
-//! let metin = sb.add_text_field("metin", secenek);
+//! let body = sb.add_text_field("body", text_opts);
 //! let index = Index::create_in_ram(sb.build());
-//! kokek_tantivy::kaydet(&index);
-//! let ayristirici = QueryParser::for_index(&index, vec![metin]);
-//! assert!(ayristirici.parse_query("doğa").is_ok());
+//! kokek_tantivy::register(&index);
+//! let parser = QueryParser::for_index(&index, vec![body]);
+//! assert!(parser.parse_query("doğa").is_ok());
 //! ```
+#![forbid(unsafe_code)]
 
 use std::sync::{Arc, OnceLock};
 
-use kokek::bolutleme::{self, ParcaTuru};
-use kokek::{Cozumleyici, yedek_arama_kokleri, yedek_arama_koku};
+use kokek::{
+    AnalysisMode, Analyzer, SpanKind, fallback_root, fallback_roots, sentence_spans, tokenize,
+};
 use tantivy::Index;
 use tantivy::query::QueryParser;
 use tantivy::schema::{Field, FieldType};
 use tantivy::tokenizer::{TextAnalyzer, Token, TokenStream, Tokenizer, TokenizerManager};
 
-/// Şemada `.set_tokenizer(kokek_tantivy::AD)` ile verilecek varsayılan analizör adı.
-pub const AD: &str = "kokek";
+/// Default tokenizer name passed to `.set_tokenizer(kokek_tantivy::TOKENIZER_NAME)`.
+pub const TOKENIZER_NAME: &str = "kokek";
 
-/// İki aşamalı kipte sorgu çözümlemesi için kullanılan tek köklü analizör adı.
-pub const SORGU_AD: &str = "kokek_sorgu";
+/// Single-term disambiguating query tokenizer name used in two-stage indexing mode.
+pub const QUERY_TOKENIZER_NAME: &str = "kokek_sorgu";
 
-/// ASCII / klavye hoşgörülü tek köklü sorgu analizörü adı.
-pub const ESNEK_SORGU_AD: &str = "kokek_esnek_sorgu";
+/// ASCII / diacritic-tolerant single-term query tokenizer name.
+pub const FLEXIBLE_QUERY_TOKENIZER_NAME: &str = "kokek_esnek_sorgu";
 
-static PAYLASILAN: OnceLock<Arc<Cozumleyici>> = OnceLock::new();
+static SHARED_ANALYZER: OnceLock<Analyzer> = OnceLock::new();
 
-fn paylasilan_cozumleyici() -> Arc<Cozumleyici> {
-    PAYLASILAN
-        .get_or_init(|| Arc::new(Cozumleyici::new()))
-        .clone()
+fn shared_analyzer() -> Analyzer {
+    SHARED_ANALYZER.get_or_init(Analyzer::new).clone()
 }
 
-/// Kök veya gövde üretme kipi.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Kip {
-    /// Cümle bağlamına göre belirsizliği giderilmiş tek kök (`Cozumleyici::cumle`).
+/// Term-emission strategy for [`KokekTokenizer`].
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TokenizerMode {
+    /// Context-disambiguated single deep dictionary root (`AnalysisMode::Strict`).
     #[default]
-    Secimli,
-    /// ASCII / klavye yazım hoşgörülü tek kök (`Cozumleyici::cumle_esnek`).
-    Esnek,
-    /// Kelimenin olası bütün kökleri aynı pozisyonda (`Cozumleyici::cozumle`).
-    TumKokler,
-    /// Yapım eklerini koruyup çekim eklerini soyan bağlamsal tek gövde (`Cozumleyici::cumle_govde`).
-    Govde,
-    /// ASCII / klavye hoşgörülü yapım-koruyan tek gövde (`Cozumleyici::cumle_govde_esnek`).
-    EsnekGovde,
-    /// Kelimenin olası bütün yapım-koruyan gövdeleri aynı pozisyonda (`Analiz::govde`).
-    TumGovdeler,
+    Disambiguated,
+    /// ASCII / diacritic-tolerant context-disambiguated single root (`AnalysisMode::Flexible`).
+    Flexible,
+    /// All candidate deep dictionary roots emitted at the same position.
+    AllRoots,
+    /// Derivation-preserving context-disambiguated single stem (`AnalysisMode::Strict`).
+    Stem,
+    /// ASCII / diacritic-tolerant derivation-preserving single stem (`AnalysisMode::Flexible`).
+    FlexibleStem,
+    /// All candidate derivation-preserving stems emitted at the same position.
+    AllStems,
 }
 
-/// Sözlüğü süreç başına bir kez yükleyen Türkçe Tantivy tokenizer'ı; kopyaları aynı çözümleyiciyi paylaşır.
+/// Turkish morphological Tantivy [`Tokenizer`] backed by a zero-copy, O(1)-cloneable [`Analyzer`].
 #[derive(Clone)]
 pub struct KokekTokenizer {
-    cozumleyici: Arc<Cozumleyici>,
-    kip: Kip,
-    tokenlar: Vec<Token>,
+    analyzer: Analyzer,
+    mode: TokenizerMode,
+    tokens: Vec<Token>,
 }
 
 impl Default for KokekTokenizer {
     fn default() -> Self {
-        Self::secimli()
+        Self::disambiguated()
     }
 }
 
-/// Seçimli (tek köklü) tokenizer'ı [`AD`] ve [`SORGU_AD`], esnek sorgu analizörünü ise
-/// [`ESNEK_SORGU_AD`] adıyla indekse kaydeder.
+/// Registers single-stage disambiguated tokenizers under [`TOKENIZER_NAME`] and
+/// [`QUERY_TOKENIZER_NAME`], plus the ASCII-tolerant query tokenizer under
+/// [`FLEXIBLE_QUERY_TOKENIZER_NAME`].
+pub fn register(index: &Index) {
+    register_with(index, shared_analyzer());
+}
+
+/// Registers single-stage disambiguated tokenizers backed by a custom [`Analyzer`] (e.g. built
+/// with [`kokek::AnalyzerBuilder::add_dictionary`]).
+pub fn register_with(index: &Index, analyzer: Analyzer) {
+    let strict = TextAnalyzer::from(KokekTokenizer::with_analyzer(
+        analyzer.clone(),
+        TokenizerMode::Disambiguated,
+    ));
+    let flexible = TextAnalyzer::from(KokekTokenizer::with_analyzer(
+        analyzer,
+        TokenizerMode::Flexible,
+    ));
+    index.tokenizers().register(TOKENIZER_NAME, strict.clone());
+    index.tokenizers().register(QUERY_TOKENIZER_NAME, strict);
+    index
+        .tokenizers()
+        .register(FLEXIBLE_QUERY_TOKENIZER_NAME, flexible);
+}
+
+/// Registers two-stage (high-recall) root tokenizers: [`TokenizerMode::AllRoots`] under
+/// [`TOKENIZER_NAME`], [`TokenizerMode::Disambiguated`] under [`QUERY_TOKENIZER_NAME`], and
+/// [`TokenizerMode::Flexible`] under [`FLEXIBLE_QUERY_TOKENIZER_NAME`].
 ///
-/// Standart tek aşamalı kiptir: `QueryParser::for_index(&index, ...)` ile doğrudan ya da ASCII
-/// hoşgörülü sorgular için [`sorgu_ayristirici_esnek`] ile kullanılır.
-pub fn kaydet(index: &Index) {
-    kaydet_ile(index, paylasilan_cozumleyici());
+/// Pair with [`query_parser`] or [`query_parser_flexible`] on the query path.
+pub fn register_two_stage(index: &Index) {
+    register_two_stage_with(index, shared_analyzer());
 }
 
-/// Özel sözlük eklenmiş paylaşımlı `Cozumleyici` ile tek aşamalı analizörleri indekse kaydeder.
-pub fn kaydet_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
-    let secimli = TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-        cozumleyici.clone(),
-        Kip::Secimli,
+/// Registers two-stage (high-recall) root tokenizers backed by a custom [`Analyzer`].
+pub fn register_two_stage_with(index: &Index, analyzer: Analyzer) {
+    index.tokenizers().register(
+        TOKENIZER_NAME,
+        TextAnalyzer::from(KokekTokenizer::with_analyzer(
+            analyzer.clone(),
+            TokenizerMode::AllRoots,
+        )),
+    );
+    index.tokenizers().register(
+        QUERY_TOKENIZER_NAME,
+        TextAnalyzer::from(KokekTokenizer::with_analyzer(
+            analyzer.clone(),
+            TokenizerMode::Disambiguated,
+        )),
+    );
+    index.tokenizers().register(
+        FLEXIBLE_QUERY_TOKENIZER_NAME,
+        TextAnalyzer::from(KokekTokenizer::with_analyzer(
+            analyzer,
+            TokenizerMode::Flexible,
+        )),
+    );
+}
+
+/// Registers single-stage derivation-preserving stem tokenizers (`"gözlüğüm"` → `"gözlük"`) under
+/// [`TOKENIZER_NAME`] and [`QUERY_TOKENIZER_NAME`], plus [`TokenizerMode::FlexibleStem`] under
+/// [`FLEXIBLE_QUERY_TOKENIZER_NAME`].
+pub fn register_stem(index: &Index) {
+    register_stem_with(index, shared_analyzer());
+}
+
+/// Registers single-stage derivation-preserving stem tokenizers backed by a custom [`Analyzer`].
+pub fn register_stem_with(index: &Index, analyzer: Analyzer) {
+    let stem = TextAnalyzer::from(KokekTokenizer::with_analyzer(
+        analyzer.clone(),
+        TokenizerMode::Stem,
     ));
-    let esnek = TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(cozumleyici, Kip::Esnek));
-    index.tokenizers().register(AD, secimli.clone());
-    index.tokenizers().register(SORGU_AD, secimli);
-    index.tokenizers().register(ESNEK_SORGU_AD, esnek);
-}
-
-/// İki aşamalı (yüksek duyarlılık) kip: indekse [`AD`] adıyla tüm kökleri üreten analizörü,
-/// [`SORGU_AD`] adıyla seçimli analizörü ve [`ESNEK_SORGU_AD`] adıyla ASCII esnek analizörü kaydeder.
-///
-/// Tantivy `QueryParser` şemadaki alan analizör adını (`AD`) aradığı için sorgu tarafında
-/// [`sorgu_ayristirici`] veya [`sorgu_ayristirici_esnek`] kullanılmalıdır.
-pub fn kaydet_iki_asamali(index: &Index) {
-    kaydet_iki_asamali_ile(index, paylasilan_cozumleyici());
-}
-
-/// Özel sözlük eklenmiş paylaşımlı `Cozumleyici` ile iki aşamalı analizörleri indekse kaydeder.
-pub fn kaydet_iki_asamali_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
-    index.tokenizers().register(
-        AD,
-        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-            cozumleyici.clone(),
-            Kip::TumKokler,
-        )),
-    );
-    index.tokenizers().register(
-        SORGU_AD,
-        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-            cozumleyici.clone(),
-            Kip::Secimli,
-        )),
-    );
-    index.tokenizers().register(
-        ESNEK_SORGU_AD,
-        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(cozumleyici, Kip::Esnek)),
-    );
-}
-
-/// Yapım-koruyan gövdeleme kipini (`gözlüğüm` → `"gözlük"`, `bakanlıktan` → `"bakanlık"`)
-/// [`AD`] ve [`SORGU_AD`], ASCII esnek karşılığını ise [`ESNEK_SORGU_AD`] adıyla indekse kaydeder.
-pub fn kaydet_govde(index: &Index) {
-    kaydet_govde_ile(index, paylasilan_cozumleyici());
-}
-
-/// Özel sözlük eklenmiş paylaşımlı `Cozumleyici` ile yapım-koruyan gövde analizörlerini kaydeder.
-pub fn kaydet_govde_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
-    let govde = TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-        cozumleyici.clone(),
-        Kip::Govde,
+    let flexible = TextAnalyzer::from(KokekTokenizer::with_analyzer(
+        analyzer,
+        TokenizerMode::FlexibleStem,
     ));
-    let esnek = TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-        cozumleyici,
-        Kip::EsnekGovde,
-    ));
-    index.tokenizers().register(AD, govde.clone());
-    index.tokenizers().register(SORGU_AD, govde);
-    index.tokenizers().register(ESNEK_SORGU_AD, esnek);
+    index.tokenizers().register(TOKENIZER_NAME, stem.clone());
+    index.tokenizers().register(QUERY_TOKENIZER_NAME, stem);
+    index
+        .tokenizers()
+        .register(FLEXIBLE_QUERY_TOKENIZER_NAME, flexible);
 }
 
-/// Yapım-koruyan iki aşamalı (yüksek duyarlılık) kip: indekse [`AD`] adıyla tüm gövdeleri üreten
-/// analizörü, [`SORGU_AD`] adıyla seçimli gövde analizörünü ve [`ESNEK_SORGU_AD`] adıyla ASCII esnek
-/// gövde analizörünü kaydeder.
-pub fn kaydet_govde_iki_asamali(index: &Index) {
-    kaydet_govde_iki_asamali_ile(index, paylasilan_cozumleyici());
+/// Registers two-stage (high-recall) derivation-preserving stem tokenizers:
+/// [`TokenizerMode::AllStems`] under [`TOKENIZER_NAME`], [`TokenizerMode::Stem`] under
+/// [`QUERY_TOKENIZER_NAME`], and [`TokenizerMode::FlexibleStem`] under
+/// [`FLEXIBLE_QUERY_TOKENIZER_NAME`].
+pub fn register_stem_two_stage(index: &Index) {
+    register_stem_two_stage_with(index, shared_analyzer());
 }
 
-/// Özel sözlük eklenmiş paylaşımlı `Cozumleyici` ile yapım-koruyan iki aşamalı analizörleri kaydeder.
-pub fn kaydet_govde_iki_asamali_ile(index: &Index, cozumleyici: Arc<Cozumleyici>) {
+/// Registers two-stage derivation-preserving stem tokenizers backed by a custom [`Analyzer`].
+pub fn register_stem_two_stage_with(index: &Index, analyzer: Analyzer) {
     index.tokenizers().register(
-        AD,
-        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-            cozumleyici.clone(),
-            Kip::TumGovdeler,
+        TOKENIZER_NAME,
+        TextAnalyzer::from(KokekTokenizer::with_analyzer(
+            analyzer.clone(),
+            TokenizerMode::AllStems,
         )),
     );
     index.tokenizers().register(
-        SORGU_AD,
-        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-            cozumleyici.clone(),
-            Kip::Govde,
+        QUERY_TOKENIZER_NAME,
+        TextAnalyzer::from(KokekTokenizer::with_analyzer(
+            analyzer.clone(),
+            TokenizerMode::Stem,
         )),
     );
     index.tokenizers().register(
-        ESNEK_SORGU_AD,
-        TextAnalyzer::from(KokekTokenizer::cozumleyici_ile(
-            cozumleyici,
-            Kip::EsnekGovde,
+        FLEXIBLE_QUERY_TOKENIZER_NAME,
+        TextAnalyzer::from(KokekTokenizer::with_analyzer(
+            analyzer,
+            TokenizerMode::FlexibleStem,
         )),
     );
 }
 
-fn sema_analizorlerini_kopyala(index: &Index) -> TokenizerManager {
-    let yonetici = TokenizerManager::default();
-    for (_, girdi) in index.schema().fields() {
-        let ad = match girdi.field_type() {
+fn copy_other_schema_tokenizers(index: &Index) -> TokenizerManager {
+    let manager = TokenizerManager::default();
+    for (_, entry) in index.schema().fields() {
+        let name = match entry.field_type() {
             FieldType::Str(s) => s.get_indexing_options().map(|i| i.tokenizer()),
             FieldType::JsonObject(s) => s.get_text_indexing_options().map(|i| i.tokenizer()),
             _ => None,
         };
-        if let Some(ad) = ad
-            && ad != AD
-            && ad != SORGU_AD
-            && ad != ESNEK_SORGU_AD
-            && let Some(t) = index.tokenizers().get(ad)
+        if let Some(name) = name
+            && name != TOKENIZER_NAME
+            && name != QUERY_TOKENIZER_NAME
+            && name != FLEXIBLE_QUERY_TOKENIZER_NAME
+            && let Some(t) = index.tokenizers().get(name)
         {
-            yonetici.register(ad, t);
+            manager.register(name, t);
         }
     }
-    yonetici
+    manager
 }
 
-/// İndeks şemasındaki diğer analizörleri koruyarak [`AD`] ve [`SORGU_AD`] için seçimli (tek köklü)
-/// analizörü bağlayan bağımsız bir [`TokenizerManager`] döndürür.
-pub fn sorgu_yoneticisi(index: &Index) -> TokenizerManager {
-    let yonetici = sema_analizorlerini_kopyala(index);
-    let secimli = index
+/// Returns an independent [`TokenizerManager`] preserving all non-`kokek` field tokenizers while
+/// binding [`TOKENIZER_NAME`] and [`QUERY_TOKENIZER_NAME`] to the single-root disambiguating
+/// query tokenizer.
+pub fn query_manager(index: &Index) -> TokenizerManager {
+    let manager = copy_other_schema_tokenizers(index);
+    let strict = index
         .tokenizers()
-        .get(SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::secimli()));
-    let esnek = index
+        .get(QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::disambiguated()));
+    let flexible = index
         .tokenizers()
-        .get(ESNEK_SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::esnek()));
-    yonetici.register(AD, secimli.clone());
-    yonetici.register(SORGU_AD, secimli);
-    yonetici.register(ESNEK_SORGU_AD, esnek);
-    yonetici
+        .get(FLEXIBLE_QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::flexible()));
+    manager.register(TOKENIZER_NAME, strict.clone());
+    manager.register(QUERY_TOKENIZER_NAME, strict);
+    manager.register(FLEXIBLE_QUERY_TOKENIZER_NAME, flexible);
+    manager
 }
 
-/// İndeks şemasındaki diğer analizörleri koruyarak [`AD`] için ASCII / klavye hoşgörülü
-/// ([`Kip::Esnek`]) sorgu analizörünü bağlayan bağımsız bir [`TokenizerManager`] döndürür.
-pub fn sorgu_yoneticisi_esnek(index: &Index) -> TokenizerManager {
-    let yonetici = sema_analizorlerini_kopyala(index);
-    let secimli = index
+/// Returns an independent [`TokenizerManager`] preserving all non-`kokek` field tokenizers while
+/// binding [`TOKENIZER_NAME`] to the ASCII / diacritic-tolerant ([`TokenizerMode::Flexible`])
+/// query tokenizer.
+pub fn query_manager_flexible(index: &Index) -> TokenizerManager {
+    let manager = copy_other_schema_tokenizers(index);
+    let strict = index
         .tokenizers()
-        .get(SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::secimli()));
-    let esnek = index
+        .get(QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::disambiguated()));
+    let flexible = index
         .tokenizers()
-        .get(ESNEK_SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::esnek()));
-    yonetici.register(AD, esnek.clone());
-    yonetici.register(SORGU_AD, secimli);
-    yonetici.register(ESNEK_SORGU_AD, esnek);
-    yonetici
+        .get(FLEXIBLE_QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::flexible()));
+    manager.register(TOKENIZER_NAME, flexible.clone());
+    manager.register(QUERY_TOKENIZER_NAME, strict);
+    manager.register(FLEXIBLE_QUERY_TOKENIZER_NAME, flexible);
+    manager
 }
 
-/// İki aşamalı kip (veya standart kip) için sorguda tek kök üreten [`QueryParser`] kurar.
-pub fn sorgu_ayristirici(index: &Index, varsayilan_alanlar: Vec<Field>) -> QueryParser {
-    QueryParser::new(index.schema(), varsayilan_alanlar, sorgu_yoneticisi(index))
+/// Builds a [`QueryParser`] emitting a single disambiguated root per query term (works with both
+/// single-stage [`register`] and two-stage [`register_two_stage`] indexes).
+pub fn query_parser(index: &Index, default_fields: Vec<Field>) -> QueryParser {
+    QueryParser::new(index.schema(), default_fields, query_manager(index))
 }
 
-/// Hem seçimli hem iki aşamalı indeksler üzerinde İngilizce klavye / ASCII sorgularını
-/// (`"isiktan"`, `"kitabini"`, `"ogrencilerin"`) Türkçe köklerle eşleştiren [`QueryParser`] kurar.
-pub fn sorgu_ayristirici_esnek(index: &Index, varsayilan_alanlar: Vec<Field>) -> QueryParser {
+/// Builds an ASCII / diacritic-tolerant [`QueryParser`] matching folded queries (`"isiktan"`,
+/// `"kitabini"`, `"ogrencilerin"`) against both single-stage and two-stage indexes.
+pub fn query_parser_flexible(index: &Index, default_fields: Vec<Field>) -> QueryParser {
     QueryParser::new(
         index.schema(),
-        varsayilan_alanlar,
-        sorgu_yoneticisi_esnek(index),
+        default_fields,
+        query_manager_flexible(index),
     )
 }
 
-/// Yapım-koruyan gövde kipi ([`Kip::Govde`]) için bağımsız [`TokenizerManager`] döndürür.
-pub fn sorgu_yoneticisi_govde(index: &Index) -> TokenizerManager {
-    let yonetici = sema_analizorlerini_kopyala(index);
-    let govde = index
+/// Returns an independent [`TokenizerManager`] binding [`TOKENIZER_NAME`] and
+/// [`QUERY_TOKENIZER_NAME`] to the derivation-preserving [`TokenizerMode::Stem`] query tokenizer.
+pub fn query_manager_stem(index: &Index) -> TokenizerManager {
+    let manager = copy_other_schema_tokenizers(index);
+    let stem = index
         .tokenizers()
-        .get(SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::govde()));
-    let esnek = index
+        .get(QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::stem()));
+    let flexible = index
         .tokenizers()
-        .get(ESNEK_SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::esnek_govde()));
-    yonetici.register(AD, govde.clone());
-    yonetici.register(SORGU_AD, govde);
-    yonetici.register(ESNEK_SORGU_AD, esnek);
-    yonetici
+        .get(FLEXIBLE_QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::flexible_stem()));
+    manager.register(TOKENIZER_NAME, stem.clone());
+    manager.register(QUERY_TOKENIZER_NAME, stem);
+    manager.register(FLEXIBLE_QUERY_TOKENIZER_NAME, flexible);
+    manager
 }
 
-/// Yapım-koruyan ASCII hoşgörülü gövde kipi ([`Kip::EsnekGovde`]) için [`TokenizerManager`] döndürür.
-pub fn sorgu_yoneticisi_govde_esnek(index: &Index) -> TokenizerManager {
-    let yonetici = sema_analizorlerini_kopyala(index);
-    let govde = index
+/// Returns an independent [`TokenizerManager`] binding [`TOKENIZER_NAME`] to the ASCII-tolerant
+/// derivation-preserving [`TokenizerMode::FlexibleStem`] query tokenizer.
+pub fn query_manager_stem_flexible(index: &Index) -> TokenizerManager {
+    let manager = copy_other_schema_tokenizers(index);
+    let stem = index
         .tokenizers()
-        .get(SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::govde()));
-    let esnek = index
+        .get(QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::stem()));
+    let flexible = index
         .tokenizers()
-        .get(ESNEK_SORGU_AD)
-        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::esnek_govde()));
-    yonetici.register(AD, esnek.clone());
-    yonetici.register(SORGU_AD, govde);
-    yonetici.register(ESNEK_SORGU_AD, esnek);
-    yonetici
+        .get(FLEXIBLE_QUERY_TOKENIZER_NAME)
+        .unwrap_or_else(|| TextAnalyzer::from(KokekTokenizer::flexible_stem()));
+    manager.register(TOKENIZER_NAME, flexible.clone());
+    manager.register(QUERY_TOKENIZER_NAME, stem);
+    manager.register(FLEXIBLE_QUERY_TOKENIZER_NAME, flexible);
+    manager
 }
 
-/// Yapım-koruyan gövde kipi (`kaydet_govde` / `kaydet_govde_iki_asamali`) için [`QueryParser`] kurar.
-pub fn sorgu_ayristirici_govde(index: &Index, varsayilan_alanlar: Vec<Field>) -> QueryParser {
+/// Builds a [`QueryParser`] for derivation-preserving stem indexes ([`register_stem`] /
+/// [`register_stem_two_stage`]).
+pub fn query_parser_stem(index: &Index, default_fields: Vec<Field>) -> QueryParser {
+    QueryParser::new(index.schema(), default_fields, query_manager_stem(index))
+}
+
+/// Builds an ASCII-tolerant [`QueryParser`] for derivation-preserving stem indexes (`"gozlugum"`,
+/// `"bakanligin"`).
+pub fn query_parser_stem_flexible(index: &Index, default_fields: Vec<Field>) -> QueryParser {
     QueryParser::new(
         index.schema(),
-        varsayilan_alanlar,
-        sorgu_yoneticisi_govde(index),
-    )
-}
-
-/// Yapım-koruyan gövde indeksleri üzerinde ASCII hoşgörülü (`"gozlugum"`, `"bakanligin"`)
-/// sorguları eşleştiren [`QueryParser`] kurar.
-pub fn sorgu_ayristirici_govde_esnek(index: &Index, varsayilan_alanlar: Vec<Field>) -> QueryParser {
-    QueryParser::new(
-        index.schema(),
-        varsayilan_alanlar,
-        sorgu_yoneticisi_govde_esnek(index),
+        default_fields,
+        query_manager_stem_flexible(index),
     )
 }
 
 impl KokekTokenizer {
-    /// Verilen paylaşımlı çözümleyici ve kiple tokenizer kurar.
-    pub fn cozumleyici_ile(cozumleyici: Arc<Cozumleyici>, kip: Kip) -> Self {
-        KokekTokenizer {
-            cozumleyici,
-            kip,
-            tokenlar: Vec::new(),
+    /// Constructs a tokenizer backed by an explicit [`Analyzer`] and [`TokenizerMode`].
+    pub fn with_analyzer(analyzer: Analyzer, mode: TokenizerMode) -> Self {
+        Self {
+            analyzer,
+            mode,
+            tokens: Vec::new(),
         }
     }
 
-    /// Bağlama göre belirsizliği giderilmiş tek kök üreten varsayılan tokenizer.
-    pub fn secimli() -> Self {
-        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::Secimli)
+    /// Default tokenizer producing one context-disambiguated deep dictionary root per word.
+    pub fn disambiguated() -> Self {
+        Self::with_analyzer(shared_analyzer(), TokenizerMode::Disambiguated)
     }
 
-    /// ASCII / klavye yazım hoşgörülü tek kök üreten sorgu tokenizer'ı (`Cozumleyici::cumle_esnek`).
-    pub fn esnek() -> Self {
-        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::Esnek)
+    /// ASCII / diacritic-tolerant query tokenizer producing one disambiguated root per word.
+    pub fn flexible() -> Self {
+        Self::with_analyzer(shared_analyzer(), TokenizerMode::Flexible)
     }
 
-    /// Kelimenin olası bütün köklerini aynı pozisyonda üreten yüksek duyarlılıklı indeksleme tokenizer'ı.
-    pub fn tum_kokler() -> Self {
-        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::TumKokler)
+    /// High-recall indexing tokenizer emitting all candidate roots at the same position.
+    pub fn all_roots() -> Self {
+        Self::with_analyzer(shared_analyzer(), TokenizerMode::AllRoots)
     }
 
-    /// Bağlama göre belirsizliği giderilmiş yapım-koruyan tek gövde üreten tokenizer (`Kip::Govde`).
-    pub fn govde() -> Self {
-        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::Govde)
+    /// Tokenizer producing one context-disambiguated derivation-preserving stem per word.
+    pub fn stem() -> Self {
+        Self::with_analyzer(shared_analyzer(), TokenizerMode::Stem)
     }
 
-    /// ASCII / klavye yazım hoşgörülü yapım-koruyan tek gövde üreten sorgu tokenizer'ı (`Kip::EsnekGovde`).
-    pub fn esnek_govde() -> Self {
-        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::EsnekGovde)
+    /// ASCII / diacritic-tolerant tokenizer producing one derivation-preserving stem per word.
+    pub fn flexible_stem() -> Self {
+        Self::with_analyzer(shared_analyzer(), TokenizerMode::FlexibleStem)
     }
 
-    /// Kelimenin olası bütün yapım-koruyan gövdelerini aynı pozisyonda üreten indeksleme tokenizer'ı (`Kip::TumGovdeler`).
-    pub fn tum_govdeler() -> Self {
-        Self::cozumleyici_ile(paylasilan_cozumleyici(), Kip::TumGovdeler)
+    /// High-recall indexing tokenizer emitting all candidate derivation-preserving stems at the
+    /// same position.
+    pub fn all_stems() -> Self {
+        Self::with_analyzer(shared_analyzer(), TokenizerMode::AllStems)
     }
 
-    /// Tokenizer'ın çalışma kipini döndürür.
-    pub fn kip(&self) -> Kip {
-        self.kip
+    /// Returns the active [`TokenizerMode`].
+    #[inline]
+    pub fn mode(&self) -> TokenizerMode {
+        self.mode
     }
 
-    /// Kelimenin olası bütün kökleri (tekrarsız); çözülemezse sözlük dışı yedek arama kökleri
-    /// (`kokek::yedek_arama_kokleri`).
-    pub fn terimler(&self, kelime: &str) -> Vec<String> {
-        let mut t: Vec<String> = Vec::new();
-        for a in self.cozumleyici.cozumle(kelime) {
-            if !t.contains(&a.kok) {
-                t.push(a.kok);
+    /// Returns a reference to the underlying [`Analyzer`].
+    #[inline]
+    pub fn analyzer(&self) -> &Analyzer {
+        &self.analyzer
+    }
+
+    /// Returns all unique candidate roots for `word`, falling back to [`fallback_roots`] when
+    /// unanalyzable.
+    pub fn terms(&self, word: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for a in self.analyzer.analyze_with_mode(word, AnalysisMode::Strict) {
+            if !out.contains(&a.root) {
+                out.push(a.root);
             }
         }
-        if t.is_empty() {
-            return yedek_arama_kokleri(kelime);
+        if out.is_empty() {
+            return fallback_roots(word);
         }
-        t
+        out
     }
 
-    /// Kelimenin olası bütün yapım-koruyan gövdeleri (tekrarsız); çözülemezse yedek arama kökleri.
-    pub fn govdeler(&self, kelime: &str) -> Vec<String> {
-        let mut t: Vec<String> = Vec::new();
-        for a in self.cozumleyici.cozumle(kelime) {
-            let g = a.govde();
-            if !t.contains(&g) {
-                t.push(g);
+    /// Returns all unique derivation-preserving stems for `word`, falling back to
+    /// [`fallback_roots`] when unanalyzable.
+    pub fn stems(&self, word: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for a in self.analyzer.analyze_with_mode(word, AnalysisMode::Strict) {
+            let s = a.stem();
+            if !out.contains(&s) {
+                out.push(s);
             }
         }
-        if t.is_empty() {
-            return yedek_arama_kokleri(kelime);
+        if out.is_empty() {
+            return fallback_roots(word);
         }
-        t
+        out
     }
 
-    /// Tek kelimenin seçilen kökü; çözülemezse sözlük dışı yedek arama kökü (`kokek::yedek_arama_koku`).
-    pub fn secilen_terim(&self, kelime: &str) -> String {
-        self.cozumleyici.kok(kelime)
+    /// Returns the selected strict deep dictionary root for a single word, or [`fallback_root`].
+    pub fn selected_term(&self, word: &str) -> String {
+        self.analyzer.with_mode(AnalysisMode::Strict).root(word)
     }
 
-    /// Tek kelimenin ASCII / klavye hoşgörülü seçilen kökü; çözülemezse sözlük dışı yedek arama kökü.
-    pub fn esnek_terim(&self, kelime: &str) -> String {
-        self.cozumleyici.kok_esnek(kelime)
+    /// Returns the selected ASCII-tolerant deep dictionary root for a single word, or
+    /// [`fallback_root`].
+    pub fn flexible_term(&self, word: &str) -> String {
+        self.analyzer.with_mode(AnalysisMode::Flexible).root(word)
     }
 
-    /// Tek kelimenin seçilen yapım-koruyan gövdesi; çözülemezse sözlük dışı yedek arama kökü.
-    pub fn secilen_govde(&self, kelime: &str) -> String {
-        self.cozumleyici.govde(kelime)
+    /// Returns the selected strict derivation-preserving stem for a single word, or
+    /// [`fallback_root`].
+    pub fn selected_stem(&self, word: &str) -> String {
+        self.analyzer.with_mode(AnalysisMode::Strict).stem(word)
     }
 
-    /// Tek kelimenin ASCII / klavye hoşgörülü yapım-koruyan gövdesi; çözülemezse sözlük dışı yedek arama kökü.
-    pub fn esnek_secilen_govde(&self, kelime: &str) -> String {
-        self.cozumleyici.govde_esnek(kelime)
+    /// Returns the selected ASCII-tolerant derivation-preserving stem for a single word, or
+    /// [`fallback_root`].
+    pub fn flexible_selected_stem(&self, word: &str) -> String {
+        self.analyzer.with_mode(AnalysisMode::Flexible).stem(word)
     }
 }
 
-fn aranacak_mi(tur: ParcaTuru) -> bool {
-    matches!(tur, ParcaTuru::Kelime | ParcaTuru::Sayi)
+#[inline]
+fn is_searchable(kind: SpanKind) -> bool {
+    matches!(kind, SpanKind::Word | SpanKind::Number)
 }
 
 impl Tokenizer for KokekTokenizer {
-    type TokenStream<'a> = KokekAkis<'a>;
+    type TokenStream<'a> = KokekTokenStream<'a>;
 
-    fn token_stream<'a>(&'a mut self, metin: &'a str) -> KokekAkis<'a> {
-        self.tokenlar.clear();
-        match self.kip {
-            Kip::Secimli | Kip::Esnek | Kip::Govde | Kip::EsnekGovde => {
-                let cozumleyici = &self.cozumleyici;
-                let esnek = matches!(self.kip, Kip::Esnek | Kip::EsnekGovde);
-                let govde_kip = matches!(self.kip, Kip::Govde | Kip::EsnekGovde);
-                let akis =
-                    bolutleme::cumle_parcalari(metin)
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> KokekTokenStream<'a> {
+        self.tokens.clear();
+        match self.mode {
+            TokenizerMode::Disambiguated
+            | TokenizerMode::Flexible
+            | TokenizerMode::Stem
+            | TokenizerMode::FlexibleStem => {
+                let analysis_mode = match self.mode {
+                    TokenizerMode::Flexible | TokenizerMode::FlexibleStem => AnalysisMode::Flexible,
+                    _ => AnalysisMode::Strict,
+                };
+                let stem_mode =
+                    matches!(self.mode, TokenizerMode::Stem | TokenizerMode::FlexibleStem);
+                let analyzer = self.analyzer.with_mode(analysis_mode);
+                let stream = sentence_spans(text).into_iter().flat_map(|(_, spans)| {
+                    let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
+                    let chosen = analyzer.disambiguate(&surfaces);
+                    spans
                         .into_iter()
-                        .flat_map(|(_, parcalar)| {
-                            let ham: Vec<&str> = parcalar.iter().map(|p| p.metin).collect();
-                            let secilen = if esnek {
-                                cozumleyici.cumle_esnek(&ham)
-                            } else {
-                                cozumleyici.cumle(&ham)
-                            };
-                            parcalar
-                                .into_iter()
-                                .zip(secilen)
-                                .filter(|(p, _)| aranacak_mi(p.tur))
-                                .map(move |(parca, analiz)| {
-                                    (
-                                        parca.bas,
-                                        parca.son,
-                                        analiz.map_or_else(
-                                            || yedek_arama_koku(parca.metin),
-                                            |a| if govde_kip { a.govde() } else { a.kok },
-                                        ),
-                                    )
-                                })
-                        });
-                for (pozisyon, (bas, son, terim)) in akis.enumerate() {
-                    self.tokenlar.push(Token {
-                        offset_from: bas,
-                        offset_to: son,
-                        position: pozisyon,
-                        text: terim,
+                        .zip(chosen)
+                        .filter(|(s, _)| is_searchable(s.kind))
+                        .map(move |(span, analysis)| {
+                            (
+                                span.start,
+                                span.end,
+                                analysis.map_or_else(
+                                    || fallback_root(span.text),
+                                    |a| if stem_mode { a.stem() } else { a.root },
+                                ),
+                            )
+                        })
+                });
+                for (position, (start, end, term)) in stream.enumerate() {
+                    self.tokens.push(Token {
+                        offset_from: start,
+                        offset_to: end,
+                        position,
+                        text: term,
                         position_length: 1,
                     });
                 }
             }
-            Kip::TumKokler | Kip::TumGovdeler => {
-                let govde_kip = self.kip == Kip::TumGovdeler;
-                for (pozisyon, parca) in bolutleme::parcalar(metin)
+            TokenizerMode::AllRoots | TokenizerMode::AllStems => {
+                let stem_mode = self.mode == TokenizerMode::AllStems;
+                for (position, span) in tokenize(text)
                     .into_iter()
-                    .filter(|p| aranacak_mi(p.tur))
+                    .filter(|s| is_searchable(s.kind))
                     .enumerate()
                 {
-                    let liste = if govde_kip {
-                        self.govdeler(parca.metin)
+                    let terms = if stem_mode {
+                        self.stems(span.text)
                     } else {
-                        self.terimler(parca.metin)
+                        self.terms(span.text)
                     };
-                    for terim in liste {
-                        self.tokenlar.push(Token {
-                            offset_from: parca.bas,
-                            offset_to: parca.son,
-                            position: pozisyon,
-                            text: terim,
+                    for term in terms {
+                        self.tokens.push(Token {
+                            offset_from: span.start,
+                            offset_to: span.end,
+                            position,
+                            text: term,
                             position_length: 1,
                         });
                     }
                 }
             }
         }
-        KokekAkis {
-            tokenlar: &mut self.tokenlar,
-            sira: None,
+        KokekTokenStream {
+            tokens: &mut self.tokens,
+            index: None,
         }
     }
 }
 
-pub struct KokekAkis<'a> {
-    tokenlar: &'a mut Vec<Token>,
-    sira: Option<usize>,
+/// Zero-copy [`TokenStream`] iterator returned by [`KokekTokenizer::token_stream`].
+pub struct KokekTokenStream<'a> {
+    tokens: &'a mut Vec<Token>,
+    index: Option<usize>,
 }
 
-impl TokenStream for KokekAkis<'_> {
+impl TokenStream for KokekTokenStream<'_> {
     fn advance(&mut self) -> bool {
-        let s = self.sira.map_or(0, |s| s + 1);
-        self.sira = Some(s);
-        s < self.tokenlar.len()
+        let next = self.index.map_or(0, |i| i + 1);
+        self.index = Some(next);
+        next < self.tokens.len()
     }
 
     fn token(&self) -> &Token {
-        &self.tokenlar[self.sira.unwrap_or(0)]
+        &self.tokens[self.index.unwrap_or(0)]
     }
 
     fn token_mut(&mut self) -> &mut Token {
-        &mut self.tokenlar[self.sira.unwrap_or(0)]
+        &mut self.tokens[self.index.unwrap_or(0)]
+    }
+}
+
+/// Zero-overhead Turkish compatibility aliases for v0.1–v0.2 callers (`kokek_tantivy::tr::*`).
+pub mod tr {
+    use std::sync::Arc;
+
+    use kokek::Analyzer;
+    use tantivy::Index;
+    use tantivy::query::QueryParser;
+    use tantivy::schema::Field;
+    use tantivy::tokenizer::TokenizerManager;
+
+    pub use crate::{
+        FLEXIBLE_QUERY_TOKENIZER_NAME as ESNEK_SORGU_AD, KokekTokenStream as KokekAkis,
+        KokekTokenizer, QUERY_TOKENIZER_NAME as SORGU_AD, TOKENIZER_NAME as AD, TokenizerMode,
+        query_manager as sorgu_yoneticisi, query_manager_flexible as sorgu_yoneticisi_esnek,
+        query_manager_stem as sorgu_yoneticisi_govde,
+        query_manager_stem_flexible as sorgu_yoneticisi_govde_esnek,
+        query_parser as sorgu_ayristirici, query_parser_flexible as sorgu_ayristirici_esnek,
+        query_parser_stem as sorgu_ayristirici_govde,
+        query_parser_stem_flexible as sorgu_ayristirici_govde_esnek, register as kaydet,
+        register_stem as kaydet_govde, register_stem_two_stage as kaydet_govde_iki_asamali,
+        register_two_stage as kaydet_iki_asamali,
+    };
+
+    /// Turkish compatibility mirror of [`TokenizerMode`].
+    #[repr(u8)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub enum Kip {
+        #[default]
+        Secimli,
+        Esnek,
+        TumKokler,
+        Govde,
+        EsnekGovde,
+        TumGovdeler,
+    }
+
+    impl From<Kip> for TokenizerMode {
+        #[inline]
+        fn from(kip: Kip) -> Self {
+            match kip {
+                Kip::Secimli => Self::Disambiguated,
+                Kip::Esnek => Self::Flexible,
+                Kip::TumKokler => Self::AllRoots,
+                Kip::Govde => Self::Stem,
+                Kip::EsnekGovde => Self::FlexibleStem,
+                Kip::TumGovdeler => Self::AllStems,
+            }
+        }
+    }
+
+    impl From<TokenizerMode> for Kip {
+        #[inline]
+        fn from(mode: TokenizerMode) -> Self {
+            match mode {
+                TokenizerMode::Disambiguated => Self::Secimli,
+                TokenizerMode::Flexible => Self::Esnek,
+                TokenizerMode::AllRoots => Self::TumKokler,
+                TokenizerMode::Stem => Self::Govde,
+                TokenizerMode::FlexibleStem => Self::EsnekGovde,
+                TokenizerMode::AllStems => Self::TumGovdeler,
+            }
+        }
+    }
+
+    /// Registers single-stage disambiguated tokenizers with a shared `Arc<Analyzer>`.
+    pub fn kaydet_ile(index: &Index, cozumleyici: Arc<Analyzer>) {
+        crate::register_with(index, (*cozumleyici).clone());
+    }
+
+    /// Registers two-stage root tokenizers with a shared `Arc<Analyzer>`.
+    pub fn kaydet_iki_asamali_ile(index: &Index, cozumleyici: Arc<Analyzer>) {
+        crate::register_two_stage_with(index, (*cozumleyici).clone());
+    }
+
+    /// Registers single-stage stem tokenizers with a shared `Arc<Analyzer>`.
+    pub fn kaydet_govde_ile(index: &Index, cozumleyici: Arc<Analyzer>) {
+        crate::register_stem_with(index, (*cozumleyici).clone());
+    }
+
+    /// Registers two-stage stem tokenizers with a shared `Arc<Analyzer>`.
+    pub fn kaydet_govde_iki_asamali_ile(index: &Index, cozumleyici: Arc<Analyzer>) {
+        crate::register_stem_two_stage_with(index, (*cozumleyici).clone());
+    }
+
+    /// Turkish method compatibility extension trait for [`KokekTokenizer`].
+    pub trait KokekTokenizerTrExt: Sized {
+        fn cozumleyici_ile(cozumleyici: Arc<Analyzer>, kip: Kip) -> Self;
+        fn secimli() -> Self;
+        fn esnek() -> Self;
+        fn tum_kokler() -> Self;
+        fn govde() -> Self;
+        fn esnek_govde() -> Self;
+        fn tum_govdeler() -> Self;
+        fn kip(&self) -> Kip;
+        fn terimler(&self, kelime: &str) -> Vec<String>;
+        fn govdeler(&self, kelime: &str) -> Vec<String>;
+        fn secilen_terim(&self, kelime: &str) -> String;
+        fn esnek_terim(&self, kelime: &str) -> String;
+        fn secilen_govde(&self, kelime: &str) -> String;
+        fn esnek_secilen_govde(&self, kelime: &str) -> String;
+    }
+
+    impl KokekTokenizerTrExt for KokekTokenizer {
+        fn cozumleyici_ile(cozumleyici: Arc<Analyzer>, kip: Kip) -> Self {
+            Self::with_analyzer((*cozumleyici).clone(), kip.into())
+        }
+
+        fn secimli() -> Self {
+            Self::disambiguated()
+        }
+
+        fn esnek() -> Self {
+            Self::flexible()
+        }
+
+        fn tum_kokler() -> Self {
+            Self::all_roots()
+        }
+
+        fn govde() -> Self {
+            Self::stem()
+        }
+
+        fn esnek_govde() -> Self {
+            Self::flexible_stem()
+        }
+
+        fn tum_govdeler() -> Self {
+            Self::all_stems()
+        }
+
+        fn kip(&self) -> Kip {
+            self.mode().into()
+        }
+
+        fn terimler(&self, kelime: &str) -> Vec<String> {
+            self.terms(kelime)
+        }
+
+        fn govdeler(&self, kelime: &str) -> Vec<String> {
+            self.stems(kelime)
+        }
+
+        fn secilen_terim(&self, kelime: &str) -> String {
+            self.selected_term(kelime)
+        }
+
+        fn esnek_terim(&self, kelime: &str) -> String {
+            self.flexible_term(kelime)
+        }
+
+        fn secilen_govde(&self, kelime: &str) -> String {
+            self.selected_stem(kelime)
+        }
+
+        fn esnek_secilen_govde(&self, kelime: &str) -> String {
+            self.flexible_selected_stem(kelime)
+        }
+    }
+
+    #[allow(dead_code)]
+    fn _assert_tr_signatures(index: &Index, fields: Vec<Field>) -> (TokenizerManager, QueryParser) {
+        (sorgu_yoneticisi(index), sorgu_ayristirici(index, fields))
+    }
+}
+
+// Deprecated root-level Turkish compatibility aliases (hidden from primary English rustdoc;
+// import from `kokek_tantivy::tr::*` or migrate to the English primary API).
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::TOKENIZER_NAME` or `kokek_tantivy::tr::AD`"
+)]
+pub const AD: &str = TOKENIZER_NAME;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::QUERY_TOKENIZER_NAME` or `kokek_tantivy::tr::SORGU_AD`"
+)]
+pub const SORGU_AD: &str = QUERY_TOKENIZER_NAME;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::FLEXIBLE_QUERY_TOKENIZER_NAME` or `kokek_tantivy::tr::ESNEK_SORGU_AD`"
+)]
+pub const ESNEK_SORGU_AD: &str = FLEXIBLE_QUERY_TOKENIZER_NAME;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::TokenizerMode` or `kokek_tantivy::tr::Kip`"
+)]
+pub type Kip = tr::Kip;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::KokekTokenStream` or `kokek_tantivy::tr::KokekAkis`"
+)]
+pub type KokekAkis<'a> = KokekTokenStream<'a>;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register` or `kokek_tantivy::tr::kaydet`"
+)]
+pub use tr::kaydet;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_with` or `kokek_tantivy::tr::kaydet_ile`"
+)]
+pub use tr::kaydet_ile;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_two_stage` or `kokek_tantivy::tr::kaydet_iki_asamali`"
+)]
+pub use tr::kaydet_iki_asamali;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_two_stage_with` or `kokek_tantivy::tr::kaydet_iki_asamali_ile`"
+)]
+pub use tr::kaydet_iki_asamali_ile;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_stem` or `kokek_tantivy::tr::kaydet_govde`"
+)]
+pub use tr::kaydet_govde;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_stem_with` or `kokek_tantivy::tr::kaydet_govde_ile`"
+)]
+pub use tr::kaydet_govde_ile;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_stem_two_stage` or `kokek_tantivy::tr::kaydet_govde_iki_asamali`"
+)]
+pub use tr::kaydet_govde_iki_asamali;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::register_stem_two_stage_with` or `kokek_tantivy::tr::kaydet_govde_iki_asamali_ile`"
+)]
+pub use tr::kaydet_govde_iki_asamali_ile;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_manager` or `kokek_tantivy::tr::sorgu_yoneticisi`"
+)]
+pub use tr::sorgu_yoneticisi;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_manager_flexible` or `kokek_tantivy::tr::sorgu_yoneticisi_esnek`"
+)]
+pub use tr::sorgu_yoneticisi_esnek;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_manager_stem` or `kokek_tantivy::tr::sorgu_yoneticisi_govde`"
+)]
+pub use tr::sorgu_yoneticisi_govde;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_manager_stem_flexible` or `kokek_tantivy::tr::sorgu_yoneticisi_govde_esnek`"
+)]
+pub use tr::sorgu_yoneticisi_govde_esnek;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_parser` or `kokek_tantivy::tr::sorgu_ayristirici`"
+)]
+pub use tr::sorgu_ayristirici;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_parser_flexible` or `kokek_tantivy::tr::sorgu_ayristirici_esnek`"
+)]
+pub use tr::sorgu_ayristirici_esnek;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_parser_stem` or `kokek_tantivy::tr::sorgu_ayristirici_govde`"
+)]
+pub use tr::sorgu_ayristirici_govde;
+
+#[doc(hidden)]
+#[deprecated(
+    since = "0.3.0",
+    note = "use `kokek_tantivy::query_parser_stem_flexible` or `kokek_tantivy::tr::sorgu_ayristirici_govde_esnek`"
+)]
+pub use tr::sorgu_ayristirici_govde_esnek;
+
+// Deprecated inherent Turkish methods on `KokekTokenizer` (hidden from primary English rustdoc).
+impl KokekTokenizer {
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::with_analyzer` or `tr::KokekTokenizerTrExt::cozumleyici_ile`"
+    )]
+    pub fn cozumleyici_ile(cozumleyici: Arc<Analyzer>, kip: tr::Kip) -> Self {
+        Self::with_analyzer((*cozumleyici).clone(), kip.into())
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::disambiguated` or `tr::KokekTokenizerTrExt::secimli`"
+    )]
+    pub fn secimli() -> Self {
+        Self::disambiguated()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::flexible` or `tr::KokekTokenizerTrExt::esnek`"
+    )]
+    pub fn esnek() -> Self {
+        Self::flexible()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::all_roots` or `tr::KokekTokenizerTrExt::tum_kokler`"
+    )]
+    pub fn tum_kokler() -> Self {
+        Self::all_roots()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::stem` or `tr::KokekTokenizerTrExt::govde`"
+    )]
+    pub fn govde() -> Self {
+        Self::stem()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::flexible_stem` or `tr::KokekTokenizerTrExt::esnek_govde`"
+    )]
+    pub fn esnek_govde() -> Self {
+        Self::flexible_stem()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::all_stems` or `tr::KokekTokenizerTrExt::tum_govdeler`"
+    )]
+    pub fn tum_govdeler() -> Self {
+        Self::all_stems()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::mode` or `tr::KokekTokenizerTrExt::kip`"
+    )]
+    pub fn kip(&self) -> tr::Kip {
+        self.mode.into()
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::terms` or `tr::KokekTokenizerTrExt::terimler`"
+    )]
+    pub fn terimler(&self, kelime: &str) -> Vec<String> {
+        self.terms(kelime)
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::stems` or `tr::KokekTokenizerTrExt::govdeler`"
+    )]
+    pub fn govdeler(&self, kelime: &str) -> Vec<String> {
+        self.stems(kelime)
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::selected_term` or `tr::KokekTokenizerTrExt::secilen_terim`"
+    )]
+    pub fn secilen_terim(&self, kelime: &str) -> String {
+        self.selected_term(kelime)
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::flexible_term` or `tr::KokekTokenizerTrExt::esnek_terim`"
+    )]
+    pub fn esnek_terim(&self, kelime: &str) -> String {
+        self.flexible_term(kelime)
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::selected_stem` or `tr::KokekTokenizerTrExt::secilen_govde`"
+    )]
+    pub fn secilen_govde(&self, kelime: &str) -> String {
+        self.selected_stem(kelime)
+    }
+
+    #[doc(hidden)]
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `KokekTokenizer::flexible_selected_stem` or `tr::KokekTokenizerTrExt::esnek_secilen_govde`"
+    )]
+    pub fn esnek_secilen_govde(&self, kelime: &str) -> String {
+        self.flexible_selected_stem(kelime)
     }
 }
 
 #[cfg(test)]
-mod testler {
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
     use tantivy::collector::DocSetCollector;
     use tantivy::schema::{
         IndexRecordOption, STORED, Schema, TextFieldIndexing, TextOptions, Value,
@@ -529,70 +1008,66 @@ mod testler {
 
     use super::*;
 
-    fn akis_detay(mut t: KokekTokenizer, metin: &str) -> Vec<Token> {
-        let mut a = t.token_stream(metin);
-        let mut v = Vec::new();
-        while a.advance() {
-            v.push(a.token().clone());
+    fn stream_tokens(mut tok: KokekTokenizer, text: &str) -> Vec<Token> {
+        let mut s = tok.token_stream(text);
+        let mut out = Vec::new();
+        while s.advance() {
+            out.push(s.token().clone());
         }
-        v
+        out
     }
 
-    fn belge_nolari(
-        index: &Index,
-        ayristirici: &QueryParser,
-        sorgu: &str,
-    ) -> tantivy::Result<Vec<u64>> {
-        let okuyucu = index.reader()?;
-        let arayici = okuyucu.searcher();
-        let no = index.schema().get_field("no")?;
-        let q = ayristirici
-            .parse_query(sorgu)
-            .expect("sorgu ayrıştırılmalı");
-        let mut bulunan: Vec<u64> = arayici
+    fn doc_ids(index: &Index, parser: &QueryParser, query: &str) -> tantivy::Result<Vec<u64>> {
+        let reader = index.reader()?;
+        let searcher = reader.searcher();
+        let id_field = index.schema().get_field("no")?;
+        let q = parser.parse_query(query).expect("query should parse");
+        let mut hits: Vec<u64> = searcher
             .search(&q, &DocSetCollector)?
             .into_iter()
-            .map(|adres| {
-                let b: TantivyDocument = arayici.doc(adres).expect("belge okunmalı");
-                b.get_first(no).and_then(|v| v.as_u64()).expect("no alanı")
+            .map(|addr| {
+                let d: TantivyDocument = searcher.doc(addr).expect("doc should load");
+                d.get_first(id_field)
+                    .and_then(|v| v.as_u64())
+                    .expect("no field")
             })
             .collect();
-        bulunan.sort_unstable();
-        Ok(bulunan)
+        hits.sort_unstable();
+        Ok(hits)
     }
 
-    fn ornek_indeks(
-        belgeler: &[&str],
-        kayit_kipi: Kip,
-        kayit_secenegi: IndexRecordOption,
+    fn sample_index(
+        docs: &[&str],
+        mode: TokenizerMode,
+        record_option: IndexRecordOption,
     ) -> tantivy::Result<(Index, Field)> {
         let mut sb = Schema::builder();
-        let secenek = TextOptions::default().set_stored().set_indexing_options(
+        let opts = TextOptions::default().set_stored().set_indexing_options(
             TextFieldIndexing::default()
-                .set_tokenizer(AD)
-                .set_index_option(kayit_secenegi),
+                .set_tokenizer(TOKENIZER_NAME)
+                .set_index_option(record_option),
         );
-        let metin = sb.add_text_field("metin", secenek);
-        let no = sb.add_u64_field("no", STORED);
+        let text_field = sb.add_text_field("metin", opts);
+        let no_field = sb.add_u64_field("no", STORED);
         let index = Index::create_in_ram(sb.build());
-        match kayit_kipi {
-            Kip::Secimli | Kip::Esnek => kaydet(&index),
-            Kip::TumKokler => kaydet_iki_asamali(&index),
-            Kip::Govde | Kip::EsnekGovde => kaydet_govde(&index),
-            Kip::TumGovdeler => kaydet_govde_iki_asamali(&index),
+        match mode {
+            TokenizerMode::Disambiguated | TokenizerMode::Flexible => register(&index),
+            TokenizerMode::AllRoots => register_two_stage(&index),
+            TokenizerMode::Stem | TokenizerMode::FlexibleStem => register_stem(&index),
+            TokenizerMode::AllStems => register_stem_two_stage(&index),
         }
-        let mut yazar = index.writer_with_num_threads(1, 15_000_000)?;
-        for (i, b) in belgeler.iter().enumerate() {
-            yazar.add_document(doc!(metin => *b, no => i as u64))?;
+        let mut writer = index.writer_with_num_threads(1, 15_000_000)?;
+        for (i, d) in docs.iter().enumerate() {
+            writer.add_document(doc!(text_field => *d, no_field => i as u64))?;
         }
-        yazar.commit()?;
-        Ok((index, metin))
+        writer.commit()?;
+        Ok((index, text_field))
     }
 
     #[test]
-    fn tum_kokler_ayni_pozisyonda() {
-        let v: Vec<(String, usize)> = akis_detay(
-            KokekTokenizer::tum_kokler(),
+    fn all_roots_same_position() {
+        let v: Vec<(String, usize)> = stream_tokens(
+            KokekTokenizer::all_roots(),
             "Kitaplarımızdan, Ankara'ya; balıkçı bal.",
         )
         .into_iter()
@@ -606,10 +1081,10 @@ mod testler {
     }
 
     #[test]
-    fn bolutleme_ve_bayt_konumlari() {
-        let metin =
+    fn tokenization_and_byte_offsets() {
+        let text =
             "  \"Doğadan\" ilham aldı! 1923'te, 3,5 kg ve 5. madde; e-posta ile Ankara'ya...  ";
-        let beklenen = [
+        let expected = [
             "Doğadan",
             "ilham",
             "aldı",
@@ -624,38 +1099,39 @@ mod testler {
             "Ankara'ya",
         ];
 
-        for t in [KokekTokenizer::secimli(), KokekTokenizer::esnek()] {
-            let tokenlar = akis_detay(t, metin);
-            let yuzeyler: Vec<&str> = tokenlar
+        for tok in [KokekTokenizer::disambiguated(), KokekTokenizer::flexible()] {
+            let tokens = stream_tokens(tok, text);
+            let surfaces: Vec<&str> = tokens
                 .iter()
-                .map(|tok| &metin[tok.offset_from..tok.offset_to])
+                .map(|t| &text[t.offset_from..t.offset_to])
                 .collect();
-            assert_eq!(yuzeyler, beklenen);
-            for (beklenen_poz, tok) in tokenlar.iter().enumerate() {
-                assert_eq!(tok.position, beklenen_poz);
+            assert_eq!(surfaces, expected);
+            for (expected_pos, t) in tokens.iter().enumerate() {
+                assert_eq!(t.position, expected_pos);
             }
         }
 
-        let tum = akis_detay(KokekTokenizer::tum_kokler(), metin);
-        for tok in &tum {
+        let all = stream_tokens(KokekTokenizer::all_roots(), text);
+        for tok in &all {
             assert_eq!(
-                &metin[tok.offset_from..tok.offset_to],
-                beklenen[tok.position]
+                &text[tok.offset_from..tok.offset_to],
+                expected[tok.position]
             );
         }
-        assert_eq!(tum.last().map(|t| t.position), Some(beklenen.len() - 1));
+        assert_eq!(all.last().map(|t| t.position), Some(expected.len() - 1));
     }
 
     #[test]
-    fn cozulemeyen_kelime() {
+    fn unknown_word_fallback() {
         let t = KokekTokenizer::default();
-        assert_eq!(t.terimler("Qwrtz'xyz"), ["qwrtz"]);
-        assert_eq!(t.secilen_terim("Qwrtz'xyz"), "qwrtz");
+        assert_eq!(t.mode(), TokenizerMode::Disambiguated);
+        assert_eq!(t.terms("Qwrtz'xyz"), ["qwrtz"]);
+        assert_eq!(t.selected_term("Qwrtz'xyz"), "qwrtz");
     }
 
     #[test]
-    fn secimli_kip_arama_ve_obek_sorgulari() -> tantivy::Result<()> {
-        let belgeler = [
+    fn disambiguated_mode_search_and_phrases() -> tantivy::Result<()> {
+        let docs = [
             "Doğadan ilham aldı.",
             "Sabah güneş erkenden doğdu.",
             "Başkan konuştu.",
@@ -668,37 +1144,31 @@ mod testler {
             "Yeni e-postalar kutuya düştü.",
             "Yarışmanın 5.'si ödül aldı.",
         ];
-        let (index, metin) = ornek_indeks(
-            &belgeler,
-            Kip::Secimli,
+        let (index, field) = sample_index(
+            &docs,
+            TokenizerMode::Disambiguated,
             IndexRecordOption::WithFreqsAndPositions,
         )?;
-        let ayristirici = QueryParser::for_index(&index, vec![metin]);
+        let parser = QueryParser::for_index(&index, vec![field]);
 
-        assert_eq!(belge_nolari(&index, &ayristirici, "doğa")?, vec![0]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "Doğadan")?, vec![0]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, vec![2]);
-        assert_eq!(
-            belge_nolari(&index, &ayristirici, "bakanlığın")?,
-            vec![3, 7, 8]
-        );
-        assert_eq!(belge_nolari(&index, &ayristirici, "bakmak")?, vec![4]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "1923")?, vec![5]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "kitap")?, vec![6]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "kitabını")?, vec![6]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "okumak")?, vec![6]);
-        assert_eq!(
-            belge_nolari(&index, &ayristirici, "\"devlet bakanlığı\"")?,
-            vec![7]
-        );
-        assert_eq!(belge_nolari(&index, &ayristirici, "e-posta")?, vec![9]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "\"5. ödül\"")?, vec![10]);
+        assert_eq!(doc_ids(&index, &parser, "doğa")?, vec![0]);
+        assert_eq!(doc_ids(&index, &parser, "Doğadan")?, vec![0]);
+        assert_eq!(doc_ids(&index, &parser, "başkanlık")?, vec![2]);
+        assert_eq!(doc_ids(&index, &parser, "bakanlığın")?, vec![3, 7, 8]);
+        assert_eq!(doc_ids(&index, &parser, "bakmak")?, vec![4]);
+        assert_eq!(doc_ids(&index, &parser, "1923")?, vec![5]);
+        assert_eq!(doc_ids(&index, &parser, "kitap")?, vec![6]);
+        assert_eq!(doc_ids(&index, &parser, "kitabını")?, vec![6]);
+        assert_eq!(doc_ids(&index, &parser, "okumak")?, vec![6]);
+        assert_eq!(doc_ids(&index, &parser, "\"devlet bakanlığı\"")?, vec![7]);
+        assert_eq!(doc_ids(&index, &parser, "e-posta")?, vec![9]);
+        assert_eq!(doc_ids(&index, &parser, "\"5. ödül\"")?, vec![10]);
         Ok(())
     }
 
     #[test]
-    fn iki_asamali_kip_yuksek_duyarlilik() -> tantivy::Result<()> {
-        let belgeler = [
+    fn two_stage_high_recall_mode() -> tantivy::Result<()> {
+        let docs = [
             "Doğadan ilham aldı.",
             "Sabah güneş erkenden doğdu.",
             "Başkan konuştu.",
@@ -709,34 +1179,26 @@ mod testler {
             "Kitapları okuyamadım.",
             "Devlet bakanlığı yeni genelge yayımladı.",
         ];
-        let (index, metin) = ornek_indeks(
-            &belgeler,
-            Kip::TumKokler,
+        let (index, field) = sample_index(
+            &docs,
+            TokenizerMode::AllRoots,
             IndexRecordOption::WithFreqsAndPositions,
         )?;
-        let ayristirici = sorgu_ayristirici(&index, vec![metin]);
+        let parser = query_parser(&index, vec![field]);
 
-        assert_eq!(belge_nolari(&index, &ayristirici, "doğa")?, vec![0]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, vec![2]);
-        assert_eq!(
-            belge_nolari(&index, &ayristirici, "bakanlığın")?,
-            vec![3, 8]
-        );
-        // İki aşamalı kipte "Bakanlık" hem "bakanlık" hem "bakan" kökleriyle indekslenir;
-        // "bakan" sorgusu hem 3 hem 4 ve 8'i bulur, "Camdan dışarı baktı" (5) ile karışmaz.
-        assert_eq!(belge_nolari(&index, &ayristirici, "bakan")?, vec![3, 4, 8]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "1923")?, vec![6]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "kitap")?, vec![7]);
-        assert_eq!(
-            belge_nolari(&index, &ayristirici, "\"devlet bakanlığı\"")?,
-            vec![8]
-        );
+        assert_eq!(doc_ids(&index, &parser, "doğa")?, vec![0]);
+        assert_eq!(doc_ids(&index, &parser, "başkanlık")?, vec![2]);
+        assert_eq!(doc_ids(&index, &parser, "bakanlığın")?, vec![3, 8]);
+        assert_eq!(doc_ids(&index, &parser, "bakan")?, vec![3, 4, 8]);
+        assert_eq!(doc_ids(&index, &parser, "1923")?, vec![6]);
+        assert_eq!(doc_ids(&index, &parser, "kitap")?, vec![7]);
+        assert_eq!(doc_ids(&index, &parser, "\"devlet bakanlığı\"")?, vec![8]);
         Ok(())
     }
 
     #[test]
-    fn esnek_ascii_sorgu_hem_secimli_hem_iki_asamali_indekste_eslesir() -> tantivy::Result<()> {
-        let belgeler = [
+    fn flexible_ascii_query_matches_single_and_two_stage_indexes() -> tantivy::Result<()> {
+        let docs = [
             "Parlak ışıktan gözlerimiz kamaştı.",
             "Gönlümüzden geçen dilek gerçek oldu.",
             "Okuldaki öğrenciler sınava girdi.",
@@ -745,42 +1207,38 @@ mod testler {
             "Bakanlık dün yeni açıklama yaptı.",
         ];
 
-        for kayit_kipi in [Kip::Secimli, Kip::TumKokler] {
-            let (index, metin) = ornek_indeks(
-                &belgeler,
-                kayit_kipi,
-                IndexRecordOption::WithFreqsAndPositions,
-            )?;
-            let ayristirici = sorgu_ayristirici_esnek(&index, vec![metin]);
+        for mode in [TokenizerMode::Disambiguated, TokenizerMode::AllRoots] {
+            let (index, field) =
+                sample_index(&docs, mode, IndexRecordOption::WithFreqsAndPositions)?;
+            let parser = query_parser_flexible(&index, vec![field]);
 
-            assert_eq!(belge_nolari(&index, &ayristirici, "isiktan")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "gonlumuzden")?, vec![1]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "ogrencilerin")?, vec![2]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "sirketine")?, vec![3]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "kitabini")?, vec![4]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "okuyamadim")?, vec![4]);
+            assert_eq!(doc_ids(&index, &parser, "isiktan")?, vec![0]);
+            assert_eq!(doc_ids(&index, &parser, "gonlumuzden")?, vec![1]);
+            assert_eq!(doc_ids(&index, &parser, "ogrencilerin")?, vec![2]);
+            assert_eq!(doc_ids(&index, &parser, "sirketine")?, vec![3]);
+            assert_eq!(doc_ids(&index, &parser, "kitabini")?, vec![4]);
+            assert_eq!(doc_ids(&index, &parser, "okuyamadim")?, vec![4]);
             assert_eq!(
-                belge_nolari(&index, &ayristirici, "\"kitabini okuyamadim\"")?,
+                doc_ids(&index, &parser, "\"kitabini okuyamadim\"")?,
                 vec![4]
             );
-            assert_eq!(belge_nolari(&index, &ayristirici, "bakanligin")?, vec![5]);
-            if kayit_kipi == Kip::TumKokler {
-                assert_eq!(belge_nolari(&index, &ayristirici, "bakan")?, vec![5]);
+            assert_eq!(doc_ids(&index, &parser, "bakanligin")?, vec![5]);
+            if mode == TokenizerMode::AllRoots {
+                assert_eq!(doc_ids(&index, &parser, "bakan")?, vec![5]);
             }
         }
         Ok(())
     }
 
     #[test]
-    fn ozel_sozluk_ve_cozumleyici_ile_arama() -> tantivy::Result<()> {
-        let mut ozel = Cozumleyici::new();
-        // `Trendyol` korpus sözlüğünde zaten var (yineleme önlenir), diğer 3 kök yeni eklenir.
-        let eklenen =
-            ozel.sozluk_ekle("Trendyol [P:Prop]\nTogg [P:Prop]\nHepsipay [P:Prop]\nfintek\n");
-        assert_eq!(eklenen, 3);
-        let paylasilan = Arc::new(ozel);
+    fn custom_dictionary_and_analyzer_search() -> tantivy::Result<()> {
+        let mut custom = Analyzer::new();
+        let added = custom
+            .add_dictionary("Trendyol [P:Prop]\nTogg [P:Prop]\nHepsipay [P:Prop]\nfintek\n")
+            .expect("valid dictionary lines");
+        assert_eq!(added, 3);
 
-        let belgeler = [
+        let docs = [
             "Trendyol'dan sipariş verdi.",
             "Togg'un bataryası yerli üretildi.",
             "Toggun menzili uzadı.",
@@ -788,201 +1246,186 @@ mod testler {
             "Finteğin büyümesi hızlandı.",
         ];
 
-        // 1. Doğrudan `KokekTokenizer::cozumleyici_ile` akışı
-        let t = KokekTokenizer::cozumleyici_ile(paylasilan.clone(), Kip::Secimli);
-        assert_eq!(t.secilen_terim("Trendyol'dan"), "trendyol");
-        assert_eq!(t.secilen_terim("Togg'un"), "togg");
-        assert_eq!(t.secilen_terim("Toggun"), "togg");
-        assert_eq!(t.secilen_terim("Hepsipaydan"), "hepsipay");
-        assert_eq!(t.secilen_terim("Finteğin"), "fintek");
-        assert_eq!(t.esnek_terim("fintegin"), "fintek");
-        let akis = akis_detay(
-            KokekTokenizer::cozumleyici_ile(paylasilan.clone(), Kip::Secimli),
+        let t = KokekTokenizer::with_analyzer(custom.clone(), TokenizerMode::Disambiguated);
+        assert_eq!(t.analyzer().root_count(), custom.root_count());
+        assert_eq!(t.selected_term("Trendyol'dan"), "trendyol");
+        assert_eq!(t.selected_term("Togg'un"), "togg");
+        assert_eq!(t.selected_term("Toggun"), "togg");
+        assert_eq!(t.selected_term("Hepsipaydan"), "hepsipay");
+        assert_eq!(t.selected_term("Finteğin"), "fintek");
+        assert_eq!(t.flexible_term("fintegin"), "fintek");
+        let stream = stream_tokens(
+            KokekTokenizer::with_analyzer(custom.clone(), TokenizerMode::Disambiguated),
             "Trendyol'dan ve Togg'un",
         );
-        assert_eq!(akis[0].text, "trendyol");
-        assert_eq!(akis[2].text, "togg");
+        assert_eq!(stream[0].text, "trendyol");
+        assert_eq!(stream[2].text, "togg");
 
-        // 2. Tantivy indeksi (hem tek aşamalı hem iki aşamalı + esnek sorgu)
-        for iki_asamali in [false, true] {
+        for two_stage in [false, true] {
             let mut sb = Schema::builder();
-            let secenek = TextOptions::default().set_stored().set_indexing_options(
+            let opts = TextOptions::default().set_stored().set_indexing_options(
                 TextFieldIndexing::default()
-                    .set_tokenizer(AD)
+                    .set_tokenizer(TOKENIZER_NAME)
                     .set_index_option(IndexRecordOption::WithFreqsAndPositions),
             );
-            let metin = sb.add_text_field("metin", secenek);
-            let no = sb.add_u64_field("no", STORED);
+            let text_field = sb.add_text_field("metin", opts);
+            let no_field = sb.add_u64_field("no", STORED);
             let index = Index::create_in_ram(sb.build());
-            if iki_asamali {
-                kaydet_iki_asamali_ile(&index, paylasilan.clone());
+            if two_stage {
+                register_two_stage_with(&index, custom.clone());
             } else {
-                kaydet_ile(&index, paylasilan.clone());
+                register_with(&index, custom.clone());
             }
-            let mut yazar = index.writer_with_num_threads(1, 15_000_000)?;
-            for (i, b) in belgeler.iter().enumerate() {
-                yazar.add_document(doc!(metin => *b, no => i as u64))?;
+            let mut writer = index.writer_with_num_threads(1, 15_000_000)?;
+            for (i, d) in docs.iter().enumerate() {
+                writer.add_document(doc!(text_field => *d, no_field => i as u64))?;
             }
-            yazar.commit()?;
+            writer.commit()?;
 
-            let ayristirici = sorgu_ayristirici_esnek(&index, vec![metin]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "trendyol")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "togg")?, vec![1, 2]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "hepsipay")?, vec![3]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "fintek")?, vec![4]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "fintegin")?, vec![4]);
+            let parser = query_parser_flexible(&index, vec![text_field]);
+            assert_eq!(doc_ids(&index, &parser, "trendyol")?, vec![0]);
+            assert_eq!(doc_ids(&index, &parser, "togg")?, vec![1, 2]);
+            assert_eq!(doc_ids(&index, &parser, "hepsipay")?, vec![3]);
+            assert_eq!(doc_ids(&index, &parser, "fintek")?, vec![4]);
+            assert_eq!(doc_ids(&index, &parser, "fintegin")?, vec![4]);
         }
         Ok(())
     }
 
     #[test]
-    fn pozisyonsuz_basic_sema_cok_koklu_sorguda_cokmez() -> tantivy::Result<()> {
-        let belgeler = [
+    fn basic_schema_without_positions_never_crashes() -> tantivy::Result<()> {
+        let docs = [
             "Doğadan ilham aldı.",
             "Başkan konuştu.",
             "Bakanlık açıklama yaptı.",
             "Gözlerimiz yoruldu.",
         ];
 
-        for kip in [
-            Kip::Secimli,
-            Kip::Esnek,
-            Kip::TumKokler,
-            Kip::Govde,
-            Kip::EsnekGovde,
-            Kip::TumGovdeler,
+        for mode in [
+            TokenizerMode::Disambiguated,
+            TokenizerMode::Flexible,
+            TokenizerMode::AllRoots,
+            TokenizerMode::Stem,
+            TokenizerMode::FlexibleStem,
+            TokenizerMode::AllStems,
         ] {
-            let (index, metin) = ornek_indeks(&belgeler, kip, IndexRecordOption::Basic)?;
-            let ayristirici = match kip {
-                Kip::Secimli | Kip::Govde => QueryParser::for_index(&index, vec![metin]),
-                Kip::Esnek => sorgu_ayristirici_esnek(&index, vec![metin]),
-                Kip::TumKokler => sorgu_ayristirici(&index, vec![metin]),
-                Kip::EsnekGovde | Kip::TumGovdeler => {
-                    sorgu_ayristirici_govde_esnek(&index, vec![metin])
+            let (index, field) = sample_index(&docs, mode, IndexRecordOption::Basic)?;
+            let parser = match mode {
+                TokenizerMode::Disambiguated | TokenizerMode::Stem => {
+                    QueryParser::for_index(&index, vec![field])
+                }
+                TokenizerMode::Flexible => query_parser_flexible(&index, vec![field]),
+                TokenizerMode::AllRoots => query_parser(&index, vec![field]),
+                TokenizerMode::FlexibleStem | TokenizerMode::AllStems => {
+                    query_parser_stem_flexible(&index, vec![field])
                 }
             };
-            assert_eq!(belge_nolari(&index, &ayristirici, "doğa")?, vec![0]);
-            if matches!(kip, Kip::Secimli | Kip::Esnek | Kip::TumKokler) {
-                assert_eq!(belge_nolari(&index, &ayristirici, "başkanlık")?, vec![1]);
+            assert_eq!(doc_ids(&index, &parser, "doğa")?, vec![0]);
+            if matches!(
+                mode,
+                TokenizerMode::Disambiguated | TokenizerMode::Flexible | TokenizerMode::AllRoots
+            ) {
+                assert_eq!(doc_ids(&index, &parser, "başkanlık")?, vec![1]);
             } else {
-                assert_eq!(
-                    belge_nolari(&index, &ayristirici, "başkanlık")?,
-                    Vec::<u64>::new()
-                );
-                assert_eq!(belge_nolari(&index, &ayristirici, "başkanlarda")?, vec![1]);
+                assert_eq!(doc_ids(&index, &parser, "başkanlık")?, Vec::<u64>::new());
+                assert_eq!(doc_ids(&index, &parser, "başkanlarda")?, vec![1]);
             }
-            assert_eq!(belge_nolari(&index, &ayristirici, "bakanlık")?, vec![2]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "gözler")?, vec![3]);
-            if matches!(kip, Kip::Esnek | Kip::EsnekGovde | Kip::TumGovdeler) {
-                assert_eq!(belge_nolari(&index, &ayristirici, "dogadan")?, vec![0]);
-                assert_eq!(belge_nolari(&index, &ayristirici, "gozlerimiz")?, vec![3]);
+            assert_eq!(doc_ids(&index, &parser, "bakanlık")?, vec![2]);
+            assert_eq!(doc_ids(&index, &parser, "gözler")?, vec![3]);
+            if matches!(
+                mode,
+                TokenizerMode::Flexible | TokenizerMode::FlexibleStem | TokenizerMode::AllStems
+            ) {
+                assert_eq!(doc_ids(&index, &parser, "dogadan")?, vec![0]);
+                assert_eq!(doc_ids(&index, &parser, "gozlerimiz")?, vec![3]);
             }
         }
         Ok(())
     }
 
     #[test]
-    fn sorgu_yoneticisi_ozel_alan_analizorunu_korur() -> tantivy::Result<()> {
+    fn query_manager_preserves_custom_field_tokenizers() -> tantivy::Result<()> {
         use tantivy::tokenizer::{LowerCaser, SimpleTokenizer};
 
         let mut sb = Schema::builder();
-        let tr_secenek = TextOptions::default().set_indexing_options(
+        let tr_opts = TextOptions::default().set_indexing_options(
             TextFieldIndexing::default()
-                .set_tokenizer(AD)
+                .set_tokenizer(TOKENIZER_NAME)
                 .set_index_option(IndexRecordOption::WithFreqsAndPositions),
         );
-        let ozel_secenek = TextOptions::default().set_indexing_options(
+        let custom_opts = TextOptions::default().set_indexing_options(
             TextFieldIndexing::default()
-                .set_tokenizer("ozel_basit")
+                .set_tokenizer("custom_simple")
                 .set_index_option(IndexRecordOption::WithFreqsAndPositions),
         );
-        let tr = sb.add_text_field("tr", tr_secenek);
-        let ozel = sb.add_text_field("ozel", ozel_secenek);
+        let tr = sb.add_text_field("tr", tr_opts);
+        let custom = sb.add_text_field("custom", custom_opts);
         let no = sb.add_u64_field("no", STORED);
         let index = Index::create_in_ram(sb.build());
         index.tokenizers().register(
-            "ozel_basit",
+            "custom_simple",
             TextAnalyzer::builder(SimpleTokenizer::default())
                 .filter(LowerCaser)
                 .build(),
         );
-        kaydet_iki_asamali(&index);
+        register_two_stage(&index);
 
-        let mut yazar = index.writer_with_num_threads(1, 15_000_000)?;
-        yazar.add_document(doc!(tr => "Doğadan ilham aldı.", ozel => "Merkez-1", no => 1u64))?;
-        yazar.commit()?;
+        let mut writer = index.writer_with_num_threads(1, 15_000_000)?;
+        writer.add_document(doc!(tr => "Doğadan ilham aldı.", custom => "Merkez-1", no => 1u64))?;
+        writer.commit()?;
 
-        let ayristirici = sorgu_ayristirici(&index, vec![tr, ozel]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "doğa")?, vec![1]);
-        assert_eq!(belge_nolari(&index, &ayristirici, "ozel:merkez")?, vec![1]);
+        let parser = query_parser(&index, vec![tr, custom]);
+        assert_eq!(doc_ids(&index, &parser, "doğa")?, vec![1]);
+        assert_eq!(doc_ids(&index, &parser, "custom:merkez")?, vec![1]);
         Ok(())
     }
 
     #[test]
-    fn kesmesiz_sozluk_disi_yedek_kokler_ve_bozulmama() -> tantivy::Result<()> {
-        let secimli = KokekTokenizer::secimli();
-        let esnek = KokekTokenizer::esnek();
-        let tum = KokekTokenizer::tum_kokler();
+    fn oov_fallback_roots_and_clean_tech_terms() -> tantivy::Result<()> {
+        let strict = KokekTokenizer::disambiguated();
+        let flex = KokekTokenizer::flexible();
+        let all = KokekTokenizer::all_roots();
 
-        // Yüksek kesinlikli kesmesiz OOV isim çekim soyma:
-        for (girdi, beklenen) in [
+        for (input, expected) in [
             ("Dockerdan", "docker"),
             ("podcastleri", "podcast"),
             ("finteklerin", "fintek"),
         ] {
-            assert_eq!(secimli.secilen_terim(girdi), beklenen, "{girdi}");
-            assert_eq!(esnek.esnek_terim(girdi), beklenen, "{girdi}");
+            assert_eq!(strict.selected_term(input), expected, "{input}");
+            assert_eq!(flex.flexible_term(input), expected, "{input}");
         }
 
-        // Kısa saf ASCII sonekli yalın teknik terimler seçimli/esnek kipte bozulmaz;
-        // iki aşamalı kipte de tam gövde ilk terim olarak korunur:
-        for yalin in ["claude", "vscode", "sqlite", "kotlin"] {
-            assert_eq!(secimli.secilen_terim(yalin), yalin, "{yalin}");
-            assert_eq!(esnek.esnek_terim(yalin), yalin, "{yalin}");
-            assert_eq!(tum.terimler(yalin)[0], yalin, "{yalin}");
+        for bare in ["claude", "vscode", "sqlite", "kotlin"] {
+            assert_eq!(strict.selected_term(bare), bare, "{bare}");
+            assert_eq!(flex.flexible_term(bare), bare, "{bare}");
+            assert_eq!(all.terms(bare)[0], bare, "{bare}");
         }
 
-        // İki aşamalı kipte kısa ekli OOV kelimeler aynı pozisyonda birden çok aday üretir:
-        let togg_terimler = tum.terimler("Toggun");
+        let togg_terms = all.terms("Toggun");
+        assert!(togg_terms.contains(&"toggun".to_string()), "{togg_terms:?}");
+        assert!(togg_terms.contains(&"togg".to_string()), "{togg_terms:?}");
+
+        let kotlin_terms = all.terms("Kotlinde");
         assert!(
-            togg_terimler.contains(&"toggun".to_string()),
-            "{togg_terimler:?}"
+            kotlin_terms.contains(&"kotlinde".to_string()),
+            "{kotlin_terms:?}"
         );
         assert!(
-            togg_terimler.contains(&"togg".to_string()),
-            "{togg_terimler:?}"
+            kotlin_terms.contains(&"kotlin".to_string()),
+            "{kotlin_terms:?}"
         );
 
-        let kotlin_terimler = tum.terimler("Kotlinde");
+        let stream = stream_tokens(KokekTokenizer::all_roots(), "Toggun Kotlinde");
+        assert!(stream.iter().any(|t| t.text == "togg" && t.position == 0));
+        assert!(stream.iter().any(|t| t.text == "toggun" && t.position == 0));
+        assert!(stream.iter().any(|t| t.text == "kotlin" && t.position == 1));
         assert!(
-            kotlin_terimler.contains(&"kotlinde".to_string()),
-            "{kotlin_terimler:?}"
-        );
-        assert!(
-            kotlin_terimler.contains(&"kotlin".to_string()),
-            "{kotlin_terimler:?}"
-        );
-
-        let akis = akis_detay(KokekTokenizer::tum_kokler(), "Toggun Kotlinde");
-        assert!(
-            akis.iter().any(|t| t.text == "togg" && t.position == 0),
-            "{akis:?}"
-        );
-        assert!(
-            akis.iter().any(|t| t.text == "toggun" && t.position == 0),
-            "{akis:?}"
-        );
-        assert!(
-            akis.iter().any(|t| t.text == "kotlin" && t.position == 1),
-            "{akis:?}"
-        );
-        assert!(
-            akis.iter().any(|t| t.text == "kotlinde" && t.position == 1),
-            "{akis:?}"
+            stream
+                .iter()
+                .any(|t| t.text == "kotlinde" && t.position == 1)
         );
 
-        // Özel sözlük eklemeden gerçek Tantivy araması:
-        let belgeler = [
+        let docs = [
             "Dockerdan konteyner imajı indirdik.",
             "Sabah yürüyüşünde podcastleri dinledik.",
             "Yerli finteklerin büyümesi hızlandı.",
@@ -991,84 +1434,60 @@ mod testler {
             "Claude, vscode ve sqlite kuruldu.",
         ];
 
-        let (secimli_index, secimli_alan) = ornek_indeks(
-            &belgeler,
-            Kip::Secimli,
+        let (strict_idx, strict_field) = sample_index(
+            &docs,
+            TokenizerMode::Disambiguated,
             IndexRecordOption::WithFreqsAndPositions,
         )?;
-        let secimli_esnek = sorgu_ayristirici_esnek(&secimli_index, vec![secimli_alan]);
-        assert_eq!(
-            belge_nolari(&secimli_index, &secimli_esnek, "docker")?,
-            vec![0]
-        );
-        assert_eq!(
-            belge_nolari(&secimli_index, &secimli_esnek, "podcast")?,
-            vec![1]
-        );
-        assert_eq!(
-            belge_nolari(&secimli_index, &secimli_esnek, "fintek")?,
-            vec![2]
-        );
-        assert_eq!(
-            belge_nolari(&secimli_index, &secimli_esnek, "claude")?,
-            vec![5]
-        );
-        assert_eq!(
-            belge_nolari(&secimli_index, &secimli_esnek, "vscode")?,
-            vec![5]
-        );
-        assert_eq!(
-            belge_nolari(&secimli_index, &secimli_esnek, "sqlite")?,
-            vec![5]
-        );
+        let strict_flex = query_parser_flexible(&strict_idx, vec![strict_field]);
+        assert_eq!(doc_ids(&strict_idx, &strict_flex, "docker")?, vec![0]);
+        assert_eq!(doc_ids(&strict_idx, &strict_flex, "podcast")?, vec![1]);
+        assert_eq!(doc_ids(&strict_idx, &strict_flex, "fintek")?, vec![2]);
+        assert_eq!(doc_ids(&strict_idx, &strict_flex, "claude")?, vec![5]);
+        assert_eq!(doc_ids(&strict_idx, &strict_flex, "vscode")?, vec![5]);
+        assert_eq!(doc_ids(&strict_idx, &strict_flex, "sqlite")?, vec![5]);
 
-        let (tum_index, tum_alan) = ornek_indeks(
-            &belgeler,
-            Kip::TumKokler,
+        let (all_idx, all_field) = sample_index(
+            &docs,
+            TokenizerMode::AllRoots,
             IndexRecordOption::WithFreqsAndPositions,
         )?;
-        let tum_esnek = sorgu_ayristirici_esnek(&tum_index, vec![tum_alan]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "docker")?, vec![0]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "podcast")?, vec![1]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "fintek")?, vec![2]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "togg")?, vec![3]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "kotlin")?, vec![4]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "claude")?, vec![5]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "vscode")?, vec![5]);
-        assert_eq!(belge_nolari(&tum_index, &tum_esnek, "sqlite")?, vec![5]);
+        let all_flex = query_parser_flexible(&all_idx, vec![all_field]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "docker")?, vec![0]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "podcast")?, vec![1]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "fintek")?, vec![2]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "togg")?, vec![3]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "kotlin")?, vec![4]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "claude")?, vec![5]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "vscode")?, vec![5]);
+        assert_eq!(doc_ids(&all_idx, &all_flex, "sqlite")?, vec![5]);
         Ok(())
     }
 
     #[test]
-    fn cok_kelimeli_ascii_esnek_sorgu_yuzey_baglami() -> tantivy::Result<()> {
-        let belgeler = [
+    fn multi_word_ascii_flexible_query_surface_context() -> tantivy::Result<()> {
+        let docs = [
             "Yeni gözlük aldı.",
             "Parlak ışıktan gözlerimiz kamaştı.",
             "Okuldaki öğrenciler sınava girdi.",
         ];
 
-        for kayit_kipi in [Kip::Secimli, Kip::TumKokler] {
-            let (index, metin) = ornek_indeks(
-                &belgeler,
-                kayit_kipi,
-                IndexRecordOption::WithFreqsAndPositions,
-            )?;
-            let mut ayristirici = sorgu_ayristirici_esnek(&index, vec![metin]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);
-            assert_eq!(
-                belge_nolari(&index, &ayristirici, "\"yeni gozluk\"")?,
-                vec![0]
-            );
+        for mode in [TokenizerMode::Disambiguated, TokenizerMode::AllRoots] {
+            let (index, field) =
+                sample_index(&docs, mode, IndexRecordOption::WithFreqsAndPositions)?;
+            let mut parser = query_parser_flexible(&index, vec![field]);
+            assert_eq!(doc_ids(&index, &parser, "yeni gozluk")?, vec![0]);
+            assert_eq!(doc_ids(&index, &parser, "\"yeni gozluk\"")?, vec![0]);
 
-            ayristirici.set_conjunction_by_default();
-            assert_eq!(belge_nolari(&index, &ayristirici, "yeni gozluk")?, vec![0]);
+            parser.set_conjunction_by_default();
+            assert_eq!(doc_ids(&index, &parser, "yeni gozluk")?, vec![0]);
         }
         Ok(())
     }
 
     #[test]
-    fn yapim_koruyan_govde_arama_ve_esnek_sorgu() -> tantivy::Result<()> {
-        let belgeler = [
+    fn derivation_preserving_stem_search_and_flexible_queries() -> tantivy::Result<()> {
+        let docs = [
             "Gözlüğümü ve kulaklığımı masaya bıraktım.",
             "Parlak ışıktan gözlerimiz kamaştı.",
             "Bakanlıktan yeni açıklama yapıldı.",
@@ -1076,40 +1495,133 @@ mod testler {
             "Türkiye'den okuyucularımıza teşekkürler.",
         ];
 
-        for kayit_kipi in [Kip::Govde, Kip::TumGovdeler] {
-            let (index, metin) = ornek_indeks(
-                &belgeler,
-                kayit_kipi,
-                IndexRecordOption::WithFreqsAndPositions,
-            )?;
-            let ayristirici = sorgu_ayristirici_govde(&index, vec![metin]);
-            let esnek = sorgu_ayristirici_govde_esnek(&index, vec![metin]);
+        for mode in [TokenizerMode::Stem, TokenizerMode::AllStems] {
+            let (index, field) =
+                sample_index(&docs, mode, IndexRecordOption::WithFreqsAndPositions)?;
+            let parser = query_parser_stem(&index, vec![field]);
+            let flex = query_parser_stem_flexible(&index, vec![field]);
 
-            assert_eq!(belge_nolari(&index, &ayristirici, "gözlükler")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "göz")?, vec![1]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "bakanlığın")?, vec![2]);
-            assert_eq!(belge_nolari(&index, &ayristirici, "okuyucular")?, vec![4]);
+            assert_eq!(doc_ids(&index, &parser, "gözlükler")?, vec![0]);
+            assert_eq!(doc_ids(&index, &parser, "göz")?, vec![1]);
+            assert_eq!(doc_ids(&index, &parser, "bakanlığın")?, vec![2]);
+            assert_eq!(doc_ids(&index, &parser, "okuyucular")?, vec![4]);
 
-            assert_eq!(belge_nolari(&index, &esnek, "gozlugum")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &esnek, "kulakligim")?, vec![0]);
-            assert_eq!(belge_nolari(&index, &esnek, "bakanligin")?, vec![2]);
-            assert_eq!(belge_nolari(&index, &esnek, "Turkiyeden")?, vec![4]);
-            assert_eq!(belge_nolari(&index, &esnek, "turkiyeden")?, vec![4]);
+            assert_eq!(doc_ids(&index, &flex, "gozlugum")?, vec![0]);
+            assert_eq!(doc_ids(&index, &flex, "kulakligim")?, vec![0]);
+            assert_eq!(doc_ids(&index, &flex, "bakanligin")?, vec![2]);
+            assert_eq!(doc_ids(&index, &flex, "Turkiyeden")?, vec![4]);
+            assert_eq!(doc_ids(&index, &flex, "turkiyeden")?, vec![4]);
 
-            let (q, _) = esnek.parse_query_lenient("Turkiye'den");
-            let okuyucu = index.reader()?;
-            let arayici = okuyucu.searcher();
-            assert_eq!(arayici.search(&q, &DocSetCollector)?.len(), 1);
+            let (q, _) = flex.parse_query_lenient("Turkiye'den");
+            let reader = index.reader()?;
+            let searcher = reader.searcher();
+            assert_eq!(searcher.search(&q, &DocSetCollector)?.len(), 1);
         }
 
-        let tokenlar: Vec<String> = akis_detay(
-            KokekTokenizer::esnek_govde(),
+        let tokens: Vec<String> = stream_tokens(
+            KokekTokenizer::flexible_stem(),
             "Turkiye'den bakanligin gozlugum",
         )
         .into_iter()
         .map(|t| t.text)
         .collect();
-        assert_eq!(tokenlar, vec!["türkiye", "bakanlık", "gözlük"]);
+        assert_eq!(tokens, vec!["türkiye", "bakanlık", "gözlük"]);
+
+        let stem_tok = KokekTokenizer::stem();
+        assert_eq!(stem_tok.selected_stem("gözlüğüm"), "gözlük");
+        assert_eq!(stem_tok.flexible_selected_stem("gozlugum"), "gözlük");
+        assert!(stem_tok.stems("gözlüğüm").contains(&"gözlük".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn turkish_tr_module_and_deprecated_root_aliases_work() -> tantivy::Result<()> {
+        use crate::tr::{self, Kip, KokekTokenizerTrExt};
+
+        assert_eq!(tr::AD, TOKENIZER_NAME);
+        assert_eq!(tr::SORGU_AD, QUERY_TOKENIZER_NAME);
+        assert_eq!(tr::ESNEK_SORGU_AD, FLEXIBLE_QUERY_TOKENIZER_NAME);
+
+        // Round-trip `Kip <-> TokenizerMode` across all 6 variants.
+        for kip in [
+            Kip::Secimli,
+            Kip::Esnek,
+            Kip::TumKokler,
+            Kip::Govde,
+            Kip::EsnekGovde,
+            Kip::TumGovdeler,
+        ] {
+            let mode: TokenizerMode = kip.into();
+            assert_eq!(Kip::from(mode), kip);
+        }
+
+        let shared = Arc::new(
+            Analyzer::builder()
+                .add_dictionary("fintek\n")
+                .unwrap()
+                .build()
+                .unwrap(),
+        );
+        let tok =
+            <KokekTokenizer as KokekTokenizerTrExt>::cozumleyici_ile(shared.clone(), Kip::Govde);
+        assert_eq!(KokekTokenizerTrExt::kip(&tok), Kip::Govde);
+        assert_eq!(
+            KokekTokenizerTrExt::secilen_govde(&tok, "fintekçilikten"),
+            "fintekçilik"
+        );
+        assert_eq!(
+            KokekTokenizerTrExt::esnek_secilen_govde(&tok, "gozlugum"),
+            "gözlük"
+        );
+
+        // Stem registration + query parser via `tr` module
+        let mut sb = Schema::builder();
+        let opts = TextOptions::default().set_indexing_options(
+            TextFieldIndexing::default()
+                .set_tokenizer(tr::AD)
+                .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+        );
+        let text_field = sb.add_text_field("metin", opts);
+        let no_field = sb.add_u64_field("no", STORED);
+        let index = Index::create_in_ram(sb.build());
+        tr::kaydet_govde_iki_asamali_ile(&index, shared.clone());
+        let mut writer = index.writer_with_num_threads(1, 15_000_000)?;
+        writer.add_document(
+            doc!(text_field => "Gözlüğümü fintekçilikten aldım.", no_field => 7u64),
+        )?;
+        writer.commit()?;
+
+        let parser = tr::sorgu_ayristirici_govde_esnek(&index, vec![text_field]);
+        assert_eq!(doc_ids(&index, &parser, "gozlugum")?, vec![7]);
+        assert_eq!(doc_ids(&index, &parser, "fintekcilikten")?, vec![7]);
+
+        // Legacy root deprecated aliases still compile and delegate identically.
+        #[allow(deprecated)]
+        {
+            assert_eq!(AD, TOKENIZER_NAME);
+            assert_eq!(SORGU_AD, QUERY_TOKENIZER_NAME);
+            assert_eq!(ESNEK_SORGU_AD, FLEXIBLE_QUERY_TOKENIZER_NAME);
+            let legacy_tok = KokekTokenizer::cozumleyici_ile(shared, Kip::Secimli);
+            assert_eq!(legacy_tok.kip(), Kip::Secimli);
+            assert_eq!(legacy_tok.secilen_terim("finteklerden"), "fintek");
+            assert_eq!(legacy_tok.esnek_terim("fintegin"), "fintek");
+            assert!(
+                legacy_tok
+                    .terimler("finteklerden")
+                    .contains(&"fintek".to_string())
+            );
+            assert!(
+                legacy_tok
+                    .govdeler("fintekçilikten")
+                    .contains(&"fintekçilik".to_string())
+            );
+            let _ = KokekTokenizer::secimli();
+            let _ = KokekTokenizer::esnek();
+            let _ = KokekTokenizer::tum_kokler();
+            let _ = KokekTokenizer::govde();
+            let _ = KokekTokenizer::esnek_govde();
+            let _ = KokekTokenizer::tum_govdeler();
+        }
         Ok(())
     }
 }

@@ -132,8 +132,8 @@ fn main() {
         .filter(LowerCaser)
         .filter(Stemmer::new(Language::Turkish))
         .build();
-    let mut kokek_secimli = TextAnalyzer::from(KokekTokenizer::secimli());
-    let mut kokek_tum = TextAnalyzer::from(KokekTokenizer::tum_kokler());
+    let mut kokek_secimli = TextAnalyzer::from(KokekTokenizer::disambiguated());
+    let mut kokek_tum = TextAnalyzer::from(KokekTokenizer::all_roots());
 
     let mut sb_kok_terim: HashMap<(String, String), usize> = HashMap::new();
     let mut sec_kok_terim: HashMap<(String, String), usize> = HashMap::new();
@@ -284,12 +284,12 @@ fn main() {
         "snowball"
     });
     let (sec_hiz, sec_ms) = indeksleme_hizi_olc(&belgeler, tum_kelime_sayisi, |index| {
-        kokek_tantivy::kaydet(index);
-        kokek_tantivy::AD
+        kokek_tantivy::register(index);
+        kokek_tantivy::TOKENIZER_NAME
     });
     let (iki_hiz, iki_ms) = indeksleme_hizi_olc(&belgeler, tum_kelime_sayisi, |index| {
-        kokek_tantivy::kaydet_iki_asamali(index);
-        kokek_tantivy::AD
+        kokek_tantivy::register_two_stage(index);
+        kokek_tantivy::TOKENIZER_NAME
     });
 
     println!(

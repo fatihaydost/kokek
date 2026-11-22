@@ -5,8 +5,8 @@
 //! - UD CoNLL-U (`cumle_lemma` ve `cumle` kök doğruluğu):
 //!   `cargo run --release --example olc -- veri/ud/BOUN-test.conllu`
 
-use kokek_core::sozluk::{Tur, ZamirTur};
-use kokek_core::{Analiz, Cozumleyici};
+use kokek_core::phonology::{kucult, sapkasiz};
+use kokek_core::tr::{Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};
 use std::time::Instant;
 
 struct Altin {
@@ -16,7 +16,7 @@ struct Altin {
 }
 
 fn norm(k: &str) -> String {
-    kokek_core::ses::sapkasiz(&kokek_core::ses::kucult(k))
+    sapkasiz(&kucult(k))
         .chars()
         .filter(|c| !matches!(c, '\'' | '’' | '-'))
         .collect()
@@ -36,36 +36,36 @@ fn dogru_kok_str(aday_kok: &str, altin: &str) -> bool {
 }
 
 fn dogru_kok(a: &Analiz, altin: &str) -> bool {
-    dogru_kok_str(&a.kok, altin)
+    dogru_kok_str(&a.root, altin)
 }
 
 fn tur_coz(etiket: &str, ozel: bool, parcalar: &[&str]) -> Option<Tur> {
     match etiket {
-        "Noun" if ozel => Some(Tur::OzelIsim),
-        "Noun" => Some(Tur::Isim),
-        "Verb" => Some(Tur::Fiil),
-        "Adj" => Some(Tur::Sifat),
-        "Adverb" => Some(Tur::Zarf),
-        "Det" => Some(Tur::Belirleyici),
-        "Conj" => Some(Tur::Baglac),
-        "Postp" => Some(Tur::Edat),
-        "Num" => Some(Tur::Sayi),
-        "Ques" => Some(Tur::Soru),
-        "Interj" => Some(Tur::Unlem),
-        "Dup" => Some(Tur::Ikileme),
+        "Noun" if ozel => Some(Tur::ProperNoun),
+        "Noun" => Some(Tur::Noun),
+        "Verb" => Some(Tur::Verb),
+        "Adj" => Some(Tur::Adjective),
+        "Adverb" => Some(Tur::Adverb),
+        "Det" => Some(Tur::Determiner),
+        "Conj" => Some(Tur::Conjunction),
+        "Postp" => Some(Tur::Postposition),
+        "Num" => Some(Tur::Numeral),
+        "Ques" => Some(Tur::Question),
+        "Interj" => Some(Tur::Interjection),
+        "Dup" => Some(Tur::Duplicator),
         "Pron" => {
             if parcalar.contains(&"Pers") {
-                Some(Tur::Zamir(ZamirTur::Kisi))
+                Some(Tur::Pronoun(ZamirTur::Personal))
             } else if parcalar.contains(&"Demons") {
-                Some(Tur::Zamir(ZamirTur::Isaret))
+                Some(Tur::Pronoun(ZamirTur::Demonstrative))
             } else if parcalar.contains(&"Reflex") {
-                Some(Tur::Zamir(ZamirTur::Donus))
+                Some(Tur::Pronoun(ZamirTur::Reflexive))
             } else if parcalar.contains(&"Ques") {
-                Some(Tur::Zamir(ZamirTur::Soru))
+                Some(Tur::Pronoun(ZamirTur::Question))
             } else if parcalar.contains(&"Quant") {
-                Some(Tur::Zamir(ZamirTur::Miktar))
+                Some(Tur::Pronoun(ZamirTur::Quantifier))
             } else {
-                Some(Tur::Zamir(ZamirTur::Diger))
+                Some(Tur::Pronoun(ZamirTur::Other))
             }
         }
         _ => None,
@@ -266,7 +266,7 @@ fn uyum_puani(a: &Analiz, g: &Altin) -> i32 {
     if g.tur.is_none() && g.ekler.is_empty() {
         return 0;
     }
-    let ae: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
+    let ae: Vec<&str> = a.morphemes.iter().map(|e| e.id.as_str()).collect();
     let mut p = if ae == g.ekler {
         100
     } else if g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..] {
@@ -287,20 +287,20 @@ fn uyum_puani(a: &Analiz, g: &Altin) -> i32 {
         ortak * 10 - fazla * 6
     };
     if let Some(gt) = g.tur {
-        if a.tur == gt {
+        if a.pos == gt {
             p += 20;
-        } else if gt == Tur::OzelIsim && a.tur == Tur::Kisaltma {
+        } else if gt == Tur::ProperNoun && a.pos == Tur::Abbreviation {
             p += 18;
-        } else if matches!((gt, a.tur), (Tur::Zamir(_), Tur::Zamir(_))) {
+        } else if matches!((gt, a.pos), (Tur::Pronoun(_), Tur::Pronoun(_))) {
             p += 8;
         } else if matches!(
-            (gt, a.tur),
-            (Tur::Isim, Tur::Sifat) | (Tur::Sifat, Tur::Isim)
+            (gt, a.pos),
+            (Tur::Noun, Tur::Adjective) | (Tur::Adjective, Tur::Noun)
         ) {
             p += 6;
         } else if matches!(
-            (gt, a.tur),
-            (Tur::Isim, Tur::OzelIsim) | (Tur::OzelIsim, Tur::Isim)
+            (gt, a.pos),
+            (Tur::Noun, Tur::ProperNoun) | (Tur::ProperNoun, Tur::Noun)
         ) {
             p += 4;
         }
@@ -313,7 +313,7 @@ fn siki_tam_uyum(a: &Analiz, g: &Altin) -> bool {
     if !dogru_kok(a, &g.kok) {
         return false;
     }
-    let ae: Vec<&str> = a.ekler.iter().map(|e| e.kimlik).collect();
+    let ae: Vec<&str> = a.morphemes.iter().map(|e| e.id.as_str()).collect();
     let ek_tam =
         ae == g.ekler || (g.ekler.first() == Some(&"P3sg") && ae.as_slice() == &g.ekler[1..]);
     if !ek_tam {
@@ -322,9 +322,9 @@ fn siki_tam_uyum(a: &Analiz, g: &Altin) -> bool {
     match g.tur {
         None => true,
         Some(gt) => {
-            a.tur == gt
-                || (gt == Tur::OzelIsim && a.tur == Tur::Kisaltma)
-                || matches!((gt, a.tur), (Tur::Zamir(_), Tur::Zamir(_)))
+            a.pos == gt
+                || (gt == Tur::ProperNoun && a.pos == Tur::Abbreviation)
+                || matches!((gt, a.pos), (Tur::Pronoun(_), Tur::Pronoun(_)))
         }
     }
 }
@@ -386,7 +386,7 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
 
     #[cfg(feature = "ud")]
     let lemma_model =
-        kokek_core::secim::Model::baytlardan(include_bytes!("../../../../data/lemma.bin"));
+        kokek_core::disambig::Model::baytlardan(include_bytes!("../../../../data/lemma.bin"));
 
     let (mut n, mut ilk_kok, mut acg_kok, mut vit_kok, mut tavan_kok) = (0usize, 0, 0, 0, 0);
     let (mut ilk_tam, mut acg_tam, mut vit_tam, mut tavan_tam) = (0usize, 0, 0, 0);
@@ -415,9 +415,9 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
         #[cfg(feature = "ud")]
         let sec_ud_coz = {
             let ad_c: Vec<Vec<Analiz>> = ham.iter().map(|w| c.cozumle(w)).collect();
-            let mut cu = kokek_core::secim::Cumle::new(&ham);
+            let mut cu = kokek_core::disambig::Cumle::new(&ham);
             cu.turleri_kur(&ad_c);
-            let idx = lemma_model.sec_ile(&cu, &ad_c, kokek_core::secim::ozellikler_lemma);
+            let idx = lemma_model.sec_ile(&cu, &ad_c, kokek_core::disambig::ozellikler_lemma);
             ad_c.into_iter()
                 .zip(idx)
                 .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
@@ -486,7 +486,7 @@ fn olc_trmor(yol: &str, c: &Cozumleyici) {
                 }
                 if sec_ud_lem[i]
                     .as_ref()
-                    .is_some_and(|a| dogru_kok_str(&a.lemma, &g.kok))
+                    .is_some_and(|a| dogru_kok_str(&a.dictionary_form, &g.kok))
                 {
                     ud_derin_kok += 1;
                 }

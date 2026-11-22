@@ -4,17 +4,18 @@
 
 use std::borrow::Cow;
 
-use crate::automaton::{Durum, EkId};
+use crate::automaton::{Durum, MorphemeId};
 use crate::error::{KokekError, Result};
-use crate::lexicon::{KokRef, LexiconView, Oznitelik, Tur, ZamirTur, satir};
+use crate::lexicon::{KokRef, LexiconView, Oznitelik, Pos, PronounKind, satir};
 use crate::phonology::{
     Baglam, kisaltma_okunusu, kucult, sapkasiz, sayi_okunusu, turkce_buyut_harf,
 };
 
 use super::inflect::{generate_for_kok_ref, generate_forms, generate_suffix_only};
 
-/// Apostrophe insertion policy for [`crate::analyze::Cozumleyici::attach`].
+/// Apostrophe insertion policy for [`crate::Analyzer::attach`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ApostrophePolicy {
     /// TDK rules: insert `'` after proper nouns, non-dotted or uppercase dotted abbreviations
     /// (`TBMM'ye`, `T.C.'nin`), and numbers (`1923'te`, `5.'si`); omit for common words (`saatte`, `kalbi`).
@@ -26,19 +27,19 @@ pub enum ApostrophePolicy {
     Never,
 }
 
-/// Suffix specification for [`crate::analyze::Cozumleyici::attach`].
+/// Suffix specification for [`crate::Analyzer::attach`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuffixSpec<'a> {
-    pub morphemes: Cow<'a, [EkId]>,
+    pub morphemes: Cow<'a, [MorphemeId]>,
     pub apostrophe: ApostrophePolicy,
-    /// Optional explicit POS hint (e.g. `Some(Tur::OzelIsim)` to disambiguate `"Van"` or `"Bolu"`).
-    pub pos_hint: Option<Tur>,
+    /// Optional explicit POS hint (e.g. `Some(Pos::ProperNoun)` to disambiguate `"Van"` or `"Bolu"`).
+    pub pos_hint: Option<Pos>,
 }
 
 impl<'a> SuffixSpec<'a> {
-    /// Zero-allocation constructor borrowing a slice of canonical [`EkId`] morphemes.
+    /// Zero-allocation constructor borrowing a slice of canonical [`MorphemeId`] morphemes.
     #[inline]
-    pub const fn from_morphemes(morphemes: &'a [EkId]) -> Self {
+    pub const fn from_morphemes(morphemes: &'a [MorphemeId]) -> Self {
         Self {
             morphemes: Cow::Borrowed(morphemes),
             apostrophe: ApostrophePolicy::Auto,
@@ -55,14 +56,14 @@ impl<'a> SuffixSpec<'a> {
 
     /// Sets an explicit POS hint for disambiguating homographs (e.g. `"Van"` as proper noun vs noun).
     #[inline]
-    pub const fn with_pos(mut self, pos: Tur) -> Self {
+    pub const fn with_pos(mut self, pos: Pos) -> Self {
         self.pos_hint = Some(pos);
         self
     }
 
     /// Returns the morpheme sequence as a slice.
     #[inline]
-    pub fn morphemes(&self) -> &[EkId] {
+    pub fn morphemes(&self) -> &[MorphemeId] {
         self.morphemes.as_ref()
     }
 }
@@ -105,94 +106,98 @@ impl SuffixSpec<'static> {
     }
 }
 
-fn parse_morpheme_token(tok: &str) -> Option<EkId> {
-    if let Some(id) = EkId::from_name(tok)
-        && id != EkId::Zero
+fn parse_morpheme_token(tok: &str) -> Option<MorphemeId> {
+    if let Some(id) = MorphemeId::parse(tok)
+        && id != MorphemeId::Zero
     {
         return Some(id);
     }
     let lower = kucult(tok);
     match lower.as_str() {
         // Plural
-        "lar" | "ler" => Some(EkId::A3pl),
+        "lar" | "ler" => Some(MorphemeId::A3pl),
         // Possessive shorthands (`ın`/`in` maps to Gen per spec §3.3)
-        "ım" | "im" | "um" | "üm" => Some(EkId::P1sg),
-        "sı" | "si" | "su" | "sü" => Some(EkId::P3sg),
-        "ımız" | "imiz" | "umuz" | "ümüz" | "mız" | "miz" | "muz" | "müz" => Some(EkId::P1pl),
-        "ınız" | "iniz" | "unuz" | "ünüz" | "nız" | "niz" | "nuz" | "nüz" => Some(EkId::P2pl),
-        "ları" | "leri" => Some(EkId::P3pl),
+        "ım" | "im" | "um" | "üm" => Some(MorphemeId::P1sg),
+        "sı" | "si" | "su" | "sü" => Some(MorphemeId::P3sg),
+        "ımız" | "imiz" | "umuz" | "ümüz" | "mız" | "miz" | "muz" | "müz" => {
+            Some(MorphemeId::P1pl)
+        }
+        "ınız" | "iniz" | "unuz" | "ünüz" | "nız" | "niz" | "nuz" | "nüz" => {
+            Some(MorphemeId::P2pl)
+        }
+        "ları" | "leri" => Some(MorphemeId::P3pl),
         // Cases
-        "da" | "de" | "ta" | "te" => Some(EkId::Loc),
-        "dan" | "den" | "tan" | "ten" => Some(EkId::Abl),
-        "a" | "e" | "ya" | "ye" => Some(EkId::Dat),
-        "ı" | "i" | "u" | "ü" | "yı" | "yi" | "yu" | "yü" => Some(EkId::Acc),
-        "ın" | "in" | "un" | "ün" | "nın" | "nin" | "nun" | "nün" => Some(EkId::Gen),
-        "la" | "le" | "yla" | "yle" => Some(EkId::Ins),
-        "ca" | "ce" | "ça" | "çe" => Some(EkId::Equ),
+        "da" | "de" | "ta" | "te" => Some(MorphemeId::Loc),
+        "dan" | "den" | "tan" | "ten" => Some(MorphemeId::Abl),
+        "a" | "e" | "ya" | "ye" => Some(MorphemeId::Dat),
+        "ı" | "i" | "u" | "ü" | "yı" | "yi" | "yu" | "yü" => Some(MorphemeId::Acc),
+        "ın" | "in" | "un" | "ün" | "nın" | "nin" | "nun" | "nün" => Some(MorphemeId::Gen),
+        "la" | "le" | "yla" | "yle" => Some(MorphemeId::Ins),
+        "ca" | "ce" | "ça" | "çe" => Some(MorphemeId::Equ),
         // Common nominal derivations & copula
-        "ki" | "kü" => Some(EkId::Rel),
-        "dır" | "dir" | "dur" | "dür" | "tır" | "tir" | "tur" | "tür" => Some(EkId::Cop),
-        "lı" | "li" | "lu" | "lü" => Some(EkId::With),
-        "sız" | "siz" | "suz" | "süz" => Some(EkId::Without),
-        "lık" | "lik" | "luk" | "lük" => Some(EkId::Ness),
+        "ki" | "kü" => Some(MorphemeId::Rel),
+        "dır" | "dir" | "dur" | "dür" | "tır" | "tir" | "tur" | "tür" => Some(MorphemeId::Cop),
+        "lı" | "li" | "lu" | "lü" => Some(MorphemeId::With),
+        "sız" | "siz" | "suz" | "süz" => Some(MorphemeId::Without),
+        "lık" | "lik" | "luk" | "lük" => Some(MorphemeId::Ness),
         // Case-insensitive canonical ASCII tags (e.g. "loc", "abl", "a3pl", "p1pl")
         _ => parse_canonical_case_insensitive(&lower),
     }
 }
 
-fn parse_canonical_case_insensitive(lower: &str) -> Option<EkId> {
+fn parse_canonical_case_insensitive(lower: &str) -> Option<MorphemeId> {
     Some(match lower {
-        "a1sg" => EkId::A1sg,
-        "a2sg" => EkId::A2sg,
-        "a3sg" => EkId::A3sg,
-        "a1pl" => EkId::A1pl,
-        "a2pl" => EkId::A2pl,
-        "a3pl" => EkId::A3pl,
-        "pnon" => EkId::Pnon,
-        "p1sg" => EkId::P1sg,
-        "p2sg" => EkId::P2sg,
-        "p3sg" => EkId::P3sg,
-        "p1pl" => EkId::P1pl,
-        "p2pl" => EkId::P2pl,
-        "p3pl" => EkId::P3pl,
-        "nom" => EkId::Nom,
-        "dat" => EkId::Dat,
-        "acc" => EkId::Acc,
-        "abl" => EkId::Abl,
-        "loc" => EkId::Loc,
-        "ins" => EkId::Ins,
-        "gen" => EkId::Gen,
-        "equ" => EkId::Equ,
-        "rel" => EkId::Rel,
-        "pres" => EkId::Pres,
-        "past" => EkId::Past,
-        "narr" => EkId::Narr,
-        "cond" => EkId::Cond,
-        "cop" => EkId::Cop,
-        "while" => EkId::While,
-        "prog1" => EkId::Prog1,
-        "prog2" => EkId::Prog2,
-        "aor" => EkId::Aor,
-        "fut" => EkId::Fut,
-        "opt" => EkId::Opt,
-        "desr" => EkId::Desr,
-        "neces" => EkId::Neces,
-        "neg" => EkId::Neg,
-        "caus" => EkId::Caus,
-        "pass" => EkId::Pass,
-        "able" => EkId::Able,
-        "unable" => EkId::Unable,
-        "with" => EkId::With,
-        "without" => EkId::Without,
-        "ness" => EkId::Ness,
-        "agt" => EkId::Agt,
-        "dim" => EkId::Dim,
-        "justlike" => EkId::JustLike,
-        "related" => EkId::Related,
-        "become" => EkId::Become,
-        "acquire" => EkId::Acquire,
-        "ly" => EkId::Ly,
-        "asif" => EkId::AsIf,
+        "a1sg" => MorphemeId::A1sg,
+        "a2sg" => MorphemeId::A2sg,
+        "a3sg" => MorphemeId::A3sg,
+        "a1pl" => MorphemeId::A1pl,
+        "a2pl" => MorphemeId::A2pl,
+        "a3pl" => MorphemeId::A3pl,
+        "pnon" => MorphemeId::Pnon,
+        "p1sg" => MorphemeId::P1sg,
+        "p2sg" => MorphemeId::P2sg,
+        "p3sg" => MorphemeId::P3sg,
+        "p1pl" => MorphemeId::P1pl,
+        "p2pl" => MorphemeId::P2pl,
+        "p3pl" => MorphemeId::P3pl,
+        "nom" => MorphemeId::Nom,
+        "dat" => MorphemeId::Dat,
+        "acc" => MorphemeId::Acc,
+        "abl" => MorphemeId::Abl,
+        "loc" => MorphemeId::Loc,
+        "ins" => MorphemeId::Ins,
+        "gen" => MorphemeId::Gen,
+        "equ" => MorphemeId::Equ,
+        "rel" => MorphemeId::Rel,
+        "pres" => MorphemeId::Pres,
+        "past" => MorphemeId::Past,
+        "narr" => MorphemeId::Narr,
+        "cond" => MorphemeId::Cond,
+        "cop" => MorphemeId::Cop,
+        "while" => MorphemeId::While,
+        "prog1" => MorphemeId::Prog1,
+        "prog2" => MorphemeId::Prog2,
+        "aor" => MorphemeId::Aor,
+        "fut" => MorphemeId::Fut,
+        "opt" => MorphemeId::Opt,
+        "desr" => MorphemeId::Desr,
+        "neces" => MorphemeId::Neces,
+        "neg" => MorphemeId::Neg,
+        "caus" => MorphemeId::Caus,
+        "pass" => MorphemeId::Pass,
+        "able" => MorphemeId::Able,
+        "unable" => MorphemeId::Unable,
+        "with" => MorphemeId::With,
+        "without" => MorphemeId::Without,
+        "ness" => MorphemeId::Ness,
+        "agt" => MorphemeId::Agt,
+        "dim" => MorphemeId::Dim,
+        "justlike" => MorphemeId::JustLike,
+        "related" => MorphemeId::Related,
+        "become" => MorphemeId::Become,
+        "acquire" => MorphemeId::Acquire,
+        "ly" => MorphemeId::Ly,
+        "asif" => MorphemeId::AsIf,
         _ => return None,
     })
 }
@@ -239,26 +244,26 @@ fn strip_lookup_key(word: &str) -> String {
     sapkasiz(&stripped)
 }
 
-const COMMON_POS_ORDER: [Tur; 19] = [
-    Tur::Isim,
-    Tur::Sifat,
-    Tur::Zamir(ZamirTur::Kisi),
-    Tur::Zamir(ZamirTur::Isaret),
-    Tur::Zamir(ZamirTur::Soru),
-    Tur::Zamir(ZamirTur::Donus),
-    Tur::Zamir(ZamirTur::Miktar),
-    Tur::Zamir(ZamirTur::Diger),
-    Tur::Sayi,
-    Tur::Fiil,
-    Tur::Edat,
-    Tur::Zarf,
-    Tur::Soru,
-    Tur::Baglac,
-    Tur::Unlem,
-    Tur::Belirleyici,
-    Tur::Ikileme,
-    Tur::OzelIsim,
-    Tur::Kisaltma,
+const COMMON_POS_ORDER: [Pos; 19] = [
+    Pos::Noun,
+    Pos::Adjective,
+    Pos::Pronoun(PronounKind::Personal),
+    Pos::Pronoun(PronounKind::Demonstrative),
+    Pos::Pronoun(PronounKind::Question),
+    Pos::Pronoun(PronounKind::Reflexive),
+    Pos::Pronoun(PronounKind::Quantifier),
+    Pos::Pronoun(PronounKind::Other),
+    Pos::Numeral,
+    Pos::Verb,
+    Pos::Postposition,
+    Pos::Adverb,
+    Pos::Question,
+    Pos::Conjunction,
+    Pos::Interjection,
+    Pos::Determiner,
+    Pos::Duplicator,
+    Pos::ProperNoun,
+    Pos::Abbreviation,
 ];
 
 fn attach_numeral(word: &str, reading: &str, spec: &SuffixSpec<'_>) -> Option<String> {
@@ -267,7 +272,7 @@ fn attach_numeral(word: &str, reading: &str, spec: &SuffixSpec<'_>) -> Option<St
         kok: reading,
         ham: reading,
         okunus: None,
-        tur: Tur::Sayi,
+        tur: Pos::Numeral,
         oz: Oznitelik::default(),
         zaman: false,
         bilesik_kok: None,
@@ -293,7 +298,7 @@ fn attach_abbreviation(
     let mut lex_okunus: Option<&str> = None;
     let mut ters_uyum = false;
     lex.for_each_canonical_root(stripped, |kok, _| {
-        if kok.tur == Tur::Kisaltma && lex_okunus.is_none() {
+        if kok.tur == Pos::Abbreviation && lex_okunus.is_none() {
             lex_okunus = kok.okunus;
             ters_uyum = kok.oz.ters_uyum;
         }
@@ -312,7 +317,7 @@ fn attach_abbreviation(
         kok: stripped,
         ham: stripped,
         okunus: Some(reading),
-        tur: Tur::Kisaltma,
+        tur: Pos::Abbreviation,
         oz: Oznitelik {
             ters_uyum,
             ..Oznitelik::default()
@@ -323,7 +328,7 @@ fn attach_abbreviation(
     };
     let suffix = generate_suffix_only(abbr_kok, b, Durum::Kok, morphemes).or_else(|| {
         let fallback_kok = KokRef {
-            tur: Tur::OzelIsim,
+            tur: Pos::ProperNoun,
             ..abbr_kok
         };
         generate_suffix_only(fallback_kok, b, Durum::Kok, morphemes)
@@ -349,11 +354,11 @@ fn attach_proper_noun(
     let mut primary_noun_ters = false;
 
     lex.for_each_canonical_root(norm, |kok, _| {
-        if kok.tur == Tur::OzelIsim && !found_prop {
+        if kok.tur == Pos::ProperNoun && !found_prop {
             found_prop = true;
             prop_okunus = kok.okunus;
             prop_ters = kok.oz.ters_uyum;
-        } else if kok.tur == Tur::Isim && kok.verified && !primary_noun_checked {
+        } else if kok.tur == Pos::Noun && kok.verified && !primary_noun_checked {
             primary_noun_checked = true;
             primary_noun_ters = kok.oz.ters_uyum;
         }
@@ -368,7 +373,7 @@ fn attach_proper_noun(
         kok: norm,
         ham: norm,
         okunus: prop_okunus,
-        tur: Tur::OzelIsim,
+        tur: Pos::ProperNoun,
         oz: Oznitelik {
             ters_uyum,
             ..Oznitelik::default()
@@ -389,7 +394,7 @@ fn attach_common_with_apostrophe(
     lex: LexiconView<'_>,
     word: &str,
     norm: &str,
-    pos: Tur,
+    pos: Pos,
     spec: &SuffixSpec<'_>,
 ) -> Option<String> {
     let mut chosen: Option<KokRef<'_>> = None;
@@ -416,7 +421,7 @@ fn attach_common_with_apostrophe(
     Some(join_suffix(word, &suffix, true))
 }
 
-/// Public backend for [`crate::analyze::Cozumleyici::attach`].
+/// Public backend for [`crate::Analyzer::attach`].
 pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<'_>) -> String {
     let morphemes = spec.morphemes();
     if word.is_empty() || morphemes.is_empty() {
@@ -424,7 +429,7 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
     }
 
     // 1. Numeral detection (`1923'te`, `1923'ün`, `5.'si`, `4'ü`, `%50'si`, `10:30'da`).
-    if matches!(spec.pos_hint, None | Some(Tur::Sayi))
+    if matches!(spec.pos_hint, None | Some(Pos::Numeral))
         && let Some(reading) = sayi_okunusu(word)
         && let Some(res) = attach_numeral(word, &reading, spec)
     {
@@ -457,8 +462,8 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
     let mut has_proper = false;
     let mut has_common = false;
     lex.for_each_canonical_root(&stripped, |kok, _| match kok.tur {
-        Tur::Kisaltma => has_abbr = true,
-        Tur::OzelIsim => has_proper = true,
+        Pos::Abbreviation => has_abbr = true,
+        Pos::ProperNoun => has_proper = true,
         _ => has_common = true,
     });
 
@@ -470,7 +475,7 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
         alpha_count >= 2 && all_alpha_upper && (has_abbr || (!has_common && !has_proper));
     let lex_only_abbr = first_upper && has_abbr && !has_common && !has_proper;
     let is_abbr = match spec.pos_hint {
-        Some(Tur::Kisaltma) => true,
+        Some(Pos::Abbreviation) => true,
         None => dotted_abbr || acronym_upper || lex_only_abbr,
         Some(_) => false,
     };
@@ -481,7 +486,7 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
     // 3. Proper noun detection (`Tokat'a`, `Zonguldak'a`, `İkbal'e`, `Kemal'de`, `Docker'de`),
     //    plus ALL-CAPS known Turkish words (`TÜRK'e`, `SAAT'te`, `KALP'i`) keeping base unmutated.
     let is_proper = match spec.pos_hint {
-        Some(Tur::OzelIsim) => true,
+        Some(Pos::ProperNoun) => true,
         None => {
             (first_upper && (has_proper || !has_common)) || (alpha_count >= 2 && all_alpha_upper)
         }
@@ -493,7 +498,7 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
 
     // 4. Common lexicon word (`saatte`, `kalbi`, `kitabı`, `burnu`, `hakkı`, `anasınıfında`, `suyun`,
     //    plus Title Case `Saatte`, `Kalbi`).
-    let pos_candidates: &[Tur] = match &spec.pos_hint {
+    let pos_candidates: &[Pos] = match &spec.pos_hint {
         Some(p) => std::slice::from_ref(p),
         None => &COMMON_POS_ORDER,
     };

@@ -1,7 +1,11 @@
-//! kokek-core: Türkçe morfolojik çözümleyici çekirdeği (sıfır çalışma zamanı bağımlılığı).
+//! `kokek-core`: zero-dependency Turkish morphological analyzer, generator, and disambiguator.
 //!
-//! `kitaplarımızdan` → `kitap+lar+ımız+dan`. Sözlük ve ek kuralları Zemberek-NLP'den
-//! (Apache-2.0) uyarlanmıştır; bkz. `NOTICE`.
+//! `kitaplarımızdan` → `kitap+lar+ımız+dan`. Lexicon and morphotactic rules are adapted from
+//! Zemberek-NLP (Apache-2.0); see `NOTICE`.
+//!
+//! All root-level types and methods use canonical English names (`Analyzer`, `Analysis`,
+//! `Morpheme`, `MorphemeId`, `Pos`, `Span`, `SpanKind`, `Token`, `UdFeats`, `UposTag`).
+//! Zero-overhead Turkish compatibility aliases live in [`tr`].
 #![forbid(unsafe_code)]
 
 pub mod analyze;
@@ -14,26 +18,21 @@ pub mod normalize;
 pub mod phonology;
 pub mod tokenize;
 pub mod tr;
+pub mod types;
 pub mod ud;
 
-// Backward-compatible module aliases preserved during S2–S5 (English promotion happens in S6).
-pub use automaton as morfotaktik;
-pub use disambig as secim;
-pub use lexicon as sozluk;
-pub use phonology as ses;
-pub use tokenize as bolutleme;
-
-// Core public re-exports (backward-compatible Turkish root symbols + v0.3 configuration types).
+// Core English primary re-exports.
 pub use analyze::{
-    Analiz, AnalysisMode, AnalyzerBuilder, CacheConfig, Cozumleyici, Ek, yedek_arama_kokleri,
-    yedek_arama_koku,
+    AnalysisMode, Analyzer, AnalyzerBuilder, CacheConfig, Token, fallback_root, fallback_roots,
 };
-pub use automaton::{EkId, MorphemeId};
+pub use automaton::{Analysis, Morpheme, MorphemeId};
 pub use disambig::{QuantizedModel, QuantizedUposModel};
 pub use error::{KokekError, Result};
 pub use generate::{ApostrophePolicy, SuffixSpec};
 pub use lexicon::{CompiledLexicon, OverlayLexicon};
 pub use phonology::{syllabify, syllabify_strict};
+pub use tokenize::{ByteCharCursor, sentence_spans, sentences, tokenize};
+pub use types::{Pos, PronounKind, Span, SpanKind, UposTag};
 #[cfg(feature = "ud")]
-pub use ud::Okuma;
-pub use ud::{UdFeats, tur_uyumlu};
+pub use ud::Reading;
+pub use ud::{UdFeats, pos_compatible};

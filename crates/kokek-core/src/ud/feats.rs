@@ -6,12 +6,13 @@
 
 use std::fmt;
 
-use crate::automaton::{Analiz, ek_son_turu};
-use crate::lexicon::{Tur, ZamirTur};
+use crate::automaton::{Analysis, MorphemeId, derived_pos_step};
+use crate::types::{Pos, PronounKind};
 
 /// Structured UD v2 morphological features (formats canonically in alphabetical key order as
 /// `Case=Abl|Number=Plur|...`, or `_` when empty).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct UdFeats {
     pub abbr: Option<bool>,
     pub aspect: Option<&'static str>,
@@ -163,6 +164,112 @@ impl fmt::Display for UdFeats {
     }
 }
 
+#[cfg(feature = "serde")]
+mod serde_de {
+    use super::UdFeats;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct UdFeatsOwned {
+        #[serde(default)]
+        abbr: Option<bool>,
+        #[serde(default)]
+        aspect: Option<String>,
+        #[serde(default)]
+        case: Option<String>,
+        #[serde(default)]
+        evident: Option<String>,
+        #[serde(default)]
+        mood: Option<String>,
+        #[serde(default)]
+        num_type: Option<String>,
+        #[serde(default)]
+        number: Option<String>,
+        #[serde(default)]
+        number_psor: Option<String>,
+        #[serde(default)]
+        person: Option<String>,
+        #[serde(default)]
+        person_psor: Option<String>,
+        #[serde(default)]
+        polarity: Option<String>,
+        #[serde(default)]
+        pron_type: Option<String>,
+        #[serde(default)]
+        reflex: Option<bool>,
+        #[serde(default)]
+        tense: Option<String>,
+        #[serde(default)]
+        verb_form: Option<String>,
+        #[serde(default)]
+        voice: Option<String>,
+    }
+
+    fn intern_opt<E: serde::de::Error>(
+        field: &str,
+        raw: Option<String>,
+        allowed: &[&'static str],
+    ) -> Result<Option<&'static str>, E> {
+        let Some(val) = raw else {
+            return Ok(None);
+        };
+        allowed
+            .iter()
+            .copied()
+            .find(|&cand| cand == val)
+            .map(Some)
+            .ok_or_else(|| E::custom(format!("unknown UD v2 {field} value: {val:?}")))
+    }
+
+    impl<'de> Deserialize<'de> for UdFeats {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let owned = UdFeatsOwned::deserialize(deserializer)?;
+            Ok(Self {
+                abbr: owned.abbr,
+                aspect: intern_opt(
+                    "aspect",
+                    owned.aspect,
+                    &["Perf", "Prog", "Hab", "Prosp", "Imp"],
+                )?,
+                case: intern_opt(
+                    "case",
+                    owned.case,
+                    &["Nom", "Acc", "Dat", "Loc", "Abl", "Gen", "Ins", "Equ"],
+                )?,
+                evident: intern_opt("evident", owned.evident, &["Fh", "Nfh"])?,
+                mood: intern_opt(
+                    "mood",
+                    owned.mood,
+                    &["Ind", "Imp", "Opt", "Des", "Nec", "Cnd", "Pot", "Gen"],
+                )?,
+                num_type: intern_opt("num_type", owned.num_type, &["Card", "Ord", "Dist"])?,
+                number: intern_opt("number", owned.number, &["Sing", "Plur"])?,
+                number_psor: intern_opt("number_psor", owned.number_psor, &["Sing", "Plur"])?,
+                person: intern_opt("person", owned.person, &["1", "2", "3"])?,
+                person_psor: intern_opt("person_psor", owned.person_psor, &["1", "2", "3"])?,
+                polarity: intern_opt("polarity", owned.polarity, &["Pos", "Neg"])?,
+                pron_type: intern_opt(
+                    "pron_type",
+                    owned.pron_type,
+                    &["Prs", "Dem", "Int", "Ind", "Rcp", "Neg"],
+                )?,
+                reflex: owned.reflex,
+                tense: intern_opt("tense", owned.tense, &["Pres", "Past", "Fut", "Pqp"])?,
+                verb_form: intern_opt(
+                    "verb_form",
+                    owned.verb_form,
+                    &["Fin", "Vnoun", "Part", "Conv"],
+                )?,
+                voice: intern_opt(
+                    "voice",
+                    owned.voice,
+                    &["Pass", "Cau", "Rfl", "Rcp", "CauPass"],
+                )?,
+            })
+        }
+    }
+}
+
 /// Resets per-IG features when a denominal/deadjectival lexical derivation opens a new IG.
 #[inline]
 fn reset_lexical_ig(feats: &mut UdFeats) {
@@ -184,33 +291,33 @@ fn begin_nonfinite_ig(feats: &mut UdFeats) {
     };
 }
 
-impl Analiz {
-    /// Projects `(self.tur, &self.ekler)` to a deterministic Universal Dependencies v2 [`UdFeats`]
+impl Analysis {
+    /// Projects `(self.pos, &self.morphemes)` to a deterministic Universal Dependencies v2 [`UdFeats`]
     /// bundle reflecting the **final** derived inflectional group.
     pub fn to_ud_feats(&self) -> UdFeats {
         let mut feats = UdFeats::default();
-        let mut cur_pos = self.tur;
+        let mut cur_pos = self.pos;
         let mut has_nominal_inflection = false;
         let mut has_copular_tense = false;
 
         // Root-level lexical features (IG 0).
-        match self.tur {
-            Tur::Kisaltma => {
+        match self.pos {
+            Pos::Abbreviation => {
                 feats.abbr = Some(true);
             }
-            Tur::Sayi => {
-                feats.num_type = Some(if self.kok.ends_with('.') {
+            Pos::Numeral => {
+                feats.num_type = Some(if self.root.ends_with('.') {
                     "Ord"
-                } else if let Some((_, kind, _)) = super::sayi_temel_koku(&self.kok) {
-                    kind
+                } else if let Some((_, kind, _)) = super::sayi_temel_koku(&self.root) {
+                    kind.as_str()
                 } else {
                     "Card"
                 });
             }
-            Tur::Zamir(z) => match z {
-                ZamirTur::Kisi => {
+            Pos::Pronoun(z) => match z {
+                PronounKind::Personal => {
                     feats.pron_type = Some("Prs");
-                    match self.kok.as_str() {
+                    match self.root.as_str() {
                         "ben" => {
                             feats.person = Some("1");
                             feats.number = Some("Sing");
@@ -234,262 +341,286 @@ impl Analiz {
                         _ => {}
                     }
                 }
-                ZamirTur::Isaret => {
+                PronounKind::Demonstrative => {
                     feats.pron_type = Some("Dem");
                 }
-                ZamirTur::Soru => {
+                PronounKind::Question => {
                     feats.pron_type = Some("Int");
                 }
-                ZamirTur::Donus => {
+                PronounKind::Reflexive => {
                     feats.pron_type = Some("Prs");
                     feats.reflex = Some(true);
                 }
-                ZamirTur::Miktar | ZamirTur::Diger => {
-                    feats.pron_type = Some(match self.kok.as_str() {
+                PronounKind::Quantifier | PronounKind::Other => {
+                    feats.pron_type = Some(match self.root.as_str() {
                         "birbiri" => "Rcp",
                         "hiçbiri" | "hiçkimse" => "Neg",
                         _ => "Ind",
                     });
                 }
             },
-            Tur::Fiil if self.kok == "değil" => {
+            Pos::Verb if self.root == "değil" => {
                 feats.polarity = Some("Neg");
             }
             _ => {}
         }
 
-        for ek in &self.ekler {
-            let id = ek.kimlik;
+        for ek in &self.morphemes {
+            let id = ek.id;
             match id {
                 // Denominal / deadjectival lexical derivations: open a fresh IG.
-                "Become" | "Acquire" | "Ness" | "Dim" | "Agt" | "With" | "Without" | "JustLike"
-                | "Related" | "FitFor" | "Rel" | "Ly" | "AsIf" => {
+                MorphemeId::Become
+                | MorphemeId::Acquire
+                | MorphemeId::Ness
+                | MorphemeId::Dim
+                | MorphemeId::Agt
+                | MorphemeId::With
+                | MorphemeId::Without
+                | MorphemeId::JustLike
+                | MorphemeId::Related
+                | MorphemeId::FitFor
+                | MorphemeId::Rel
+                | MorphemeId::Ly
+                | MorphemeId::AsIf => {
                     reset_lexical_ig(&mut feats);
-                    cur_pos = ek_son_turu(cur_pos, id);
+                    cur_pos = derived_pos_step(cur_pos, id);
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
 
                 // Auxiliary numeral derivations (from lemma_adaylari).
-                "Ord" => feats.num_type = Some("Ord"),
-                "Dist" => feats.num_type = Some("Dist"),
+                MorphemeId::Ord => feats.num_type = Some("Ord"),
+                MorphemeId::Dist => feats.num_type = Some("Dist"),
 
                 // Voice & ability (stay inside the active verbal IG).
-                "Pass" => {
+                MorphemeId::Pass => {
                     feats.voice = match feats.voice {
                         Some("Cau" | "CauPass") => Some("CauPass"),
                         _ => Some("Pass"),
                     };
-                    cur_pos = Tur::Fiil;
+                    cur_pos = Pos::Verb;
                 }
-                "Caus" => {
+                MorphemeId::Caus => {
                     feats.voice = match feats.voice {
                         Some("Pass" | "CauPass") => Some("CauPass"),
                         _ => Some("Cau"),
                     };
-                    cur_pos = Tur::Fiil;
+                    cur_pos = Pos::Verb;
                 }
-                "Reflex" => {
+                MorphemeId::Reflex => {
                     feats.voice = Some("Rfl");
-                    cur_pos = Tur::Fiil;
+                    cur_pos = Pos::Verb;
                 }
-                "Recip" => {
+                MorphemeId::Recip => {
                     feats.voice = Some("Rcp");
-                    cur_pos = Tur::Fiil;
+                    cur_pos = Pos::Verb;
                 }
-                "Able" => {
+                MorphemeId::Able => {
                     feats.mood = Some("Pot");
-                    cur_pos = Tur::Fiil;
+                    cur_pos = Pos::Verb;
                 }
-                "Unable" => {
+                MorphemeId::Unable => {
                     feats.mood = Some("Pot");
                     feats.polarity = Some("Neg");
-                    cur_pos = Tur::Fiil;
+                    cur_pos = Pos::Verb;
                 }
                 // Aspectual compound-verb suffixes (stay in verbal IG).
-                "EverSince" | "Repeat" | "Almost" | "Hastily" | "Stay" | "Start" => {
-                    cur_pos = Tur::Fiil;
+                MorphemeId::EverSince
+                | MorphemeId::Repeat
+                | MorphemeId::Almost
+                | MorphemeId::Hastily
+                | MorphemeId::Stay
+                | MorphemeId::Start => {
+                    cur_pos = Pos::Verb;
                 }
 
                 // Deverbal verbal nouns.
-                "Inf1" | "Inf2" | "Inf3" | "ActOf" | "NotState" => {
+                MorphemeId::Inf1
+                | MorphemeId::Inf2
+                | MorphemeId::Inf3
+                | MorphemeId::ActOf
+                | MorphemeId::NotState => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Vnoun");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Isim;
+                    cur_pos = Pos::Noun;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
 
                 // Deverbal participles.
-                "PastPart" => {
+                MorphemeId::PastPart => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Part");
                     feats.tense = Some("Past");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Sifat;
+                    cur_pos = Pos::Adjective;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "FutPart" => {
+                MorphemeId::FutPart => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Part");
                     feats.tense = Some("Fut");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Sifat;
+                    cur_pos = Pos::Adjective;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "NarrPart" => {
+                MorphemeId::NarrPart => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Part");
                     feats.tense = Some("Past");
                     feats.evident = Some("Nfh");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Sifat;
+                    cur_pos = Pos::Adjective;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "PresPart" => {
+                MorphemeId::PresPart => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Part");
                     feats.tense = Some("Pres");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Sifat;
+                    cur_pos = Pos::Adjective;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "AorPart" => {
+                MorphemeId::AorPart => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Part");
                     feats.aspect = Some("Hab");
                     feats.tense = Some("Pres");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Sifat;
+                    cur_pos = Pos::Adjective;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "FeelLike" => {
+                MorphemeId::FeelLike => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Part");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Sifat;
+                    cur_pos = Pos::Adjective;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
 
                 // Converbs.
-                "While" => {
+                MorphemeId::While => {
                     // `-ken` attaches to finite tenses (`okuyorken`) or nouns (`evdeyken`),
                     // preserving aspect/tense/case while marking `VerbForm=Conv`.
                     feats.verb_form = Some("Conv");
-                    if cur_pos == Tur::Fiil {
+                    if cur_pos == Pos::Verb {
                         feats.polarity.get_or_insert("Pos");
                     }
-                    cur_pos = Tur::Zarf;
+                    cur_pos = Pos::Adverb;
                 }
-                "When" | "SinceDoingSo" | "ByDoingSo" | "Adamantly" | "AfterDoingSo"
-                | "AsLongAs" => {
+                MorphemeId::When
+                | MorphemeId::SinceDoingSo
+                | MorphemeId::ByDoingSo
+                | MorphemeId::Adamantly
+                | MorphemeId::AfterDoingSo
+                | MorphemeId::AsLongAs => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Conv");
                     feats.polarity.get_or_insert("Pos");
-                    cur_pos = Tur::Zarf;
+                    cur_pos = Pos::Adverb;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "WithoutHavingDoneSo" => {
+                MorphemeId::WithoutHavingDoneSo => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Conv");
                     feats.polarity = Some("Neg");
-                    cur_pos = Tur::Zarf;
+                    cur_pos = Pos::Adverb;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
-                "WithoutBeingAbleToHaveDoneSo" => {
+                MorphemeId::WithoutBeingAbleToHaveDoneSo => {
                     begin_nonfinite_ig(&mut feats);
                     feats.verb_form = Some("Conv");
                     feats.polarity = Some("Neg");
                     feats.mood = Some("Pot");
-                    cur_pos = Tur::Zarf;
+                    cur_pos = Pos::Adverb;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
                 }
 
                 // Polarity.
-                "Neg" => {
+                MorphemeId::Neg => {
                     feats.polarity = Some("Neg");
                 }
 
                 // Tense / Aspect / Mood / Evidentiality.
-                "Pres" => {
+                MorphemeId::Pres => {
                     feats.tense = Some("Pres");
-                    if cur_pos == Tur::Fiil {
+                    if cur_pos == Pos::Verb {
                         feats.verb_form = Some("Fin");
                     } else {
                         has_copular_tense = true;
                     }
                 }
-                "Past" => {
+                MorphemeId::Past => {
                     if feats.tense == Some("Past") {
                         feats.tense = Some("Pqp");
                     } else {
                         feats.tense = Some("Past");
                     }
                     feats.aspect.get_or_insert("Perf");
-                    if cur_pos == Tur::Fiil {
+                    if cur_pos == Pos::Verb {
                         feats.verb_form = Some("Fin");
                     } else {
                         has_copular_tense = true;
                     }
                 }
-                "Narr" => {
+                MorphemeId::Narr => {
                     feats.evident = Some("Nfh");
                     feats.tense = Some("Past");
                     feats.aspect.get_or_insert("Perf");
-                    if cur_pos == Tur::Fiil {
+                    if cur_pos == Pos::Verb {
                         feats.verb_form = Some("Fin");
                     } else {
                         has_copular_tense = true;
                     }
                 }
-                "Prog1" | "Prog2" => {
+                MorphemeId::Prog1 | MorphemeId::Prog2 => {
                     feats.aspect = Some("Prog");
                     feats.tense = Some("Pres");
                     feats.verb_form = Some("Fin");
                 }
-                "Aor" => {
+                MorphemeId::Aor => {
                     feats.aspect = Some("Hab");
                     feats.tense = Some("Pres");
                     feats.verb_form = Some("Fin");
                 }
-                "Fut" => {
+                MorphemeId::Fut => {
                     feats.aspect = Some("Prosp");
                     feats.tense = Some("Fut");
                     feats.verb_form = Some("Fin");
                 }
-                "Opt" => {
+                MorphemeId::Opt => {
                     feats.mood.get_or_insert("Opt");
                     feats.verb_form = Some("Fin");
                 }
-                "Desr" => {
+                MorphemeId::Desr => {
                     feats.mood.get_or_insert("Des");
                     feats.verb_form = Some("Fin");
                 }
-                "Neces" => {
+                MorphemeId::Neces => {
                     feats.mood.get_or_insert("Nec");
                     feats.verb_form = Some("Fin");
                 }
-                "Cond" => {
+                MorphemeId::Cond => {
                     feats.mood = Some("Cnd");
-                    if cur_pos == Tur::Fiil {
+                    if cur_pos == Pos::Verb {
                         feats.verb_form = Some("Fin");
                     } else {
                         has_copular_tense = true;
                     }
                 }
-                "Cop" => {
+                MorphemeId::Cop => {
                     feats.mood = Some("Gen");
-                    if cur_pos == Tur::Fiil {
+                    if cur_pos == Pos::Verb {
                         feats.verb_form.get_or_insert("Fin");
                     } else {
                         has_copular_tense = true;
@@ -497,110 +628,110 @@ impl Analiz {
                 }
 
                 // Agreement / Number / Person.
-                "A1sg" => {
+                MorphemeId::A1sg => {
                     feats.person = Some("1");
                     feats.number = Some("Sing");
                 }
-                "A2sg" => {
+                MorphemeId::A2sg => {
                     feats.person = Some("2");
                     feats.number = Some("Sing");
                 }
-                "A3sg" => {
+                MorphemeId::A3sg => {
                     feats.person = Some("3");
                     feats.number = Some("Sing");
                 }
-                "A1pl" => {
+                MorphemeId::A1pl => {
                     feats.person = Some("1");
                     feats.number = Some("Plur");
                 }
-                "A2pl" => {
+                MorphemeId::A2pl => {
                     feats.person = Some("2");
                     feats.number = Some("Plur");
                 }
-                "A3pl" => {
+                MorphemeId::A3pl => {
                     feats.person = Some("3");
                     feats.number = Some("Plur");
-                    if cur_pos != Tur::Fiil {
+                    if cur_pos != Pos::Verb {
                         has_nominal_inflection = true;
                     }
                 }
 
                 // Possessives.
-                "P1sg" => {
+                MorphemeId::P1sg => {
                     feats.person_psor = Some("1");
                     feats.number_psor = Some("Sing");
                     has_nominal_inflection = true;
                 }
-                "P2sg" => {
+                MorphemeId::P2sg => {
                     feats.person_psor = Some("2");
                     feats.number_psor = Some("Sing");
                     has_nominal_inflection = true;
                 }
-                "P3sg" => {
+                MorphemeId::P3sg => {
                     feats.person_psor = Some("3");
                     feats.number_psor = Some("Sing");
                     has_nominal_inflection = true;
                 }
-                "P1pl" => {
+                MorphemeId::P1pl => {
                     feats.person_psor = Some("1");
                     feats.number_psor = Some("Plur");
                     has_nominal_inflection = true;
                 }
-                "P2pl" => {
+                MorphemeId::P2pl => {
                     feats.person_psor = Some("2");
                     feats.number_psor = Some("Plur");
                     has_nominal_inflection = true;
                 }
-                "P3pl" => {
+                MorphemeId::P3pl => {
                     feats.person_psor = Some("3");
                     feats.number_psor = Some("Plur");
                     has_nominal_inflection = true;
                 }
 
                 // Nominal cases.
-                "Nom" => {
+                MorphemeId::Nom => {
                     feats.case = Some("Nom");
                     has_nominal_inflection = true;
                 }
-                "Acc" => {
+                MorphemeId::Acc => {
                     feats.case = Some("Acc");
                     has_nominal_inflection = true;
                 }
-                "Dat" => {
+                MorphemeId::Dat => {
                     feats.case = Some("Dat");
                     has_nominal_inflection = true;
                 }
-                "Loc" => {
+                MorphemeId::Loc => {
                     feats.case = Some("Loc");
                     has_nominal_inflection = true;
                 }
-                "Abl" => {
+                MorphemeId::Abl => {
                     feats.case = Some("Abl");
                     has_nominal_inflection = true;
                 }
-                "Gen" => {
+                MorphemeId::Gen => {
                     feats.case = Some("Gen");
                     has_nominal_inflection = true;
                 }
-                "Ins" => {
+                MorphemeId::Ins => {
                     feats.case = Some("Ins");
                     has_nominal_inflection = true;
                 }
-                "Equ" => {
+                MorphemeId::Equ => {
                     feats.case = Some("Equ");
                     has_nominal_inflection = true;
                 }
 
-                _ => {}
+                MorphemeId::Zero | MorphemeId::Pnon => {}
             }
         }
 
         // Finalize defaults for the final active IG.
         match cur_pos {
-            Tur::Fiil => {
+            Pos::Verb => {
                 if feats.verb_form.is_none() {
                     feats.verb_form = Some("Fin");
-                    if self.kok == "değil" {
+                    if self.root == "değil" {
                         feats.mood.get_or_insert("Ind");
                         feats.number.get_or_insert("Sing");
                         feats.person.get_or_insert("3");
@@ -618,19 +749,19 @@ impl Analiz {
                     feats.person.get_or_insert("3");
                 }
             }
-            Tur::Isim | Tur::OzelIsim | Tur::Kisaltma | Tur::Zamir(_) => {
+            Pos::Noun | Pos::ProperNoun | Pos::Abbreviation | Pos::Pronoun(_) => {
                 feats.case.get_or_insert("Nom");
                 feats.number.get_or_insert("Sing");
                 feats.person.get_or_insert("3");
             }
-            Tur::Sayi => {
+            Pos::Numeral => {
                 if has_nominal_inflection || has_copular_tense {
                     feats.case.get_or_insert("Nom");
                     feats.number.get_or_insert("Sing");
                     feats.person.get_or_insert("3");
                 }
             }
-            Tur::Sifat => {
+            Pos::Adjective => {
                 // Plain adjectives (`güzel`, `önemli`) stay clean (`_`); nominalized/inflected
                 // adjectives (`güzeller`, `güzeli`) receive standard nominal defaults, while
                 // participles (`okuduğum`) keep only explicitly realized nominal/possessive feats.
@@ -640,14 +771,14 @@ impl Analiz {
                     feats.person.get_or_insert("3");
                 }
             }
-            Tur::Edat | Tur::Soru | Tur::Zarf => {
+            Pos::Postposition | Pos::Question | Pos::Adverb => {
                 if has_nominal_inflection {
                     feats.case.get_or_insert("Nom");
                     feats.number.get_or_insert("Sing");
                     feats.person.get_or_insert("3");
                 }
             }
-            Tur::Baglac | Tur::Unlem | Tur::Belirleyici | Tur::Ikileme => {}
+            Pos::Conjunction | Pos::Interjection | Pos::Determiner | Pos::Duplicator => {}
         }
 
         feats
@@ -658,10 +789,10 @@ impl Analiz {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::Cozumleyici;
+    use crate::Analyzer;
 
-    fn find_parse(c: &Cozumleyici, word: &str, pred: impl Fn(&Analiz) -> bool) -> Analiz {
-        c.cozumle(word)
+    fn find_parse(c: &Analyzer, word: &str, pred: impl Fn(&Analysis) -> bool) -> Analysis {
+        c.analyze(word)
             .into_iter()
             .find(pred)
             .unwrap_or_else(|| panic!("no matching parse for {word:?}"))
@@ -669,11 +800,11 @@ mod tests {
 
     #[test]
     fn ud_feats_spec_examples_and_alphabetical_order() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Spec example 1: "kitaplarımızdan"
         let p1 = find_parse(&c, "kitaplarımızdan", |a| {
-            a.kok == "kitap" && a.tur == Tur::Isim
+            a.root == "kitap" && a.pos == Pos::Noun
         });
         let f1 = p1.to_ud_feats();
         assert_eq!(
@@ -697,7 +828,7 @@ mod tests {
         );
 
         // Spec example 2: "okuyamadım"
-        let p2 = find_parse(&c, "okuyamadım", |a| a.kok == "oku" && a.tur == Tur::Fiil);
+        let p2 = find_parse(&c, "okuyamadım", |a| a.root == "oku" && a.pos == Pos::Verb);
         let f2 = p2.to_ud_feats();
         assert_eq!(
             f2.to_string(),
@@ -707,11 +838,11 @@ mod tests {
 
     #[test]
     fn ud_feats_final_inflectional_group_and_categories() {
-        let c = Cozumleyici::new();
+        let c = Analyzer::new();
 
         // Derivational boundary resets prior IG: "evdekiler" (ev+de+ki+ler -> NO Case=Loc leak).
         let evdekiler = find_parse(&c, "evdekiler", |a| {
-            a.kok == "ev" && a.ekler.iter().any(|e| e.kimlik == "Rel")
+            a.root == "ev" && a.morphemes.iter().any(|e| e.id == MorphemeId::Rel)
         });
         let fe = evdekiler.to_ud_feats();
         assert_eq!(fe.get("Case"), Some("Nom"));
@@ -719,35 +850,35 @@ mod tests {
 
         // "önemli" (önem+li -> plain derived Adj -> "_")
         let onemli = find_parse(&c, "önemli", |a| {
-            a.kok == "önem" && a.son_tur() == Tur::Sifat
+            a.root == "önem" && a.derived_pos() == Pos::Adjective
         });
         let fo = onemli.to_ud_feats();
         assert!(fo.is_empty());
         assert_eq!(fo.to_string(), "_");
 
         // "temizleşti" (temiz+leş+ti -> derived Verb + Past)
-        let temizlesti = find_parse(&c, "temizleşti", |a| a.kok == "temiz");
+        let temizlesti = find_parse(&c, "temizleşti", |a| a.root == "temiz");
         assert_eq!(
             temizlesti.to_ud_feats().to_string(),
             "Aspect=Perf|Mood=Ind|Number=Sing|Person=3|Polarity=Pos|Tense=Past|VerbForm=Fin"
         );
 
         // Causative + Passive + Negation: "okutulmadı"
-        let okutulmadi = find_parse(&c, "okutulmadı", |a| a.kok == "oku");
+        let okutulmadi = find_parse(&c, "okutulmadı", |a| a.root == "oku");
         assert_eq!(
             okutulmadi.to_ud_feats().to_string(),
             "Aspect=Perf|Mood=Ind|Number=Sing|Person=3|Polarity=Neg|Tense=Past|VerbForm=Fin|Voice=CauPass"
         );
 
         // Pluperfect + Evident=Nfh: "gelmişti"
-        let gelmisti = find_parse(&c, "gelmişti", |a| a.kok == "gel");
+        let gelmisti = find_parse(&c, "gelmişti", |a| a.root == "gel");
         assert_eq!(
             gelmisti.to_ud_feats().to_string(),
             "Aspect=Perf|Evident=Nfh|Mood=Ind|Number=Sing|Person=3|Polarity=Pos|Tense=Pqp|VerbForm=Fin"
         );
 
         // Verbal noun: "okumaktan"
-        let okumaktan = find_parse(&c, "okumaktan", |a| a.kok == "oku");
+        let okumaktan = find_parse(&c, "okumaktan", |a| a.root == "oku");
         assert_eq!(
             okumaktan.to_ud_feats().to_string(),
             "Case=Abl|Number=Sing|Person=3|Polarity=Pos|VerbForm=Vnoun"
@@ -755,7 +886,7 @@ mod tests {
 
         // Participle with possessive: "okuduğum"
         let okudugum = find_parse(&c, "okuduğum", |a| {
-            a.kok == "oku" && a.ekler.iter().any(|e| e.kimlik == "PastPart")
+            a.root == "oku" && a.morphemes.iter().any(|e| e.id == MorphemeId::PastPart)
         });
         assert_eq!(
             okudugum.to_ud_feats().to_string(),
@@ -763,20 +894,22 @@ mod tests {
         );
 
         // Converb: "okuyamadan"
-        let okuyamadan = find_parse(&c, "okuyamadan", |a| a.kok == "oku");
+        let okuyamadan = find_parse(&c, "okuyamadan", |a| a.root == "oku");
         assert_eq!(
             okuyamadan.to_ud_feats().to_string(),
             "Mood=Pot|Polarity=Neg|VerbForm=Conv"
         );
 
         // Imperative: "gel" & "gelme"
-        let gel = find_parse(&c, "gel", |a| a.kok == "gel" && a.tur == Tur::Fiil);
+        let gel = find_parse(&c, "gel", |a| a.root == "gel" && a.pos == Pos::Verb);
         assert_eq!(
             gel.to_ud_feats().to_string(),
             "Mood=Imp|Number=Sing|Person=2|Polarity=Pos|VerbForm=Fin"
         );
         let gelme = find_parse(&c, "gelme", |a| {
-            a.kok == "gel" && a.tur == Tur::Fiil && a.ekler.iter().any(|e| e.kimlik == "Neg")
+            a.root == "gel"
+                && a.pos == Pos::Verb
+                && a.morphemes.iter().any(|e| e.id == MorphemeId::Neg)
         });
         assert_eq!(
             gelme.to_ud_feats().to_string(),
@@ -785,33 +918,33 @@ mod tests {
 
         // Pronouns, Reflexive, Abbreviation, Numeral (Number < NumType alphabetical order!)
         let benim = find_parse(&c, "benim", |a| {
-            a.kok == "ben" && a.ekler.iter().any(|e| e.kimlik == "Gen")
+            a.root == "ben" && a.morphemes.iter().any(|e| e.id == MorphemeId::Gen)
         });
         assert_eq!(
             benim.to_ud_feats().to_string(),
             "Case=Gen|Number=Sing|Person=1|PronType=Prs"
         );
 
-        let kendim = find_parse(&c, "kendim", |a| a.kok == "kendi");
+        let kendim = find_parse(&c, "kendim", |a| a.root == "kendi");
         assert_eq!(
             kendim.to_ud_feats().to_string(),
             "Case=Nom|Number=Sing|Number[psor]=Sing|Person=3|Person[psor]=1|PronType=Prs|Reflex=Yes"
         );
 
-        let abdye = find_parse(&c, "ABD'ye", |a| a.tur == Tur::Kisaltma);
+        let abdye = find_parse(&c, "ABD'ye", |a| a.pos == Pos::Abbreviation);
         assert_eq!(
             abdye.to_ud_feats().to_string(),
             "Abbr=Yes|Case=Dat|Number=Sing|Person=3"
         );
 
-        let yil = find_parse(&c, "1923'te", |a| a.tur == Tur::Sayi);
+        let yil = find_parse(&c, "1923'te", |a| a.pos == Pos::Numeral);
         assert_eq!(
             yil.to_ud_feats().to_string(),
             "Case=Loc|Number=Sing|NumType=Card|Person=3"
         );
 
         // Lexicalized & dotted ordinals (`NumType=Ord`) and distributives (`NumType=Dist`)
-        // directly from `cozumle()` (as well as `lemma_adaylari()`).
+        // directly from `analyze()` (as well as `lemma_candidates()`).
         for (word, expected_num_type) in [
             ("birinci", "Ord"),
             ("beşinci", "Ord"),
@@ -821,7 +954,7 @@ mod tests {
             ("üçer", "Dist"),
             ("beş", "Card"),
         ] {
-            let p = find_parse(&c, word, |a| a.tur == Tur::Sayi);
+            let p = find_parse(&c, word, |a| a.pos == Pos::Numeral);
             assert_eq!(
                 p.to_ud_feats().get("NumType"),
                 Some(expected_num_type),
@@ -829,20 +962,20 @@ mod tests {
                 p.to_ud_feats()
             );
         }
-        let birincisi = find_parse(&c, "birincisi", |a| a.tur == Tur::Sayi);
+        let birincisi = find_parse(&c, "birincisi", |a| a.pos == Pos::Numeral);
         assert_eq!(
             birincisi.to_ud_feats().to_string(),
             "Case=Nom|Number=Sing|Number[psor]=Sing|NumType=Ord|Person=3|Person[psor]=3"
         );
         let ikiser_lemma = c
-            .lemma_adaylari("ikişer")
+            .lemma_candidates("ikişer")
             .into_iter()
-            .find(|a| a.kok == "iki")
+            .find(|a| a.root == "iki")
             .unwrap();
         assert_eq!(ikiser_lemma.to_ud_feats().get("NumType"), Some("Dist"));
 
         // Closed class conjunction: "ve" -> "_"
-        let ve = find_parse(&c, "ve", |a| a.tur == Tur::Baglac);
+        let ve = find_parse(&c, "ve", |a| a.pos == Pos::Conjunction);
         assert!(ve.to_ud_feats().is_empty());
         assert_eq!(ve.to_ud_feats().to_string(), "_");
     }

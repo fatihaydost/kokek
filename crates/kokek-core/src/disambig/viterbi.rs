@@ -1,8 +1,8 @@
 //! Exact Viterbi and greedy sequence decoders shared cleanly between zero-copy
 //! [`QuantizedModel`] (`KKM1`) and mutable training [`Model`] (`HashMap`) via a monomorphized
-//! [`ScoreTable`] trait (zero dynamic dispatch, integer `i32` inner loops for `I16Linear`).
+//! `ScoreTable` trait (zero dynamic dispatch, integer `i32` inner loops for `I16Linear`).
 
-use crate::automaton::Analiz;
+use crate::automaton::Analysis;
 
 use super::context::{Cumle, KonumBaglami};
 use super::features::{BAS, OzellikFn, SecimAdayOzeti, h, ozellikler};
@@ -229,7 +229,7 @@ fn gecis_skor<S: ScoreTable>(
 fn sec_viterbi_ic<S: ScoreTable>(
     model: &S,
     c: &Cumle,
-    adaylar: &[Vec<Analiz>],
+    adaylar: &[Vec<Analysis>],
     aday_w_w3: Option<&[Vec<(u64, u64)>]>,
     aday_ek_puan: Option<&[Vec<f32>]>,
 ) -> Vec<Option<usize>> {
@@ -372,7 +372,7 @@ fn sec_viterbi_ic<S: ScoreTable>(
 fn sec_viterbi_ile_ic<S: ScoreTable>(
     model: &S,
     c: &Cumle,
-    adaylar: &[Vec<Analiz>],
+    adaylar: &[Vec<Analysis>],
     ozellik: OzellikFn,
 ) -> Vec<Option<usize>> {
     let n = adaylar.len();
@@ -458,7 +458,7 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
 fn sec_acgozlu_ile_ic<S: ScoreTable>(
     model: &S,
     c: &Cumle,
-    adaylar: &[Vec<Analiz>],
+    adaylar: &[Vec<Analysis>],
     ozellik: OzellikFn,
 ) -> Vec<Option<usize>> {
     let mut secim: Vec<Option<usize>> = Vec::with_capacity(adaylar.len());
@@ -486,12 +486,12 @@ fn sec_acgozlu_ile_ic<S: ScoreTable>(
 
 impl Model {
     /// Her kelime için seçilen adayın sırası (Exact Viterbi dizi çözümlemesi; adayı yoksa `None`).
-    pub fn sec(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+    pub fn sec(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
         self.sec_viterbi(c, adaylar)
     }
 
     /// `ozellikler` için tekli/geçiş ayrışımlı hızlı Exact Viterbi dizi çözümlemesi.
-    pub fn sec_viterbi(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+    pub fn sec_viterbi(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
         sec_viterbi_ic(self, c, adaylar, None, None)
     }
 
@@ -500,7 +500,7 @@ impl Model {
     pub fn sec_aday_yuzeyli(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         aday_w_w3: &[Vec<(u64, u64)>],
         aday_ek_puan: Option<&[Vec<f32>]>,
     ) -> Vec<Option<usize>> {
@@ -508,7 +508,7 @@ impl Model {
     }
 
     /// Karşılaştırma ve ablasyon için soldan sağa açgözlü (greedy) seçim.
-    pub fn sec_acgozlu(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+    pub fn sec_acgozlu(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
         if adaylar.iter().any(|a| a.len() > 1) {
             c.baglam_kur(adaylar);
         }
@@ -519,7 +519,7 @@ impl Model {
     pub fn sec_viterbi_ile(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         ozellik: OzellikFn,
     ) -> Vec<Option<usize>> {
         sec_viterbi_ile_ic(self, c, adaylar, ozellik)
@@ -529,7 +529,7 @@ impl Model {
     pub fn sec_ile(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         ozellik: OzellikFn,
     ) -> Vec<Option<usize>> {
         self.sec_acgozlu_ile(c, adaylar, ozellik)
@@ -539,7 +539,7 @@ impl Model {
     pub fn sec_acgozlu_ile(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         ozellik: OzellikFn,
     ) -> Vec<Option<usize>> {
         sec_acgozlu_ile_ic(self, c, adaylar, ozellik)
@@ -548,12 +548,12 @@ impl Model {
 
 impl QuantizedModel {
     /// Her kelime için seçilen adayın sırası (Exact Viterbi dizi çözümlemesi; adayı yoksa `None`).
-    pub fn sec(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+    pub fn sec(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
         self.sec_viterbi(c, adaylar)
     }
 
     /// `ozellikler` için tekli/geçiş ayrışımlı hızlı Exact Viterbi dizi çözümlemesi.
-    pub fn sec_viterbi(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+    pub fn sec_viterbi(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
         self.sec_viterbi_dispatch(c, adaylar, None, None)
     }
 
@@ -562,7 +562,7 @@ impl QuantizedModel {
     pub fn sec_aday_yuzeyli(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         aday_w_w3: &[Vec<(u64, u64)>],
         aday_ek_puan: Option<&[Vec<f32>]>,
     ) -> Vec<Option<usize>> {
@@ -573,7 +573,7 @@ impl QuantizedModel {
     fn sec_viterbi_dispatch(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         aday_w_w3: Option<&[Vec<(u64, u64)>]>,
         aday_ek_puan: Option<&[Vec<f32>]>,
     ) -> Vec<Option<usize>> {
@@ -597,7 +597,7 @@ impl QuantizedModel {
     }
 
     /// Karşılaştırma ve ablasyon için soldan sağa açgözlü (greedy) seçim.
-    pub fn sec_acgozlu(&self, c: &Cumle, adaylar: &[Vec<Analiz>]) -> Vec<Option<usize>> {
+    pub fn sec_acgozlu(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
         if adaylar.iter().any(|a| a.len() > 1) {
             c.baglam_kur(adaylar);
         }
@@ -608,7 +608,7 @@ impl QuantizedModel {
     pub fn sec_viterbi_ile(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         ozellik: OzellikFn,
     ) -> Vec<Option<usize>> {
         let reader = self.as_reader();
@@ -634,7 +634,7 @@ impl QuantizedModel {
     pub fn sec_ile(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         ozellik: OzellikFn,
     ) -> Vec<Option<usize>> {
         self.sec_acgozlu_ile(c, adaylar, ozellik)
@@ -644,7 +644,7 @@ impl QuantizedModel {
     pub fn sec_acgozlu_ile(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analiz>],
+        adaylar: &[Vec<Analysis>],
         ozellik: OzellikFn,
     ) -> Vec<Option<usize>> {
         let reader = self.as_reader();

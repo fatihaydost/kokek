@@ -10,8 +10,8 @@ use crate::phonology::ascii_katla;
 
 use super::kkl1::{CompiledLexicon, KokRef, StemHitRef};
 use super::{
-    FiilGovde, HizliMap, Kok, Tur, ZamirTur, degisik_govde, fiil_govdeleri, next_lexicon_version,
-    parse_dict_line_strict, satir, son_unlu_duser, tur_no,
+    FiilGovde, HizliMap, Kok, Pos, PronounKind, degisik_govde, fiil_govdeleri,
+    next_lexicon_version, parse_dict_line_strict, satir, son_unlu_duser, tur_no,
 };
 
 /// Stem record stored inside [`OverlayLexicon`].
@@ -29,13 +29,13 @@ type StemBaseOverride = (Option<Box<str>>, Option<Box<str>>);
 /// Runtime user-dictionary layer holding only entries added via `add_dictionary()` / `sozluk_ekle()`.
 #[derive(Clone, Debug)]
 pub struct OverlayLexicon {
-    /// Monotonic version ID (`>= 2`) allocated via [`next_lexicon_version`] for O(1) cache keying.
+    /// Monotonic version ID (`>= 2`) allocated via `next_lexicon_version` for O(1) cache keying.
     pub version: u64,
     roots: Vec<Kok>,
     stems: HizliMap<String, Vec<OverlayStemRecord>>,
     ascii_stems: HizliMap<String, Vec<String>>,
     root_pos_masks: HizliMap<String, u32>,
-    stem_bases: HizliMap<(String, Tur), StemBaseOverride>,
+    stem_bases: HizliMap<(String, Pos), StemBaseOverride>,
 }
 
 impl Default for OverlayLexicon {
@@ -138,7 +138,7 @@ impl OverlayLexicon {
 
         let mut vowel_stem: Option<String> = None;
 
-        if k.tur == Tur::Fiil {
+        if k.tur == Pos::Verb {
             for (yuzey, unlu_ister, fiil) in fiil_govdeleri(&k) {
                 if unlu_ister == Some(true) && !matches!(fiil, FiilGovde::DusmeDegisik) {
                     vowel_stem = Some(yuzey.clone());
@@ -204,7 +204,8 @@ impl OverlayLexicon {
                     },
                 ),
             }
-            if let (Some(b), Tur::Isim | Tur::OzelIsim | Tur::Sifat) = (&k.bilesik_kok, k.tur) {
+            if let (Some(b), Pos::Noun | Pos::ProperNoun | Pos::Adjective) = (&k.bilesik_kok, k.tur)
+            {
                 self.record_stem(
                     b.clone(),
                     OverlayStemRecord {
@@ -217,12 +218,12 @@ impl OverlayLexicon {
                 );
             }
             let ozel = match (k.tur, k.kok.as_str()) {
-                (Tur::Zamir(ZamirTur::Kisi), "ben") => Some("ban"),
-                (Tur::Zamir(ZamirTur::Kisi), "sen") => Some("san"),
-                (Tur::Zamir(ZamirTur::Miktar), "birbiri") => Some("birbir"),
-                (Tur::Zamir(ZamirTur::Miktar), "çoğu") => Some("çok"),
-                (Tur::Zamir(ZamirTur::Miktar), "öbürü") => Some("öbür"),
-                (Tur::Zamir(ZamirTur::Miktar), "birçoğu") => Some("birçok"),
+                (Pos::Pronoun(PronounKind::Personal), "ben") => Some("ban"),
+                (Pos::Pronoun(PronounKind::Personal), "sen") => Some("san"),
+                (Pos::Pronoun(PronounKind::Quantifier), "birbiri") => Some("birbir"),
+                (Pos::Pronoun(PronounKind::Quantifier), "çoğu") => Some("çok"),
+                (Pos::Pronoun(PronounKind::Quantifier), "öbürü") => Some("öbür"),
+                (Pos::Pronoun(PronounKind::Quantifier), "birçoğu") => Some("birçok"),
                 _ => None,
             };
             if let Some(o) = ozel {
@@ -326,7 +327,7 @@ impl OverlayLexicon {
 
     /// Reliability tier in this overlay (`2` if `(root, pos)` was added at runtime, else `0`).
     #[inline]
-    pub fn root_tier(&self, root: &str, pos: Tur) -> u8 {
+    pub fn root_tier(&self, root: &str, pos: Pos) -> u8 {
         let mask = self.root_pos_mask(root);
         if (mask & (1u32 << tur_no(pos))) != 0 {
             2
@@ -343,7 +344,7 @@ impl OverlayLexicon {
 
     /// Stem-base override `(compound_root, vowel_stem)` for runtime-added `(root, pos)`.
     #[inline]
-    pub fn stem_base_override(&self, root: &str, pos: Tur) -> Option<(Option<&str>, Option<&str>)> {
+    pub fn stem_base_override(&self, root: &str, pos: Pos) -> Option<(Option<&str>, Option<&str>)> {
         // Avoid allocating a String on the hot path when the overlay has no stem-base overrides.
         if self.stem_bases.is_empty() {
             return None;
@@ -391,14 +392,14 @@ mod tests {
 
         let view = LexiconView::new(base, Some(&ov));
         assert_eq!(view.root_count(), base.root_count() + 3);
-        assert_eq!(view.root_tier("fintek", Tur::Isim), 2);
-        assert_eq!(view.root_tier("togg", Tur::OzelIsim), 2);
+        assert_eq!(view.root_tier("fintek", Pos::Noun), 2);
+        assert_eq!(view.root_tier("togg", Pos::ProperNoun), 2);
         assert_ne!(
-            view.verified_pos_mask("fintek") & (1 << tur_no(Tur::Isim)),
+            view.verified_pos_mask("fintek") & (1 << tur_no(Pos::Noun)),
             0
         );
         assert_eq!(
-            view.stem_base_override("çörçilok", Tur::Isim),
+            view.stem_base_override("çörçilok", Pos::Noun),
             Some((None, Some("çörçiloğ")))
         );
 

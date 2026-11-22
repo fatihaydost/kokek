@@ -378,10 +378,13 @@ impl Durum {
     }
 }
 
-/// Compact canonical morpheme identifier (Zemberek tag inventory, `#[repr(u8)]`).
+/// Compact canonical morpheme identifier (Zemberek tag inventory, `#[repr(u8)]`),
+/// covering all 75 automaton morphemes, `Zero`, and 5 auxiliary tags (`Ord`, `Dist`,
+/// `FitFor`, `Reflex`, `Recip`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum EkId {
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MorphemeId {
     /// Zero/epsilon transition (no surface morpheme label).
     #[default]
     Zero = 0,
@@ -468,10 +471,16 @@ pub enum EkId {
     Acquire = 74,
     Ly = 75,
     AsIf = 76,
+    // Auxiliary tags (synthesized by UD lemma normalization & voice/derivation mapping)
+    Ord = 77,
+    Dist = 78,
+    FitFor = 79,
+    Reflex = 80,
+    Recip = 81,
 }
 
-/// English alias for [`EkId`].
-pub type MorphemeId = EkId;
+/// Turkish compatibility alias for [`MorphemeId`].
+pub type EkId = MorphemeId;
 
 pub const I_ADJ: u32 = 1;
 pub const I_AGT: u32 = 1 << 1;
@@ -495,8 +504,8 @@ pub const I_AORPART: u32 = 1 << 18;
 /// Bitişik `able verb pastPart` dizisi (Zemberek: yapabildiğince).
 pub const I_ABLE_PASTPART: u32 = 1 << 19;
 
-impl EkId {
-    /// Canonical Zemberek morpheme label (`""` for [`EkId::Zero`]).
+impl MorphemeId {
+    /// Canonical Zemberek morpheme label (`""` for [`MorphemeId::Zero`]).
     #[inline]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -577,7 +586,18 @@ impl EkId {
             Self::Acquire => "Acquire",
             Self::Ly => "Ly",
             Self::AsIf => "AsIf",
+            Self::Ord => "Ord",
+            Self::Dist => "Dist",
+            Self::FitFor => "FitFor",
+            Self::Reflex => "Reflex",
+            Self::Recip => "Recip",
         }
+    }
+
+    /// Parses a canonical Zemberek morpheme tag (exact match).
+    #[inline]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::from_name(name)
     }
 
     /// Parses a canonical Zemberek morpheme tag (exact match).
@@ -660,6 +680,11 @@ impl EkId {
             "Acquire" => Self::Acquire,
             "Ly" => Self::Ly,
             "AsIf" => Self::AsIf,
+            "Ord" => Self::Ord,
+            "Dist" => Self::Dist,
+            "FitFor" => Self::FitFor,
+            "Reflex" => Self::Reflex,
+            "Recip" => Self::Recip,
             _ => return None,
         })
     }
@@ -688,6 +713,12 @@ impl EkId {
             Self::AorPart => I_AORPART,
             _ => 0,
         }
+    }
+
+    /// Returns `true` iff this morpheme starts a new derivational group (excluding zero derivation).
+    #[inline(always)]
+    pub const fn is_derivational(self) -> bool {
+        self.is_derivation()
     }
 
     /// Returns `true` iff this morpheme starts a new derivational group (excluding zero derivation).
@@ -741,7 +772,7 @@ impl EkId {
     }
 }
 
-impl fmt::Display for EkId {
+impl fmt::Display for MorphemeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }

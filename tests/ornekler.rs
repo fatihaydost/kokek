@@ -1,4 +1,9 @@
-use kokek::Cozumleyici;
+#[cfg(feature = "ud")]
+use kokek::tr::{Analiz, tur_uyumlu};
+use kokek::tr::{
+    AnalizTrExt, Cozumleyici, CozumleyiciTrExt, ParcaTuru, Tur, bolutleme, yedek_arama_kokleri,
+    yedek_arama_koku,
+};
 use std::sync::OnceLock;
 
 fn c() -> &'static Cozumleyici {
@@ -62,18 +67,18 @@ fn zemberek_issuelari() {
     // Şapkalı harf ekte olamaz: hâlâ yalnız zarf kökü, hal+a değil.
     var("hâlâ", "hala");
     assert!(
-        c().cozumle("hâlâ").iter().all(|a| a.ekler.is_empty()),
+        c().cozumle("hâlâ").iter().all(|a| a.morphemes.is_empty()),
         "şapkalı harf ekte olamaz"
     );
     // #123: isim okumasında arap+a+lar yok. Ek-fiille (Arap'a-lar) Zemberek 0.17.1 de veriyor.
     assert!(
         c().cozumle("arabalar")
             .iter()
-            .filter(|a| a.kok != "araba")
-            .all(|a| a.ekler.iter().any(|e| e.kimlik == "Dat")),
+            .filter(|a| a.root != "araba")
+            .all(|a| a.morphemes.iter().any(|e| e.id.as_str() == "Dat")),
         "#123"
     );
-    assert_eq!(c().cozumle("kâğıdı")[0].lemma, "kâğıt");
+    assert_eq!(c().cozumle("kâğıdı")[0].dictionary_form, "kâğıt");
 }
 
 #[test]
@@ -82,7 +87,7 @@ fn yanlis_govde_reddedilir() {
     let cins = |k: &str| {
         c().cozumle(k)
             .into_iter()
-            .filter(|a| a.tur == kokek::sozluk::Tur::Isim)
+            .filter(|a| a.pos == Tur::Noun)
             .count()
     };
     assert_eq!(cins("kitapı"), 0);
@@ -127,7 +132,7 @@ fn zamirler() {
     assert!(
         c().cozumle("bene")
             .iter()
-            .all(|a| !matches!(a.tur, kokek::sozluk::Tur::Zamir(_))),
+            .all(|a| !matches!(a.pos, Tur::Pronoun(_))),
         "ben + e yok, bana olur"
     );
 }
@@ -170,7 +175,7 @@ fn ek_fiil() {
     assert!(
         c().cozumle("bizdim")
             .iter()
-            .all(|a| !matches!(a.tur, kokek::sozluk::Tur::Zamir(_))),
+            .all(|a| !matches!(a.pos, Tur::Pronoun(_))),
         "biz + A1sg yok"
     );
 }
@@ -209,9 +214,7 @@ fn fiil_cekimi() {
     var("değil", "değil");
     let yok = |k: &str| {
         assert!(
-            c().cozumle(k)
-                .iter()
-                .all(|a| a.tur != kokek::sozluk::Tur::Fiil),
+            c().cozumle(k).iter().all(|a| a.pos != Tur::Verb),
             "{k}: fiil okuması olmamalı"
         )
     };
@@ -307,7 +310,7 @@ fn kapali_siniflar() {
     assert!(
         !c().cozumle("sonram")
             .iter()
-            .any(|a| a.tur == kokek::sozluk::Tur::Edat)
+            .any(|a| a.pos == Tur::Postposition)
     );
 }
 
@@ -330,7 +333,7 @@ fn kesme_ve_ozel_govdeler() {
     // Yabancı harfli bilinmeyen gövde tahmin edilmez.
     assert!(c().cozumle("Épreville'de").is_empty());
     // Ünlüsü düşmüş gövde yalnız -DA / -DAn ile biter.
-    assert!(!c().cozumle("içerler").iter().any(|a| a.kok == "içeri"));
+    assert!(!c().cozumle("içerler").iter().any(|a| a.root == "içeri"));
 }
 
 #[test]
@@ -339,11 +342,11 @@ fn cumlede_secim() {
     let s = c().cumle(&k);
     let kok: Vec<&str> = s
         .iter()
-        .map(|a| a.as_ref().map_or("", |a| a.kok.as_str()))
+        .map(|a| a.as_ref().map_or("", |a| a.root.as_str()))
         .collect();
     assert_eq!(kok, ["çocuk", "yüz", "yıka", "ve", "deniz", "yüz"]);
-    assert_eq!(s[1].as_ref().unwrap().tur, kokek::sozluk::Tur::Isim);
-    assert_eq!(s[5].as_ref().unwrap().tur, kokek::sozluk::Tur::Fiil);
+    assert_eq!(s[1].as_ref().unwrap().pos, Tur::Noun);
+    assert_eq!(s[5].as_ref().unwrap().pos, Tur::Verb);
     assert!(c().cumle(&["Qwrtz", "."]).iter().all(Option::is_none));
 }
 
@@ -363,14 +366,14 @@ fn cumlede_lemma() {
     let l: Vec<String> = c()
         .cumle_lemma(&k)
         .into_iter()
-        .map(|a| a.map_or_else(String::new, |a| a.kok))
+        .map(|a| a.map_or_else(String::new, |a| a.root))
         .collect();
     assert_eq!(l[0], "rapor");
     assert_eq!(l[4], "artış");
     assert_eq!(l[6], "mi");
     assert_eq!(l[7], "xyzzy");
     // Derin kök ayrı API'de kalır.
-    assert_eq!(c().cumle(&k)[2].as_ref().unwrap().kok, "taraf");
+    assert_eq!(c().cumle(&k)[2].as_ref().unwrap().root, "taraf");
 }
 
 #[test]
@@ -390,7 +393,7 @@ fn rakamli_sozcukler() {
     ] {
         var(k, b);
     }
-    assert!(c().cozumle("1923").iter().all(|a| a.kok == "1923"));
+    assert!(c().cozumle("1923").iter().all(|a| a.root == "1923"));
     assert!(!c().cozumle("1923").is_empty());
     assert!(c().cozumle("10:30da").is_empty());
     assert!(c().cozumle("Q7Z").is_empty());
@@ -402,18 +405,18 @@ fn cumle_tam_tutarli() {
     let k = ["Çocuk", "yüzünü", "yıkadı", "artışla", ".", "Xyzzy"];
     let (a, b) = (c().cumle(&k), c().cumle_lemma(&k));
     let t = c().cumle_tam(&k);
-    let kok = |x: &Option<kokek::Analiz>| x.as_ref().map(|a| a.kok.clone());
+    let kok = |x: &Option<Analiz>| x.as_ref().map(|a| a.root.clone());
     assert_eq!(
-        t.iter().map(|x| kok(&x.analiz)).collect::<Vec<_>>(),
+        t.iter().map(|x| kok(&x.analysis)).collect::<Vec<_>>(),
         a.iter().map(kok).collect::<Vec<_>>()
     );
     assert_eq!(t.iter().map(|x| x.lemma.clone()).collect::<Vec<_>>(), b);
-    assert_eq!(t[2].upos, "VERB");
-    assert_eq!(t[4].upos, "PUNCT");
+    assert_eq!(t[2].upos.as_str(), "VERB");
+    assert_eq!(t[4].upos.as_str(), "PUNCT");
     // Okuma UPOS'la uyumlu seçilir: "kısa yol"daki kısa sıfat.
     let s = c().cumle_tam(&["kısa", "bir", "yol", "seçti", "."]);
-    assert_eq!(s[0].upos, "ADJ");
-    assert_eq!(s[0].analiz.as_ref().unwrap().tur, kokek::sozluk::Tur::Sifat);
+    assert_eq!(s[0].upos.as_str(), "ADJ");
+    assert_eq!(s[0].analysis.as_ref().unwrap().pos, Tur::Adjective);
 }
 
 #[test]
@@ -443,7 +446,7 @@ fn yigin_ve_uzunluk_siniri() {
 
             let s = c().cumle(&[&asiri_ettirgen, "kitaplarımızdan"]);
             assert!(s[0].is_none());
-            assert_eq!(s[1].as_ref().unwrap().kok, "kitap");
+            assert_eq!(s[1].as_ref().unwrap().root, "kitap");
         })
         .expect("iş parçacığı açılamadı");
     kol.join().expect("1 MB yığında çökme olmamalı");
@@ -451,27 +454,23 @@ fn yigin_ve_uzunluk_siniri() {
 
 #[test]
 fn turemis_son_tur() {
-    use kokek::sozluk::Tur;
-
     let onemli = c()
         .cozumle("Önemli")
         .into_iter()
-        .find(|a| a.kok == "önem")
+        .find(|a| a.root == "önem")
         .expect("önem+li bulunmalı");
-    assert_eq!(onemli.tur, Tur::Isim);
-    assert_eq!(onemli.son_tur(), Tur::Sifat);
+    assert_eq!(onemli.pos, Tur::Noun);
+    assert_eq!(onemli.son_tur(), Tur::Adjective);
 
     let eskimis = c().cozumle("eskimiş");
     assert!(
-        eskimis
-            .iter()
-            .any(|a| a.ekler.iter().any(|e| e.kimlik == "Narr") && a.son_tur() == Tur::Fiil)
+        eskimis.iter().any(
+            |a| a.morphemes.iter().any(|e| e.id.as_str() == "Narr") && a.son_tur() == Tur::Verb
+        )
     );
-    assert!(
-        eskimis
-            .iter()
-            .any(|a| a.ekler.iter().any(|e| e.kimlik == "NarrPart") && a.son_tur() == Tur::Sifat)
-    );
+    assert!(eskimis.iter().any(|a| {
+        a.morphemes.iter().any(|e| e.id.as_str() == "NarrPart") && a.son_tur() == Tur::Adjective
+    }));
 
     let son_turler = |kelime: &str, bolut: &str| -> Tur {
         c().cozumle(kelime)
@@ -480,51 +479,48 @@ fn turemis_son_tur() {
             .unwrap_or_else(|| panic!("{kelime}: {bolut} bulunamadı"))
             .son_tur()
     };
-    assert_eq!(son_turler("okumaktan", "oku+mak+tan"), Tur::Isim);
-    assert_eq!(son_turler("güzellikler", "güzel+lik+ler"), Tur::Isim);
-    assert_eq!(son_turler("okunabilirlik", "oku+n+abil+ir+lik"), Tur::Isim);
-    assert_eq!(son_turler("temizleşti", "temiz+leş+ti"), Tur::Fiil);
-    assert_eq!(son_turler("evdeki", "ev+de+ki"), Tur::Sifat);
-    assert_eq!(son_turler("evsiz", "ev+siz"), Tur::Sifat);
-    assert_eq!(son_turler("güzelce", "güzel+ce"), Tur::Zarf);
-    assert_eq!(son_turler("okuyarak", "oku+yarak"), Tur::Zarf);
-    assert_eq!(son_turler("evdeyken", "ev+de+yken"), Tur::Zarf);
+    assert_eq!(son_turler("okumaktan", "oku+mak+tan"), Tur::Noun);
+    assert_eq!(son_turler("güzellikler", "güzel+lik+ler"), Tur::Noun);
+    assert_eq!(son_turler("okunabilirlik", "oku+n+abil+ir+lik"), Tur::Noun);
+    assert_eq!(son_turler("temizleşti", "temiz+leş+ti"), Tur::Verb);
+    assert_eq!(son_turler("evdeki", "ev+de+ki"), Tur::Adjective);
+    assert_eq!(son_turler("evsiz", "ev+siz"), Tur::Adjective);
+    assert_eq!(son_turler("güzelce", "güzel+ce"), Tur::Adverb);
+    assert_eq!(son_turler("okuyarak", "oku+yarak"), Tur::Adverb);
+    assert_eq!(son_turler("evdeyken", "ev+de+yken"), Tur::Adverb);
 }
 
 #[cfg(feature = "ud")]
 #[test]
 fn upos_son_tur_uyumu() {
-    use kokek::sozluk::Tur;
-
     let c1 = c().cumle_tam(&["Eskimiş", "ayakkabıyı", "attı", "."]);
-    let a0 = c1[0].analiz.as_ref().expect("Eskimiş çözülmeli");
+    let a0 = c1[0].analysis.as_ref().expect("Eskimiş çözülmeli");
     assert!(
-        kokek::tur_uyumlu(a0.son_tur(), c1[0].upos),
+        tur_uyumlu(a0.son_tur(), c1[0].upos.as_str()),
         "seçilen analizin son_tur değeri UPOS ({}) ile uyumlu olmalı: {a0:?}",
         c1[0].upos
     );
-    if c1[0].upos == "ADJ" {
-        assert!(a0.ekler.iter().any(|e| e.kimlik == "NarrPart"));
+    if c1[0].upos == kokek::UposTag::Adj {
+        assert!(a0.morphemes.iter().any(|e| e.id.as_str() == "NarrPart"));
     }
 
     let c2 = c().cumle_tam(&["Önemli", "bir", "karar", "aldı", "."]);
-    assert_eq!(c2[0].upos, "ADJ");
-    let b0 = c2[0].analiz.as_ref().expect("Önemli çözülmeli");
-    assert_eq!(b0.tur, Tur::Isim);
-    assert_eq!(b0.son_tur(), Tur::Sifat);
+    assert_eq!(c2[0].upos, kokek::UposTag::Adj);
+    let b0 = c2[0].analysis.as_ref().expect("Önemli çözülmeli");
+    assert_eq!(b0.pos, Tur::Noun);
+    assert_eq!(b0.son_tur(), Tur::Adjective);
 }
 
 #[test]
 fn bolutleme_cozumleyici_hizalamasi() {
-    use kokek::bolutleme::{ParcaTuru, cumle_parcalari, parcalar};
-    use kokek::sozluk::Tur;
+    use bolutleme::{cumle_parcalari, parcalar};
 
     // Kesmeli sıra sayıları uçtan uca tek Sayi parçası olarak bölünüp çözümlenir.
     let p = parcalar("Yarışta 5.'si ve 1.'lik ödülü 2.’ye verildi.");
     let sira: Vec<&str> = p
         .iter()
-        .filter(|x| x.tur == ParcaTuru::Sayi)
-        .map(|x| x.metin)
+        .filter(|x| x.kind == ParcaTuru::Number)
+        .map(|x| x.text)
         .collect();
     assert_eq!(sira, ["5.'si", "1.'lik", "2.’ye"]);
     var("5.'si", "5.+si");
@@ -571,7 +567,7 @@ fn bolutleme_cozumleyici_hizalamasi() {
     let onu = c().cozumle("O'nu");
     assert!(!onu.is_empty());
     assert!(
-        onu.iter().all(|a| a.tur == Tur::OzelIsim),
+        onu.iter().all(|a| a.pos == Tur::ProperNoun),
         "O'nu yalnız OzelIsim üretmeli: {onu:?}"
     );
     assert!(!onu.iter().any(|a| a.bolutleme() == "o+nu"));
@@ -581,9 +577,9 @@ fn bolutleme_cozumleyici_hizalamasi() {
     // Tek geçişli cumle_parcalari ile çözümleyici birlikte çalışır.
     let cp = cumle_parcalari("E-postalar ulaştı. 5.'si seçildi.");
     assert_eq!(cp.len(), 2);
-    let kelimeler: Vec<&str> = cp[0].1.iter().map(|x| x.metin).collect();
+    let kelimeler: Vec<&str> = cp[0].1.iter().map(|x| x.text).collect();
     let secilen = c().cumle(&kelimeler);
-    assert_eq!(secilen[0].as_ref().unwrap().kok, "eposta");
+    assert_eq!(secilen[0].as_ref().unwrap().root, "eposta");
 }
 
 #[test]
@@ -627,22 +623,22 @@ fn ascii_ve_esnek_cozumleme() {
     assert!(
         !c().cozumle_ascii("ışıktan")
             .iter()
-            .any(|a| a.kok.contains('s'))
+            .any(|a| a.root.contains('s'))
     );
 
     // cumle_esnek: "kitabini"/"kitabi"/"aldi"/"kisa" zayıf şapkalı/özel-isim tuzakları yerine gerçek kökleri seçer.
     let tek = c().cumle_esnek(&["kitabini"]);
-    assert_eq!(tek[0].as_ref().unwrap().kok, "kitap");
+    assert_eq!(tek[0].as_ref().unwrap().root, "kitap");
 
     let cumle_kitap = c().cumle_esnek(&["Ali", "kisa", "kitabini", "aldi", "."]);
     let kok_kitap: Vec<&str> = cumle_kitap
         .iter()
-        .map(|x| x.as_ref().map_or("", |a| a.kok.as_str()))
+        .map(|x| x.as_ref().map_or("", |a| a.root.as_str()))
         .collect();
     assert_eq!(kok_kitap, ["ali", "kısa", "kitap", "al", ""]);
 
     let cumle_belirtme = c().cumle_esnek(&["Bu", "kitabi", "okudum", "."]);
-    assert_eq!(cumle_belirtme[1].as_ref().unwrap().kok, "kitap");
+    assert_eq!(cumle_belirtme[1].as_ref().unwrap().root, "kitap");
 
     let esnek = c().cumle_esnek(&[
         "Ogrencilerin",
@@ -656,7 +652,7 @@ fn ascii_ve_esnek_cozumleme() {
     ]);
     let kokler: Vec<&str> = esnek
         .iter()
-        .map(|x| x.as_ref().map_or("", |a| a.kok.as_str()))
+        .map(|x| x.as_ref().map_or("", |a| a.root.as_str()))
         .collect();
     assert_eq!(
         kokler,
@@ -674,29 +670,29 @@ fn ascii_ve_esnek_cozumleme() {
 
     // Normal Türkçe ve ASCII cümlelerdeki gerçek ASCII kelimeler ("oldu", "onun", "bu", "kolu") bozulmaz.
     let normal = c().cumle_esnek(&["Çok", "iyi", "oldu", "."]);
-    assert_eq!(normal[2].as_ref().unwrap().kok, "ol");
+    assert_eq!(normal[2].as_ref().unwrap().root, "ol");
     let ascii_normal = c().cumle_esnek(&["Cok", "iyi", "oldu", "."]);
-    assert_eq!(ascii_normal[0].as_ref().unwrap().kok, "çok");
-    assert_eq!(ascii_normal[2].as_ref().unwrap().kok, "ol");
+    assert_eq!(ascii_normal[0].as_ref().unwrap().root, "çok");
+    assert_eq!(ascii_normal[2].as_ref().unwrap().root, "ol");
     let normal2 = c().cumle_esnek(&["Onun", "bu", "işi", "zor", "."]);
-    assert_eq!(normal2[0].as_ref().unwrap().kok, "o");
-    assert_eq!(normal2[1].as_ref().unwrap().kok, "bu");
+    assert_eq!(normal2[0].as_ref().unwrap().root, "o");
+    assert_eq!(normal2[1].as_ref().unwrap().root, "bu");
     let normal3 = c().cumle_esnek(&["Çocuğun", "kolu", "ağrıdı", "."]);
-    assert_eq!(normal3[1].as_ref().unwrap().kok, "kol");
+    assert_eq!(normal3[1].as_ref().unwrap().root, "kol");
 
     // Türkçe yüzey bağlam onarımı (#5): sözlükleşmiş kök ve tamlayan/bağlaç ipuçları korunur.
     let gozluk_tr = c().cumle(&["yeni", "gözlük", "aldı", "."]);
     let gozluk_ascii = c().cumle_esnek(&["yeni", "gozluk", "aldi", "."]);
-    assert_eq!(gozluk_tr[1].as_ref().unwrap().kok, "gözlük");
-    assert_eq!(gozluk_ascii[1].as_ref().unwrap().kok, "gözlük");
+    assert_eq!(gozluk_tr[1].as_ref().unwrap().root, "gözlük");
+    assert_eq!(gozluk_ascii[1].as_ref().unwrap().root, "gözlük");
 
     let onlarin = c().cumle_esnek(&["Onlarin", "kitabini", "aldi", "."]);
     let onlarin_ekler: Vec<&str> = onlarin[1]
         .as_ref()
         .unwrap()
-        .ekler
+        .morphemes
         .iter()
-        .map(|e| e.kimlik)
+        .map(|e| e.id.as_str())
         .collect();
     assert_eq!(onlarin_ekler, ["P3sg", "Acc"]);
 
@@ -704,9 +700,9 @@ fn ascii_ve_esnek_cozumleme() {
     let senin_ekler: Vec<&str> = senin[1]
         .as_ref()
         .unwrap()
-        .ekler
+        .morphemes
         .iter()
-        .map(|e| e.kimlik)
+        .map(|e| e.id.as_str())
         .collect();
     assert_eq!(senin_ekler, ["P2sg", "Acc"]);
 
@@ -715,9 +711,9 @@ fn ascii_ve_esnek_cozumleme() {
     let cunku_ekler: Vec<&str> = cunku[3]
         .as_ref()
         .unwrap()
-        .ekler
+        .morphemes
         .iter()
-        .map(|e| e.kimlik)
+        .map(|e| e.id.as_str())
         .collect();
     assert_eq!(cunku_ekler, ["P3sg", "Acc"]);
 
@@ -793,45 +789,47 @@ fn kullanici_sozlugu_ekleme() {
 
 #[test]
 fn lemma_adaylari_turemis_tur_ve_ud_tavani() {
-    use kokek::sozluk::Tur;
-
     // Yapım eki kesim noktalarında adayın türü en derin kökte kalmaz, türemiş türe güncellenir.
     let onemli = c().lemma_adaylari("önemli");
-    let onem_adayi = onemli.iter().find(|a| a.kok == "önem").unwrap();
-    let onemli_adayi = onemli.iter().find(|a| a.kok == "önemli").unwrap();
-    assert_eq!(onem_adayi.tur, Tur::Isim);
-    assert_eq!(onemli_adayi.tur, Tur::Sifat);
+    let onem_adayi = onemli.iter().find(|a| a.root == "önem").unwrap();
+    let onemli_adayi = onemli.iter().find(|a| a.root == "önemli").unwrap();
+    assert_eq!(onem_adayi.pos, Tur::Noun);
+    assert_eq!(onemli_adayi.pos, Tur::Adjective);
 
     let artisla = c().lemma_adaylari("artışla");
     assert_eq!(
-        artisla.iter().find(|a| a.kok == "art").unwrap().tur,
-        Tur::Fiil
+        artisla.iter().find(|a| a.root == "art").unwrap().pos,
+        Tur::Verb
     );
     assert_eq!(
-        artisla.iter().find(|a| a.kok == "artış").unwrap().tur,
-        Tur::Isim
+        artisla.iter().find(|a| a.root == "artış").unwrap().pos,
+        Tur::Noun
     );
 
     let hazirlanan = c().lemma_adaylari("hazırlanan");
     assert_eq!(
-        hazirlanan.iter().find(|a| a.kok == "hazır").unwrap().tur,
-        Tur::Sifat
+        hazirlanan.iter().find(|a| a.root == "hazır").unwrap().pos,
+        Tur::Adjective
     );
     assert_eq!(
-        hazirlanan.iter().find(|a| a.kok == "hazırla").unwrap().tur,
-        Tur::Fiil
-    );
-    assert_eq!(
-        hazirlanan.iter().find(|a| a.kok == "hazırlan").unwrap().tur,
-        Tur::Fiil
+        hazirlanan.iter().find(|a| a.root == "hazırla").unwrap().pos,
+        Tur::Verb
     );
     assert_eq!(
         hazirlanan
             .iter()
-            .find(|a| a.kok == "hazırlanan")
+            .find(|a| a.root == "hazırlan")
             .unwrap()
-            .tur,
-        Tur::Sifat
+            .pos,
+        Tur::Verb
+    );
+    assert_eq!(
+        hazirlanan
+            .iter()
+            .find(|a| a.root == "hazırlanan")
+            .unwrap()
+            .pos,
+        Tur::Adjective
     );
 
     // UD sıra/üleştirme sayıları ve camii/sanayii/bayii yalnızca lemma_adaylari'na eklenir;
@@ -851,25 +849,25 @@ fn lemma_adaylari_turemis_tur_ve_ud_tavani() {
         assert!(
             c().lemma_adaylari(kelime)
                 .iter()
-                .any(|a| a.kok == beklenen_lemma),
+                .any(|a| a.root == beklenen_lemma),
             "{kelime}: lemma_adaylari içinde `{beklenen_lemma}` olmalı"
         );
     }
-    assert!(!c().cozumle("ikinci").iter().any(|a| a.kok == "iki"));
-    assert!(!c().cozumle("birer").iter().any(|a| a.kok == "bir"));
-    assert!(!c().cozumle("sanayiine").iter().any(|a| a.kok == "sanayi"));
+    assert!(!c().cozumle("ikinci").iter().any(|a| a.root == "iki"));
+    assert!(!c().cozumle("birer").iter().any(|a| a.root == "bir"));
+    assert!(!c().cozumle("sanayiine").iter().any(|a| a.root == "sanayi"));
 }
 
 #[test]
 fn kisaltma_cakisma_ve_kesmeli_kisaltma_cozumleme() {
-    use kokek::bolutleme::{ParcaTuru, cumle_parcalari, parcalar};
+    use bolutleme::{cumle_parcalari, parcalar};
 
     // "Onu bul. Sonra ara." iki ayrı cümleye bölünür ve "bul" normal fiil olarak çözümlenir.
     let cp = cumle_parcalari("Onu bul. Sonra ara.");
     assert_eq!(cp.len(), 2);
     assert_eq!(cp[0].0, "Onu bul.");
     assert_eq!(cp[1].0, "Sonra ara.");
-    assert!(c().cozumle(cp[0].1[1].metin).iter().any(|a| a.kok == "bul"));
+    assert!(c().cozumle(cp[0].1[1].text).iter().any(|a| a.root == "bul"));
 
     // Noktalı kısaltma + kesme işareti + ek tek Kelime parçası olur ve kesmeli kısaltma olarak çözülür.
     for (kelime, beklenen) in [
@@ -885,7 +883,7 @@ fn kisaltma_cakisma_ve_kesmeli_kisaltma_cozumleme() {
     ] {
         let p = parcalar(kelime);
         assert_eq!(p.len(), 1, "{kelime} tek parça olmalı: {p:?}");
-        assert_eq!(p[0].tur, ParcaTuru::Kelime);
+        assert_eq!(p[0].kind, ParcaTuru::Word);
         var(kelime, beklenen);
     }
 }
@@ -916,7 +914,7 @@ fn yedek_arama_koku_ve_kokleri_garantileri() {
         ("grpcden", "grpcden"),
     ] {
         assert_eq!(
-            kokek::yedek_arama_koku(kelime),
+            yedek_arama_koku(kelime),
             beklenen,
             "{kelime} yedek_arama_koku hatalı"
         );
@@ -927,28 +925,23 @@ fn yedek_arama_koku_ve_kokleri_garantileri() {
         "claude", "vscode", "sqlite", "kotlin", "linkedin", "grafana", "tesla", "ubuntu", "apache",
         "supabase",
     ] {
-        assert_eq!(kokek::yedek_arama_koku(yalin), yalin, "{yalin} bozulmamalı");
+        assert_eq!(yedek_arama_koku(yalin), yalin, "{yalin} bozulmamalı");
         assert_eq!(
-            kokek::yedek_arama_kokleri(yalin)
-                .first()
-                .map(String::as_str),
+            yedek_arama_kokleri(yalin).first().map(String::as_str),
             Some(yalin),
             "{yalin} çoklu yedekte ilk eleman olarak korunmalı"
         );
     }
 
     // İki aşamalı çoklu yedek kökler.
-    assert_eq!(kokek::yedek_arama_kokleri("Docker'dan"), vec!["docker"]);
+    assert_eq!(yedek_arama_kokleri("Docker'dan"), vec!["docker"]);
     assert_eq!(
-        kokek::yedek_arama_kokleri("Dockerdan"),
+        yedek_arama_kokleri("Dockerdan"),
         vec!["dockerdan", "docker"]
     );
-    assert_eq!(kokek::yedek_arama_kokleri("Toggun"), vec!["toggun", "togg"]);
-    assert_eq!(
-        kokek::yedek_arama_kokleri("Claudeda"),
-        vec!["claudeda", "claude"]
-    );
-    let kotlinde = kokek::yedek_arama_kokleri("Kotlinde");
+    assert_eq!(yedek_arama_kokleri("Toggun"), vec!["toggun", "togg"]);
+    assert_eq!(yedek_arama_kokleri("Claudeda"), vec!["claudeda", "claude"]);
+    let kotlinde = yedek_arama_kokleri("Kotlinde");
     assert_eq!(kotlinde[0], "kotlinde");
     assert!(kotlinde.iter().any(|k| k == "kotlin"), "{kotlinde:?}");
 }
@@ -957,36 +950,50 @@ fn yedek_arama_koku_ve_kokleri_garantileri() {
 #[test]
 fn cumle_tam_esnek_yuzey_ve_lemma_uyumu() {
     let gozluk = c().cumle_tam_esnek(&["yeni", "gozluk", "aldi", "."]);
-    assert_eq!(gozluk[1].analiz.as_ref().unwrap().kok, "gözlük");
-    assert_eq!(gozluk[1].lemma.as_ref().unwrap().kok, "gözlük");
-    assert_eq!(gozluk[1].upos, "NOUN");
-    assert_eq!(gozluk[2].upos, "VERB");
+    assert_eq!(gozluk[1].analysis.as_ref().unwrap().root, "gözlük");
+    assert_eq!(gozluk[1].lemma.as_ref().unwrap().root, "gözlük");
+    assert_eq!(gozluk[1].upos, kokek::UposTag::Noun);
+    assert_eq!(gozluk[2].upos, kokek::UposTag::Verb);
 
     let onlarin = c().cumle_tam_esnek(&["Onlarin", "kitabini", "aldi", "."]);
     let onlarin_ekler: Vec<&str> = onlarin[1]
-        .analiz
+        .analysis
         .as_ref()
         .unwrap()
-        .ekler
+        .morphemes
         .iter()
-        .map(|e| e.kimlik)
+        .map(|e| e.id.as_str())
         .collect();
     assert_eq!(onlarin_ekler, ["P3sg", "Acc"]);
-    assert_eq!(onlarin[1].lemma.as_ref().unwrap().kok, "kitap");
+    assert_eq!(onlarin[1].lemma.as_ref().unwrap().root, "kitap");
 
     let senin = c().cumle_tam_esnek(&["Senin", "kitabini", "aldin", "."]);
     let senin_ekler: Vec<&str> = senin[1]
-        .analiz
+        .analysis
         .as_ref()
         .unwrap()
-        .ekler
+        .morphemes
         .iter()
-        .map(|e| e.kimlik)
+        .map(|e| e.id.as_str())
         .collect();
     assert_eq!(senin_ekler, ["P2sg", "Acc"]);
 
     let turev = c().cumle_tam_esnek(&["Bu", "artisla", "onemli", "karar", "alindi", "."]);
-    assert_eq!(turev[1].analiz.as_ref().unwrap().kok, "art");
-    assert_eq!(turev[1].lemma.as_ref().unwrap().kok, "artış");
-    assert_eq!(turev[2].upos, "ADJ");
+    assert_eq!(turev[1].analysis.as_ref().unwrap().root, "art");
+    assert_eq!(turev[1].lemma.as_ref().unwrap().root, "artış");
+    assert_eq!(turev[2].upos, kokek::UposTag::Adj);
+}
+
+#[test]
+#[allow(deprecated)]
+fn kokek_root_facade_deprecated_compat_aliases() {
+    let a: kokek::Cozumleyici = kokek::Cozumleyici::new();
+    let parses: Vec<kokek::Analiz> = a.cozumle("kitaplarımızdan");
+    assert!(!parses.is_empty());
+    let _: &[kokek::Ek] = &parses[0].morphemes;
+    let _: kokek::EkId = parses[0].morphemes[0].id;
+    assert_eq!(kokek::yedek_arama_koku("Docker'dan"), "docker");
+    assert_eq!(kokek::yedek_arama_kokleri("Docker'dan"), vec!["docker"]);
+    assert!(kokek::tur_uyumlu(kokek::Pos::Noun, "NOUN"));
+    assert_eq!(kokek::bolutleme::parcalar("ev").len(), 1);
 }
