@@ -3,15 +3,15 @@
 use std::borrow::Cow;
 
 use crate::automaton::Analiz;
-use crate::lexicon::Sozluk;
+use crate::lexicon::LexiconView;
 use crate::phonology::{
-    ascii_katla, esnek_uyumlu, kesme_mi, sapkasiz_harf, turkce_buyut_harf, unlu_mu,
+    ascii_katla_cow, esnek_uyumlu, kesme_mi, sapkasiz_harf, turkce_buyut_harf, unlu_mu,
 };
 
 /// ASCII adayların ürettiği Türkçe yüzeyler arasından en çok adayca destekleneni (eşitlikte en az
 /// ekli/en sözlükleşmiş olanı) bağlam dizgesi olarak seçer.
 pub(crate) fn adaylardan_yuzey<'a>(
-    sozluk: &Sozluk,
+    lex: LexiconView<'_>,
     kelime: &'a str,
     adaylar: &[Analiz],
 ) -> Cow<'a, str> {
@@ -20,7 +20,7 @@ pub(crate) fn adaylardan_yuzey<'a>(
     }
     let mut sayac: Vec<(String, usize, usize)> = Vec::new();
     for a in adaylar {
-        let y = analiz_yuzeyi(sozluk, kelime, a);
+        let y = analiz_yuzeyi(lex, kelime, a);
         let ek_say = a.ekler.len();
         if let Some(giris) = sayac.iter_mut().find(|(mevcut, _, _)| *mevcut == y) {
             giris.1 += 1;
@@ -38,7 +38,7 @@ pub(crate) fn adaylardan_yuzey<'a>(
 /// Verilen ASCII/esnek girdi kelimesi ve `Analiz` için sözlük gövdesi + ek yüzeylerinden gerçek
 /// Türkçe yüzey biçimini (`"gozluk"` → `"gözlük"`, `"Onlarin"` → `"Onların"`, `"kitabini"` →
 /// `"kitabını"`, `"Istanbul'dan"` → `"İstanbul'dan"`) üretir.
-pub(crate) fn analiz_yuzeyi(sozluk: &Sozluk, kelime: &str, a: &Analiz) -> String {
+pub(crate) fn analiz_yuzeyi(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> String {
     let harfler: Vec<char> = kelime.chars().collect();
     let kesme_konumu = harfler.iter().position(|&c| kesme_mi(c));
     let noktali_kisaltma = kesme_konumu.is_some_and(|k| {
@@ -85,32 +85,31 @@ pub(crate) fn analiz_yuzeyi(sozluk: &Sozluk, kelime: &str, a: &Analiz) -> String
         .next()
         .map(unlu_mu);
 
-    let bas_ascii = ascii_katla(bas);
-    let govde_yuzey = sozluk
-        .ascii_govdeler
-        .get(&bas_ascii)
-        .and_then(|anahtarlar| {
-            anahtarlar.iter().find(|y| {
-                esnek_uyumlu(bas, y)
-                    && sozluk.govdeler.get(*y).is_some_and(|gs| {
-                        gs.iter().any(|g| {
-                            let k = &sozluk.kokler[g.kok];
-                            let uygun = match g.unlu_ister {
-                                Some(ister) => {
-                                    if ister {
-                                        ilk_unlu == Some(true)
-                                    } else {
-                                        ilk_unlu != Some(true)
-                                    }
-                                }
-                                None => true,
-                            };
-                            uygun && k.kok == a.kok && k.tur == a.tur && k.ham == a.lemma
-                        })
-                    })
-            })
-        })
-        .map_or(bas, String::as_str);
+    let bas_ascii = ascii_katla_cow(bas);
+    let mut govde_yuzey: Option<&str> = None;
+    lex.for_each_ascii_stem_filtered(
+        bas_ascii.as_ref(),
+        |y| esnek_uyumlu(bas, y),
+        |hit| {
+            if govde_yuzey.is_some() {
+                return;
+            }
+            let uygun = match hit.unlu_ister {
+                Some(ister) => {
+                    if ister {
+                        ilk_unlu == Some(true)
+                    } else {
+                        ilk_unlu != Some(true)
+                    }
+                }
+                None => true,
+            };
+            if uygun && hit.kok.kok == a.kok && hit.kok.tur == a.tur && hit.kok.ham == a.lemma {
+                govde_yuzey = Some(hit.yuzey);
+            }
+        },
+    );
+    let govde_yuzey = govde_yuzey.unwrap_or(bas);
 
     let mut tr_harfler = govde_yuzey
         .chars()

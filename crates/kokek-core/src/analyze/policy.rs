@@ -1,50 +1,14 @@
-//! Zero-cost monomorphized matching policy (`MatchPolicy`) unifying exact and ASCII-flexible analysis.
+//! Zero-cost monomorphized matching policy (`MatchPolicy`) unifying exact and ASCII-flexible
+//! analysis over zero-copy [`LexiconView`].
 
 use std::borrow::Cow;
 
 use crate::automaton::Analiz;
-use crate::lexicon::{FiilGovde, Govde, Kok, Sozluk};
+use crate::lexicon::{Kok, LexiconView, StemHitRef};
 use crate::phonology::{
-    Baglam, InlineStr24, OnEleme, OnElemeAscii, ascii_katla, eslestir, eslestir_ascii_inline,
+    Baglam, InlineStr24, OnEleme, OnElemeAscii, ascii_katla_cow, eslestir, eslestir_ascii_inline,
     esnek_kucult, esnek_uyumlu, kucult, sapkali_mi, sapkasiz,
 };
-
-/// Borrowed view of a matched lexicon stem (or temporary OOV root) handed into the DFS loop.
-#[derive(Clone, Copy)]
-pub(crate) struct StemHit<'a> {
-    pub(crate) yuzey: &'a str,
-    pub(crate) unlu_ister: Option<bool>,
-    pub(crate) degisik_zamir: bool,
-    pub(crate) bilesik_govde: bool,
-    pub(crate) fiil: FiilGovde,
-    pub(crate) kok: &'a Kok,
-}
-
-impl<'a> StemHit<'a> {
-    #[inline]
-    fn from_govde(g: &'a Govde, kok: &'a Kok) -> Self {
-        Self {
-            yuzey: &g.yuzey,
-            unlu_ister: g.unlu_ister,
-            degisik_zamir: g.degisik_zamir,
-            bilesik_govde: g.bilesik_govde,
-            fiil: g.fiil,
-            kok,
-        }
-    }
-
-    #[inline]
-    fn temporary(kok: &'a Kok) -> Self {
-        Self {
-            yuzey: &kok.kok,
-            unlu_ister: None,
-            degisik_zamir: false,
-            bilesik_govde: false,
-            fiil: FiilGovde::Yok,
-            kok,
-        }
-    }
-}
 
 /// Compile-time matching policy specialized into exact (`ExactPolicy`) and ASCII-flexible
 /// (`AsciiPolicy`) search loops with zero dynamic dispatch.
@@ -65,9 +29,15 @@ pub(crate) trait MatchPolicy<'w>: Copy {
     fn prepare_apostrophe_check(duz: &str, on: &str) -> Self::ApostropheCheck;
     fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analiz) -> bool;
 
-    fn for_each_stem<F>(sozluk: &Sozluk, bas: &str, gecici: Option<&Kok>, f: F)
-    where
-        F: FnMut(StemHit<'_>);
+    /// Visits every matching `(StemHitRef, remaining_suffix)` prefix split of `kelime`.
+    fn for_each_prefix_hit<'a, F>(
+        lex: LexiconView<'a>,
+        kelime: &'w str,
+        son_sapka: Option<usize>,
+        gecici: Option<&'a Kok>,
+        f: F,
+    ) where
+        F: FnMut(StemHitRef<'a>, &'w str);
 
     fn prefilter(b: Baglam, kalan: &'w str) -> Self::Prefilter;
     fn prefilter_allows(pf: Self::Prefilter, kalip: &str) -> bool;
@@ -131,19 +101,48 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
     }
 
     #[inline]
-    fn for_each_stem<F>(sozluk: &Sozluk, bas: &str, gecici: Option<&Kok>, mut f: F)
-    where
-        F: FnMut(StemHit<'_>),
+    fn for_each_prefix_hit<'a, F>(
+        lex: LexiconView<'a>,
+        kelime: &'w str,
+        son_sapka: Option<usize>,
+        gecici: Option<&'a Kok>,
+        mut f: F,
+    ) where
+        F: FnMut(StemHitRef<'a>, &'w str),
     {
         if let Some(k) = gecici {
-            if k.kok == bas {
-                f(StemHit::temporary(k));
+            if !k.kok.is_empty()
+                && let Some(kalan) = kelime.strip_prefix(k.kok.as_str())
+                && !son_sapka.is_some_and(|p| p >= k.kok.chars().count())
+            {
+                f(StemHitRef::temporary(k), kalan);
             }
             return;
         }
-        if let Some(gs) = sozluk.govdeler.get(bas) {
-            for g in gs {
-                f(StemHit::from_govde(g, &sozluk.kokler[g.kok]));
+        // Hot path: single galloping prefix scan over compiled `KKL1` (`g_prefix2`) with early exit.
+        lex.base.prefixes_of(kelime, |bas, sid| {
+            // #111: şapkalı harf ekte olamaz (hâlâ ≠ hal+a); kökte şapka sözlükte olmasa da olur.
+            if son_sapka.is_some_and(|p| p >= bas.chars().count()) {
+                return;
+            }
+            if let Some(kalan) = kelime.get(bas.len()..) {
+                lex.base.for_each_stem_id(sid, bas, |hit| f(hit, kalan));
+            }
+        });
+        // Optional runtime overlay scan (predicted not-taken when no custom dict is loaded).
+        if let Some(ov) = lex.overlay {
+            for (harf_idx, (i, _)) in kelime
+                .char_indices()
+                .skip(1)
+                .chain([(kelime.len(), ' ')])
+                .enumerate()
+            {
+                let harf_sayisi = harf_idx + 1;
+                if son_sapka.is_some_and(|p| p >= harf_sayisi) {
+                    continue;
+                }
+                let (bas, kalan) = kelime.split_at(i);
+                ov.for_each_stem(bas, |hit| f(hit, kalan));
             }
         }
     }
@@ -204,34 +203,34 @@ impl<'w> MatchPolicy<'w> for AsciiPolicy {
     }
 
     #[inline]
-    fn for_each_stem<F>(sozluk: &Sozluk, bas: &str, gecici: Option<&Kok>, mut f: F)
-    where
-        F: FnMut(StemHit<'_>),
+    fn for_each_prefix_hit<'a, F>(
+        lex: LexiconView<'a>,
+        kelime: &'w str,
+        _son_sapka: Option<usize>,
+        gecici: Option<&'a Kok>,
+        mut f: F,
+    ) where
+        F: FnMut(StemHitRef<'a>, &'w str),
     {
-        let bas_ascii = ascii_katla(bas);
-        if let Some(k) = gecici {
-            if ascii_katla(&k.kok) == bas_ascii && esnek_uyumlu(bas, &k.kok) {
-                f(StemHit::temporary(k));
-            }
-            return;
-        }
-        if bas == bas_ascii
-            && let Some(gs) = sozluk.govdeler.get(bas)
-        {
-            for g in gs {
-                f(StemHit::from_govde(g, &sozluk.kokler[g.kok]));
-            }
-        }
-        if let Some(anahtarlar) = sozluk.ascii_govdeler.get(&bas_ascii) {
-            for y in anahtarlar {
-                if esnek_uyumlu(bas, y)
-                    && let Some(gs) = sozluk.govdeler.get(y)
+        for (i, _) in kelime.char_indices().skip(1).chain([(kelime.len(), ' ')]) {
+            let (bas, kalan) = kelime.split_at(i);
+            let bas_ascii = ascii_katla_cow(bas);
+            if let Some(k) = gecici {
+                if ascii_katla_cow(&k.kok).as_ref() == bas_ascii.as_ref()
+                    && esnek_uyumlu(bas, &k.kok)
                 {
-                    for g in gs {
-                        f(StemHit::from_govde(g, &sozluk.kokler[g.kok]));
-                    }
+                    f(StemHitRef::temporary(k), kalan);
                 }
+                continue;
             }
+            if bas == bas_ascii.as_ref() {
+                lex.for_each_stem(bas, |hit| f(hit, kalan));
+            }
+            lex.for_each_ascii_stem_filtered(
+                bas_ascii.as_ref(),
+                |surf| esnek_uyumlu(bas, surf),
+                |hit| f(hit, kalan),
+            );
         }
     }
 

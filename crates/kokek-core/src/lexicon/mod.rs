@@ -1,12 +1,33 @@
-//! Kök sözlüğü: Zemberek `.dict` dosyalarından kökler ve gövde biçimleri.
+//! Kök sözlüğü: Zemberek `.dict` dosyalarından kökler ve gövde biçimleri, sıfır-kopya `KKL1`
+//! okuyucu ([`CompiledLexicon`]) ve çalışma zamanı ek sözlüğü ([`OverlayLexicon`]).
 //!
 //! Biçim: `kelime [P:Noun, Prop; A:Voicing, LastVowelDrop]`. Öznitelik çıkarımı Zemberek'in
 //! `TurkishDictionaryLoader.inferMorphemicAttributes` kuralıyla aynıdır.
 
+pub(crate) mod binutil;
+pub mod kkl1;
+pub mod overlay;
+
+pub use kkl1::{
+    CompiledLexicon, Kkl1Header, KokRef, LexiconSource, LexiconView, StemHitRef, StemRecord,
+};
+pub use overlay::{OverlayLexicon, OverlayStemRecord};
+
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::error::{KokekError, Result};
 use crate::phonology::{ascii_katla, kisaltma_okunusu, kucult, sapkasiz, sert_durak, unlu_mu};
+
+/// Monotonic version counter shared by custom [`CompiledLexicon`] bases and [`OverlayLexicon`]
+/// mutations (`1` is reserved for the embedded static `KKL1` image).
+static NEXT_LEXICON_VERSION: AtomicU64 = AtomicU64::new(2);
+
+#[inline]
+pub(crate) fn next_lexicon_version() -> u64 {
+    NEXT_LEXICON_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Kısa anahtarlar için hızlı, kriptografik olmayan hash (rustc'nin FxHash'i). Sözlük
 /// anahtarları dışarıdan seçilmediği için SipHash'in saldırı direncine gerek yok.
@@ -24,16 +45,24 @@ impl Hasher for FxHasher {
         }
     }
 
+    #[inline]
     fn write_u8(&mut self, b: u8) {
         self.ekle(b as u64);
     }
 
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.ekle(i);
+    }
+
+    #[inline]
     fn finish(&self) -> u64 {
         self.0
     }
 }
 
 impl FxHasher {
+    #[inline]
     fn ekle(&mut self, x: u64) {
         self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
     }
@@ -72,16 +101,6 @@ pub(crate) fn tur_no(t: Tur) -> u64 {
         Tur::Zamir(ZamirTur::Diger) => 19,
     }
 }
-
-// Zemberek `TurkishDictionaryLoader.DEFAULT_DICTIONARY_RESOURCES` ile aynı liste.
-const DOSYALAR: [&str; 6] = [
-    include_str!("../../../../data/zemberek/master-dictionary.dict"),
-    include_str!("../../../../data/zemberek/non-tdk.dict"),
-    include_str!("../../../../data/zemberek/proper.dict"),
-    include_str!("../../../../data/zemberek/person-names.dict"),
-    include_str!("../../../../data/zemberek/proper-from-corpus.dict"),
-    include_str!("../../../../data/zemberek/abbreviations.dict"),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tur {
@@ -142,7 +161,7 @@ pub enum ZamirTur {
     Diger,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Oznitelik {
     pub yumusama: bool,
     pub dusme: bool,
@@ -232,17 +251,37 @@ pub fn kisaltma(on: &str, ters_uyum: bool) -> Option<Kok> {
     Some(k)
 }
 
-fn satir(s: &str) -> Option<Kok> {
+fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok>> {
     let s = s.trim();
     if s.is_empty() || s.starts_with('#') {
-        return None;
+        return Ok(None);
     }
     let (kelime, meta) = match s.find('[') {
-        Some(i) => (s[..i].trim(), s[i + 1..].trim_end_matches(']')),
+        Some(i) => {
+            let rest = &s[i + 1..];
+            if strict {
+                let Some(inner) = rest.strip_suffix(']') else {
+                    return Err(KokekError::InvalidDictionaryLine {
+                        line,
+                        detail: "unclosed '[' metadata bracket".into(),
+                    });
+                };
+                (s[..i].trim(), inner)
+            } else {
+                (s[..i].trim(), rest.trim_end_matches(']'))
+            }
+        }
         None => (s, ""),
     };
     if kelime.contains(' ') || kelime.is_empty() {
-        return None;
+        return if strict {
+            Err(KokekError::InvalidDictionaryLine {
+                line,
+                detail: "empty headword or whitespace inside headword".into(),
+            })
+        } else {
+            Ok(None)
+        };
     }
     let mut pos = "";
     let mut ikincil = "";
@@ -250,7 +289,17 @@ fn satir(s: &str) -> Option<Kok> {
     let mut okunus: Option<String> = None;
     let mut parcalar: Option<String> = None;
     for parca in meta.split(';') {
-        let Some((k, v)) = parca.split_once(':') else {
+        let p = parca.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = p.split_once(':') else {
+            if strict {
+                return Err(KokekError::InvalidDictionaryLine {
+                    line,
+                    detail: format!("malformed metadata entry {p:?} (missing ':')"),
+                });
+            }
             continue;
         };
         let degerler: Vec<&str> = v.split(',').map(str::trim).collect();
@@ -290,7 +339,16 @@ fn satir(s: &str) -> Option<Kok> {
         ("Verb", _) => Tur::Fiil,
         ("", _) if kelime.ends_with("mak") || kelime.ends_with("mek") => Tur::Fiil,
         ("", _) => Tur::Isim,
-        _ => return None,
+        _ => {
+            return if strict {
+                Err(KokekError::InvalidDictionaryLine {
+                    line,
+                    detail: format!("unknown POS tag {pos:?}"),
+                })
+            } else {
+                Ok(None)
+            };
+        }
     };
     // Zemberek generateRoot: tire ve kesme silinir (e-posta → eposta).
     let ham: String = kucult(kelime)
@@ -304,9 +362,16 @@ fn satir(s: &str) -> Option<Kok> {
         ham
     };
     let kok = sapkasiz(&ham);
-    if kok.is_empty() {
-        return None;
-    }
+    let Some(son) = kok.chars().last() else {
+        return if strict {
+            Err(KokekError::InvalidDictionaryLine {
+                line,
+                detail: "empty root after normalization".into(),
+            })
+        } else {
+            Ok(None)
+        };
+    };
     // Zemberek getItem: okunuşu yazılmamış kısaltma tahminle, ünlüsüz kelime harf harf okunur
     // (Flynn → feleyenene).
     if okunus.is_none() && (tur == Tur::Kisaltma || !kok.chars().any(unlu_mu)) {
@@ -324,7 +389,6 @@ fn satir(s: &str) -> Option<Kok> {
     };
     // Zemberek çıkarımı: çok heceli, süreksiz ünsüzle biten cins isimler yumuşar.
     let unlu_sayisi = kok.chars().filter(|&c| unlu_mu(c)).count();
-    let son = kok.chars().last()?;
     // Zemberek: Noun, Adjective, Duplicator için.
     let ad_sifat = matches!(tur, Tur::Isim | Tur::Sifat);
     if ad_sifat && unlu_sayisi > 1 && sert_durak(son) && !var("NoVoicing") && !oz.ters_uyum {
@@ -357,7 +421,7 @@ fn satir(s: &str) -> Option<Kok> {
         }
     }
     let bilesik_kok = parcalar.filter(|_| oz.bilesik).map(|p| sapkasiz(&p));
-    Some(Kok {
+    Ok(Some(Kok {
         kok,
         ham,
         okunus,
@@ -365,11 +429,19 @@ fn satir(s: &str) -> Option<Kok> {
         oz,
         zaman: ikincil == "Time",
         bilesik_kok,
-    })
+    }))
+}
+
+pub(crate) fn parse_dict_line_strict(line: usize, s: &str) -> Result<Option<Kok>> {
+    parse_dict_line_impl(line, s, true)
+}
+
+pub(super) fn satir(s: &str) -> Option<Kok> {
+    parse_dict_line_impl(0, s, false).ok().flatten()
 }
 
 /// Zemberek `specialRoots` içindeki son ünlüsü düşen kökler.
-fn son_unlu_duser(k: &Kok) -> bool {
+pub(super) fn son_unlu_duser(k: &Kok) -> bool {
     matches!(
         (k.kok.as_str(), k.tur),
         ("içeri", Tur::Isim | Tur::Sifat)
@@ -382,7 +454,7 @@ fn son_unlu_duser(k: &Kok) -> bool {
 
 /// Fiilin gövdeleri: (yüzey, ünlü ister mi, başlangıç). Zemberek `handleSpecialRoots` ve
 /// `generateModifiedRootNodes` (Voicing, LastVowelDrop, ProgressiveVowelDrop).
-fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
+pub(super) fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
     match k.kok.as_str() {
         "de" | "ye" => {
             let d = if k.kok == "de" { "di" } else { "yi" };
@@ -430,7 +502,7 @@ fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
 }
 
 /// Ünlüyle başlayan ekten önceki gövde (kitap → kitab, burun → burn, hak → hakk).
-fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
+pub(super) fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
     if !(oz.yumusama || oz.dusme || oz.ikizlesme) {
         return None;
     }
@@ -464,31 +536,57 @@ fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
 }
 
 impl Sozluk {
+    /// Gömülü `KKL1` ikili sözlüğünden geriye dönük uyumlu [`Sozluk`] yapısını kurar
+    /// (çalışma zamanında `.dict` metni ayrıştırmaz).
     pub fn yukle() -> Sozluk {
-        let mut sozluk = Sozluk {
-            kokler: Vec::new(),
-            govdeler: HizliMap::default(),
-            ascii_govdeler: HizliMap::default(),
-            ek_kok_turleri: HizliMap::default(),
-            derlem_ozel_araligi: 0..0,
-        };
-        let mut gorulen = std::collections::HashSet::new();
-        // `proper-from-corpus.dict` (DOSYALAR[4]) gürültülü ASCII yazımlar içerdiğinden en son yüklenir
-        // ki doğrulanmış sözlüklerle ortak olan kökler doğrulanmış aralıkta kalsın.
-        for &dosya_idx in &[0usize, 1, 2, 3, 5, 4] {
-            if dosya_idx == 4 {
-                sozluk.derlem_ozel_araligi.start = sozluk.kokler.len();
-            }
-            for k in DOSYALAR[dosya_idx].lines().filter_map(satir) {
-                if gorulen.insert(k.clone()) {
-                    sozluk.kok_yerlestir(k);
-                }
-            }
-            if dosya_idx == 4 {
-                sozluk.derlem_ozel_araligi.end = sozluk.kokler.len();
+        Self::from_compiled(CompiledLexicon::embedded())
+    }
+
+    /// Derlenmiş sıfır-kopya [`CompiledLexicon`] görüntüsünden sahip olunan [`Sozluk`] üretir.
+    pub fn from_compiled(lex: &CompiledLexicon) -> Sozluk {
+        let root_count = lex.root_count();
+        let verified_count = lex.verified_root_count();
+        let mut kokler = Vec::with_capacity(root_count);
+        for rid in 0..root_count as u32 {
+            if let Some(r) = lex.root_ref(rid) {
+                kokler.push(r.to_owned_kok());
             }
         }
-        sozluk
+        let mut govdeler: HizliMap<String, Vec<Govde>> = HizliMap::default();
+        govdeler.reserve(lex.stem_count());
+        let mut ascii_govdeler: HizliMap<String, Vec<String>> = HizliMap::default();
+        for sid in 0..lex.stem_count() as u32 {
+            let Some(surface) = lex.stem_str(sid) else {
+                continue;
+            };
+            let surf_str = surface.to_string();
+            let ascii = ascii_katla(surface);
+            if ascii != surface {
+                ascii_govdeler
+                    .entry(ascii)
+                    .or_default()
+                    .push(surf_str.clone());
+            }
+            let mut gs = Vec::new();
+            for rec in lex.stem_records(sid) {
+                gs.push(Govde {
+                    kok: rec.root_id() as usize,
+                    yuzey: surf_str.clone(),
+                    unlu_ister: rec.vowel_req(),
+                    degisik_zamir: rec.modified_pronoun(),
+                    bilesik_govde: rec.compound_stem(),
+                    fiil: rec.verb_stem_kind(),
+                });
+            }
+            govdeler.insert(surf_str, gs);
+        }
+        Sozluk {
+            kokler,
+            govdeler,
+            ascii_govdeler,
+            ek_kok_turleri: HizliMap::default(),
+            derlem_ozel_araligi: verified_count..root_count,
+        }
     }
 
     /// Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döndürür.

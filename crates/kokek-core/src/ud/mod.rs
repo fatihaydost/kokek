@@ -105,12 +105,7 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> 
             });
             ekler.extend(a.ekler.iter().cloned());
             ekle(
-                Analiz {
-                    kok: temel.into(),
-                    lemma: temel.into(),
-                    tur: Tur::Sayi,
-                    ekler,
-                },
+                Analiz::new(temel.into(), temel.into(), Tur::Sayi, ekler),
                 &mut v,
             );
         }
@@ -138,12 +133,7 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> 
                 ekler.extend(ek_gezici.cloned());
             }
             ekle(
-                Analiz {
-                    kok: temel.into(),
-                    lemma: temel.into(),
-                    tur: Tur::Isim,
-                    ekler,
-                },
+                Analiz::new(temel.into(), temel.into(), Tur::Isim, ekler),
                 &mut v,
             );
         }
@@ -177,15 +167,7 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> 
     }
     if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
         let tur = analizler.first().map_or(Tur::OzelIsim, Analiz::son_tur);
-        ekle(
-            Analiz {
-                kok: duz.clone(),
-                lemma: duz,
-                tur,
-                ekler: Vec::new(),
-            },
-            &mut v,
-        );
+        ekle(Analiz::new(duz.clone(), duz, tur, Vec::new()), &mut v);
     } else if v.is_empty() && kelime.chars().any(char::is_alphanumeric) {
         let kucuk = sapkasiz(&kucult(kelime));
         let yedek = match kucuk.split_once(kesme_mi) {
@@ -198,12 +180,7 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analiz]) -> Vec<Analiz> 
             } else {
                 Tur::OzelIsim
             };
-            v.push(Analiz {
-                kok: yedek.clone(),
-                lemma: yedek,
-                tur,
-                ekler: Vec::new(),
-            });
+            v.push(Analiz::new(yedek.clone(), yedek, tur, Vec::new()));
         }
     }
     v

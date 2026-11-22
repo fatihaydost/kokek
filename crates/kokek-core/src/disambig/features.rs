@@ -540,7 +540,7 @@ pub fn ozellikler_lemma(
     let st = tur_no(a.son_tur());
     let r = fx(&a.kok);
     let (kesilen, derin_tur, kesilen_say, kesilen_sinif, sozlukte_bu_tur) =
-        c.kesim_bul(i, r, a.ekler.len(), t);
+        c.kesim_bul(i, &a.kok, r, a.ekler.len(), t);
     let k = aday_turu(&c.duz[i], a, sozlukte_bu_tur);
     let ilk_ek = a.ekler.first().map_or(EKSIZ, |e| fx(e.kimlik));
     let kalan_sinif = u64::from(a.ekler.iter().fold(0u8, |s, e| s | ek_sinifi(e.kimlik)));

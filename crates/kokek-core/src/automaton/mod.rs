@@ -9,7 +9,7 @@ pub(crate) mod transition;
 pub use transition::{Analiz, Ek};
 pub(crate) use transition::{ek_son_turu, gecis_ilerlet};
 
-use crate::lexicon::{FiilGovde, Kok, Tur, ZamirTur};
+use crate::lexicon::{FiilGovde, Kok, KokRef, Tur, ZamirTur};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Durum {
@@ -288,6 +288,20 @@ pub fn bitebilir(d: Durum) -> bool {
 
 /// Kökün başlangıç durumu.
 pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool, fiil: FiilGovde) -> Durum {
+    baslangic_ref(
+        KokRef::from_kok(k, true),
+        degisik_zamir,
+        bilesik_govde,
+        fiil,
+    )
+}
+
+pub(crate) fn baslangic_ref(
+    k: KokRef<'_>,
+    degisik_zamir: bool,
+    bilesik_govde: bool,
+    fiil: FiilGovde,
+) -> Durum {
     match fiil {
         FiilGovde::Yok => {}
         FiilGovde::Kok => return FKok,
@@ -319,7 +333,7 @@ pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool, fiil: FiilGo
         (Tur::Zamir(ZamirTur::Donus), false) => ZDonus,
         (Tur::Sifat, _) => SKok,
         (Tur::Sayi, _) => SayiKok,
-        (Tur::Zarf, _) if matches!(k.kok.as_str(), "öyle" | "böyle" | "şöyle") => ZarfFiil,
+        (Tur::Zarf, _) if matches!(k.kok, "öyle" | "böyle" | "şöyle") => ZarfFiil,
         (Tur::Edat, _) => EKok,
         (Tur::Soru, _) => QKok,
         (Tur::Zarf | Tur::Baglac | Tur::Unlem | Tur::Belirleyici | Tur::Ikileme, _) => Eksiz,
@@ -328,8 +342,8 @@ pub fn baslangic(k: &Kok, degisik_zamir: bool, bilesik_govde: bool, fiil: FiilGo
 }
 
 /// Zemberek'teki kök adları; `o` kişi zamiri, `o.d` işaret zamiri.
-fn kok_adi(k: &Kok) -> &str {
-    match (k.tur, k.kok.as_str()) {
+fn kok_adi<'a>(k: KokRef<'a>) -> &'a str {
+    match (k.tur, k.kok) {
         (Tur::Zamir(ZamirTur::Isaret), "o") => "o.d",
         (Tur::Zamir(ZamirTur::Diger), _) => "",
         (Tur::Zamir(_), s) => s,
@@ -517,7 +531,7 @@ pub fn turetme_eki(kimlik: &str) -> bool {
 
 /// Yalın isimden türetmeler (Zemberek nom_ST). `bilesik_nom`: bileşik gövdenin nom_S'si.
 /// `pnon`: iyeliksiz yalın (Zemberek pnon_S → nom_ST); `emptyAdjNounSeq` yalnız orada tutar.
-fn isim_turetmeleri(k: &Kok, h: Gecmis, g: &mut Liste<'_>, bilesik_nom: bool, pnon: bool) {
+fn isim_turetmeleri(k: KokRef<'_>, h: Gecmis, g: &mut Liste<'_>, bilesik_nom: bool, pnon: bool) {
     let kis = k.tur == Tur::Kisaltma;
     let var = |b: u32| h.icerir & b != 0;
     if bilesik_nom {
@@ -589,7 +603,7 @@ fn isim_turetmeleri(k: &Kok, h: Gecmis, g: &mut Liste<'_>, bilesik_nom: bool, pn
 }
 
 /// Fiil çekimi geçişleri (Zemberek `connectVerbs`, `connectImek`).
-fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste<'_>) {
+fn fiil_gecisleri(d: Durum, k: KokRef<'_>, h: Gecmis, g: &mut Liste<'_>) {
     // Kişi ekleri: (A1sg, A2sg, A1pl, A2pl, A3pl) kalıpları, A3sg boş.
     let kisiler = |g: &mut Liste<'_>,
                    k1: &'static str,
@@ -985,7 +999,7 @@ fn fiil_gecisleri(d: Durum, k: &Kok, h: Gecmis, g: &mut Liste<'_>) {
         EKok => {
             if h.kuyruk {
                 g.push(("", "", NFiil));
-                if matches!(k.kok.as_str(), "gibi" | "sonra") {
+                if matches!(k.kok, "gibi" | "sonra") {
                     g.push(("", "", PoKok));
                 }
             }
@@ -1143,7 +1157,7 @@ fn esit_olur(h: Gecmis, iyelik: bool) -> bool {
 
 /// Zemberek `allowA1sgTrans` vb.: ekle çakışan kişi yok (elma-m-ım, biz-im A1sg).
 /// `sart_a2pl`: zamirde A2pl koşulu yalnız şartta uygulanır.
-fn kisi_olur(k: &Kok, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
+fn kisi_olur(k: KokRef<'_>, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
     if h.zamir_fiil {
         let ad = kok_adi(k);
         let p = h.zamir_p;
@@ -1172,6 +1186,10 @@ fn kisi_olur(k: &Kok, h: Gecmis, kisi: &str, sart_a2pl: bool) -> bool {
 
 /// `d` durumunun geçişlerini `cikti`ya yazar (önce temizler).
 pub fn gecisler(d: Durum, k: &Kok, h: Gecmis, cikti: &mut Vec<Gecis>) {
+    gecisler_ref(d, KokRef::from_kok(k, true), h, cikti);
+}
+
+pub(crate) fn gecisler_ref(d: Durum, k: KokRef<'_>, h: Gecmis, cikti: &mut Vec<Gecis>) {
     let ad = kok_adi(k);
     let bilesik = k.oz.bilesik && !h.bilesik_govde;
     let bir = |liste: &[&str]| liste.contains(&ad);
@@ -1180,7 +1198,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis, cikti: &mut Vec<Gecis>) {
     match d {
         // ---- İsim (Zemberek connectNounStates)
         // Zemberek nounSuRoot_S: su, akarsu (suyu, suyun, sular).
-        Kok if k.tur == Tur::Isim && matches!(k.kok.as_str(), "su" | "akarsu") && h.bos => {
+        Kok if k.tur == Tur::Isim && matches!(k.kok, "su" | "akarsu") && h.bos => {
             g.push(("", "", SuTekil));
             g.push(("A3pl", "lar", Cogul));
         }
@@ -1265,7 +1283,7 @@ pub fn gecisler(d: Durum, k: &Kok, h: Gecmis, cikti: &mut Vec<Gecis>) {
             }
             g.push(("Ins", "+ylA", Hal));
             // dünkü, haftaki (yalın, eksiz zaman ismi); öteki, geriki.
-            let kok = k.kok.as_str();
+            let kok = k.kok;
             let dun = matches!(kok, "dün" | "gün" | "bugün");
             if h.bos && k.zaman {
                 g.push(("Rel", if dun { "kü" } else { "ki" }, SKok));

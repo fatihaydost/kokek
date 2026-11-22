@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use crate::automaton::Analiz;
 use crate::disambig::{Cumle, Model, secim_modeli};
-use crate::lexicon::HizliMap;
+use crate::lexicon::LexiconView;
 
 pub use crate::disambig::{UPOS, UposModel, ozellikler_lemma, upos_anahtar, upos_ozellikleri};
 
@@ -60,7 +60,7 @@ fn okumalar_olustur(
 pub(crate) fn cumle_tam_sec(
     kelimeler: &[&str],
     adaylar: Vec<Vec<Analiz>>,
-    ek_sozluk: Option<&HizliMap<u64, u32>>,
+    lex: LexiconView<'_>,
 ) -> Vec<Okuma> {
     let lemma: Vec<Vec<Analiz>> = kelimeler
         .iter()
@@ -68,7 +68,7 @@ pub(crate) fn cumle_tam_sec(
         .map(|(w, a)| lemma_adaylari(w, a))
         .collect();
     let mut c = Cumle::new(kelimeler);
-    c.turleri_kur_ek(&lemma, ek_sozluk); // aday türleri lemma ve UPOS modellerinin girdisi
+    c.turleri_kur_sozluk(&lemma, lex); // aday türleri lemma ve UPOS modellerinin girdisi
     let ks = secim_modeli().sec(&c, &adaylar);
     let kok: Vec<Option<Analiz>> = adaylar
         .iter()
@@ -84,7 +84,7 @@ pub(crate) fn cumle_tam_esnek_sec(
     adaylar: &[Vec<Analiz>],
     ks: &[Option<usize>],
     uyumlu_adaylar: Vec<Vec<Analiz>>,
-    ek_sozluk: Option<&HizliMap<u64, u32>>,
+    lex: LexiconView<'_>,
 ) -> Vec<Okuma> {
     let lemma: Vec<Vec<Analiz>> = dilimler
         .iter()
@@ -92,7 +92,7 @@ pub(crate) fn cumle_tam_esnek_sec(
         .map(|(w, a)| lemma_adaylari(w, a))
         .collect();
     let mut c = Cumle::new(dilimler);
-    c.turleri_kur_ek(&lemma, ek_sozluk);
+    c.turleri_kur_sozluk(&lemma, lex);
     let kok: Vec<Option<Analiz>> = adaylar
         .iter()
         .zip(ks)

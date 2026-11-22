@@ -6,6 +6,7 @@
 
 pub mod context;
 pub mod features;
+pub mod kkm1;
 pub mod model;
 #[cfg(feature = "train-hooks")]
 pub mod train;
@@ -15,6 +16,10 @@ pub use context::Cumle;
 pub use features::{
     OzellikFn, UPOS, ozellikler, ozellikler_lemma, tur_adi, upos_anahtar, upos_ozellikleri,
     yuzey_w_w3,
+};
+pub use kkm1::{
+    ANALYSIS_SCHEMA_HASH, Kkm1Header, Kkm1ScalarReader, Kkm1UposReader, Kkm1UposSubheader,
+    LEMMA_SCHEMA_HASH, ModelKind, QuantType, UPOS_SCHEMA_HASH,
 };
 pub use model::{Model, UposModel};
 #[cfg(feature = "train-hooks")]

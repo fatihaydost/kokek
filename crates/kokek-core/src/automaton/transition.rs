@@ -11,7 +11,11 @@ pub struct Ek {
     pub yuzey: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Optional stem-base override `(compound_root, vowel_stem)` carried ONLY for non-default
+/// (`OverlayLexicon` / custom `KKL1`) roots whose derivation base differs from the embedded lexicon.
+pub(crate) type StemBaseBox = Box<(Option<Box<str>>, Option<Box<str>>)>;
+
+#[derive(Clone, Debug)]
 pub struct Analiz {
     /// Şapkasız kök, bölütlemede yazılır (kağıt).
     pub kok: String,
@@ -19,9 +23,32 @@ pub struct Analiz {
     pub lemma: String,
     pub tur: Tur,
     pub ekler: Vec<Ek>,
+    pub(crate) stem_override: Option<StemBaseBox>,
 }
 
+impl PartialEq for Analiz {
+    fn eq(&self, other: &Self) -> bool {
+        self.kok == other.kok
+            && self.lemma == other.lemma
+            && self.tur == other.tur
+            && self.ekler == other.ekler
+    }
+}
+
+impl Eq for Analiz {}
+
 impl Analiz {
+    #[inline]
+    pub(crate) fn new(kok: String, lemma: String, tur: Tur, ekler: Vec<Ek>) -> Self {
+        Self {
+            kok,
+            lemma,
+            tur,
+            ekler,
+            stem_override: None,
+        }
+    }
+
     /// `kitap+lar+ımız+dan` biçimi.
     pub fn bolutleme(&self) -> String {
         let mut s = self.kok.clone();

@@ -17,6 +17,7 @@ pub use inline_str::InlineStr24;
 
 pub(crate) use archiphoneme::eslestir_ascii_inline;
 pub(crate) use case::{
-    ascii_katlanabilir_mi, cumle_turkce_harfli, harf_arasi_tiresiz, kesme_mi, turkce_buyut_harf,
+    ascii_katla_cow, ascii_katlanabilir_mi, cumle_turkce_harfli, harf_arasi_tiresiz, kesme_mi,
+    turkce_buyut_harf,
 };
 pub(crate) use harmony::{kisaltma_okunusu, sert_durak};

@@ -16,25 +16,9 @@ pub(crate) const DELTA_ASCII: f32 = 0.75;
 impl Cozumleyici {
     /// Bir analizin sözlük güvenirlik katmanını verir:
     /// `0` = uydurma OOV, `1` = `proper-from-corpus.dict`, `2` = doğrulanmış sözlük veya `sozluk_ekle`.
+    #[inline]
     fn sozluk_katmani(&self, a: &Analiz) -> u8 {
-        if a.tur == Tur::Sayi {
-            return 2;
-        }
-        let Some(gs) = self.sozluk.govdeler.get(&a.kok) else {
-            return 0;
-        };
-        let mut en_iyi = 0u8;
-        for g in gs {
-            let k = &self.sozluk.kokler[g.kok];
-            if k.kok == a.kok && k.tur == a.tur {
-                if self.sozluk.derlem_ozel_araligi.contains(&g.kok) {
-                    en_iyi = en_iyi.max(1);
-                } else {
-                    return 2;
-                }
-            }
-        }
-        en_iyi
+        self.lexicon_view().root_tier(&a.kok, a.tur)
     }
 
     /// `normal` yalnızca OOV/derlem-özel-isim (`katman < 2`) veya büyük-harfli kesmeli cins isim
@@ -108,13 +92,14 @@ impl Cozumleyici {
         &self,
         kelime: &'a str,
     ) -> (Vec<Analiz>, Cow<'a, str>, bool) {
+        let lex = self.lexicon_view();
         let normal = self.cozumle(kelime);
         if normal.is_empty() {
             let ascii = self.cozumle_ascii(kelime);
             if ascii.is_empty() {
                 return (ascii, Cow::Borrowed(kelime), false);
             }
-            let yuzey = adaylardan_yuzey(&self.sozluk, kelime, &ascii);
+            let yuzey = adaylardan_yuzey(lex, kelime, &ascii);
             return (ascii, yuzey, true);
         }
         let kucuk_bas = kelime.chars().next().is_some_and(char::is_lowercase);
@@ -124,7 +109,7 @@ impl Cozumleyici {
         if let Some(secilen) =
             self.esnek_oncelikli_adaylar(kelime, &normal, kucuk_bas, kesmeli, belirsiz_ascii)
         {
-            let yuzey = adaylardan_yuzey(&self.sozluk, kelime, &secilen);
+            let yuzey = adaylardan_yuzey(lex, kelime, &secilen);
             return (secilen, yuzey, true);
         }
 
@@ -149,7 +134,7 @@ impl Cozumleyici {
                 })
                 .collect();
             if !guclu.is_empty() {
-                let yuzey = adaylardan_yuzey(&self.sozluk, kelime, &guclu);
+                let yuzey = adaylardan_yuzey(lex, kelime, &guclu);
                 return (guclu, yuzey, true);
             }
         }
@@ -178,7 +163,7 @@ impl Cozumleyici {
                         birlesik.push(a);
                     }
                 }
-                let yuzey = adaylardan_yuzey(&self.sozluk, kelime, &birlesik);
+                let yuzey = adaylardan_yuzey(lex, kelime, &birlesik);
                 return (birlesik, yuzey, true);
             }
         }
@@ -194,6 +179,7 @@ impl Cozumleyici {
         kelime: &'a str,
         delta_ascii: f32,
     ) -> (Vec<Analiz>, Cow<'a, str>, bool, Vec<(u64, u64)>, Vec<f32>) {
+        let lex = self.lexicon_view();
         let normal = self.cozumle(kelime);
         if !ascii_katlanabilir_mi(kelime) {
             let ww3 = vec![yuzey_w_w3(kelime); normal.len()];
@@ -206,7 +192,7 @@ impl Cozumleyici {
             if ascii.is_empty() {
                 return (ascii, Cow::Borrowed(kelime), false, Vec::new(), Vec::new());
             }
-            let y = adaylardan_yuzey(&self.sozluk, kelime, &ascii);
+            let y = adaylardan_yuzey(lex, kelime, &ascii);
             (ascii, y, true)
         } else {
             let bas_buyuk = kelime.chars().next().is_some_and(char::is_uppercase);
@@ -215,7 +201,7 @@ impl Cozumleyici {
             if let Some(secilen) =
                 self.esnek_oncelikli_adaylar(kelime, &normal, kucuk_bas, kesmeli, true)
             {
-                let y = adaylardan_yuzey(&self.sozluk, kelime, &secilen);
+                let y = adaylardan_yuzey(lex, kelime, &secilen);
                 (secilen, y, true)
             } else {
                 let esnek = self.cozumle_ascii(kelime);
@@ -243,7 +229,7 @@ impl Cozumleyici {
         let mut ww3 = Vec::with_capacity(adaylar.len());
         let mut ek_puan = Vec::with_capacity(adaylar.len());
         for a in &adaylar {
-            let y_ij = analiz_yuzeyi(&self.sozluk, kelime, a);
+            let y_ij = analiz_yuzeyi(lex, kelime, a);
             ww3.push(yuzey_w_w3(&y_ij));
             let temiz = normal.contains(a) || y_ij == kelime;
             ek_puan.push(if temiz { delta_ascii } else { 0.0 });
@@ -265,6 +251,7 @@ impl Cozumleyici {
         Vec<bool>,
         Vec<Option<usize>>,
     ) {
+        let lex = self.lexicon_view();
         let turkce_harfli = cumle_turkce_harfli(kelimeler);
         let mut adaylar = Vec::with_capacity(kelimeler.len());
         let mut yuzeyler = Vec::with_capacity(kelimeler.len());
@@ -277,7 +264,7 @@ impl Cozumleyici {
                 let (a, y, onar) = self.esnek_adaylar_detay(w);
                 let ww3 = if onar {
                     a.iter()
-                        .map(|x| yuzey_w_w3(&analiz_yuzeyi(&self.sozluk, w, x)))
+                        .map(|x| yuzey_w_w3(&analiz_yuzeyi(lex, w, x)))
                         .collect()
                 } else {
                     vec![yuzey_w_w3(y.as_ref()); a.len()]
@@ -310,8 +297,7 @@ impl Cozumleyici {
                 continue;
             }
             if let Some(secilen_dizin) = secilen[i] {
-                let secilen_yuzey =
-                    analiz_yuzeyi(&self.sozluk, kelimeler[i], &adaylar[i][secilen_dizin]);
+                let secilen_yuzey = analiz_yuzeyi(lex, kelimeler[i], &adaylar[i][secilen_dizin]);
                 if yuzeyler[i].as_ref() != secilen_yuzey {
                     yuzeyler[i] = Cow::Owned(secilen_yuzey);
                     degisti = true;
@@ -330,7 +316,7 @@ impl Cozumleyici {
                 }
                 if let Some(secilen_dizin) = secilen[i] {
                     let secilen_yuzey =
-                        analiz_yuzeyi(&self.sozluk, kelimeler[i], &adaylar[i][secilen_dizin]);
+                        analiz_yuzeyi(lex, kelimeler[i], &adaylar[i][secilen_dizin]);
                     if yuzeyler[i].as_ref() != secilen_yuzey {
                         yuzeyler[i] = Cow::Owned(secilen_yuzey);
                     }

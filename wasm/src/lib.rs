@@ -108,7 +108,7 @@ pub unsafe extern "C" fn kokek_sozluk_ekle(ptr: usize, len: usize) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn sozluk_sifirla() -> usize {
     let mut c = cozumleyici().lock().unwrap();
-    *c = Cozumleyici::new();
+    c.sozluk_sifirla();
     c.kok_sayisi()
 }
 

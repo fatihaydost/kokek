@@ -1,9 +1,10 @@
-//! Unified monomorphized morphological graph search, apostrophe handling, and numeral dispatch.
+//! Unified monomorphized morphological graph search, apostrophe handling, and numeral dispatch
+//! over zero-copy [`LexiconView`].
 
 use crate::automaton::{
-    Analiz, Durum, Ek, Gecis, Gecmis, I_ADJ, baslangic, bitebilir, gecis_ilerlet, gecisler,
+    Analiz, Durum, Ek, Gecis, Gecmis, I_ADJ, baslangic_ref, bitebilir, gecis_ilerlet, gecisler_ref,
 };
-use crate::lexicon::{FiilGovde, Kok, Sozluk, Tur, kisaltma, ozel_isim};
+use crate::lexicon::{FiilGovde, Kok, KokRef, LexiconView, Tur, kisaltma, ozel_isim};
 use crate::phonology::{Baglam, harf_arasi_tiresiz, kesme_mi, sayi_okunusu, unlu_mu};
 
 use super::policy::MatchPolicy;
@@ -15,25 +16,25 @@ const AZAMI_EK_DERINLIGI: usize = 32;
 
 /// Önbelleksiz kelime çözümlemesi (sözlük → sayı → harf-arası tireli bileşik).
 pub(crate) fn analyze_uncached<P: for<'w> MatchPolicy<'w>>(
-    sozluk: &Sozluk,
+    lex: LexiconView<'_>,
     kelime: &str,
 ) -> Vec<Analiz> {
-    let r = analyze_lexicon::<P>(sozluk, kelime);
+    let r = analyze_lexicon::<P>(lex, kelime);
     if !r.is_empty() {
         return r;
     }
     if kelime.bytes().any(|b| b.is_ascii_digit()) {
-        return analyze_number::<P>(sozluk, kelime);
+        return analyze_number::<P>(lex, kelime);
     }
     if let Some(tiresiz) = harf_arasi_tiresiz(kelime) {
-        return analyze_lexicon::<P>(sozluk, &tiresiz);
+        return analyze_lexicon::<P>(lex, &tiresiz);
     }
     r
 }
 
 /// Rakamla yazılmış sayı (1923'te, 5., 3,5'i): Zemberek `tryNumeral` gibi son okunan sözcük
 /// üstünden çözümlenir, kök rakamlı yazımdır.
-fn analyze_number<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) -> Vec<Analiz> {
+fn analyze_number<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str) -> Vec<Analiz> {
     let ham = P::normalize_input(kelime).replace('’', "'");
     let (kok, ek) = match ham.split_once('\'') {
         Some(x) => x,
@@ -55,26 +56,27 @@ fn analyze_number<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) -> 
     } else {
         format!("{okunus}{ek}")
     };
-    search_word::<P>(sozluk, &cozulecek, None)
+    search_word::<P>(lex, &cozulecek, None)
         .into_iter()
         .filter(|a| a.tur == Tur::Sayi)
         .map(|a| Analiz {
             kok: kok.to_string(),
             lemma: kok.to_string(),
+            stem_override: None,
             ..a
         })
         .collect()
 }
 
 /// Sözlük ve kesmeli özel isim/kısaltma çözümlemesi (`ExactPolicy` ve `AsciiPolicy` için tek yol).
-fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) -> Vec<Analiz> {
+fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(lex: LexiconView<'_>, kelime: &str) -> Vec<Analiz> {
     let norm = P::normalize_input(kelime);
     let Some((kesme_harf, (kesme_bayt, kesme_c))) = norm
         .char_indices()
         .enumerate()
         .find(|(_, (_, c))| kesme_mi(*c))
     else {
-        return search_word::<P>(sozluk, &norm, None);
+        return search_word::<P>(lex, &norm, None);
     };
     // Zemberek analyzeWordsWithApostrophe: kesmeler silinip çözümlenir; isim olup ya
     // gövdesi kesmeden önceki parça olan ya da 3. tekil iyelik içeren okumalar kalır
@@ -97,7 +99,7 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) ->
     let check = P::prepare_apostrophe_check(&duz, &on);
     let govde_tutar = |a: &Analiz| P::matches_apostrophe(&check, a);
 
-    let sonuc: Vec<Analiz> = search_word::<P>(sozluk, &duz, None)
+    let sonuc: Vec<Analiz> = search_word::<P>(lex, &duz, None)
         .into_iter()
         .filter(|a| {
             matches!(a.tur, Tur::Isim | Tur::OzelIsim | Tur::Kisaltma)
@@ -114,7 +116,7 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) ->
             let Some(gecici) = kisaltma(&on, ters_uyum) else {
                 break;
             };
-            let r: Vec<Analiz> = search_word::<P>(sozluk, &duz, Some(&gecici))
+            let r: Vec<Analiz> = search_word::<P>(lex, &duz, Some(&gecici))
                 .into_iter()
                 .filter(|a| a.tur == Tur::Kisaltma && govde_tutar(a))
                 .collect();
@@ -130,7 +132,7 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) ->
     let Some(gecici) = ozel_isim(&on) else {
         return Vec::new();
     };
-    let r: Vec<Analiz> = search_word::<P>(sozluk, &duz, Some(&gecici))
+    let r: Vec<Analiz> = search_word::<P>(lex, &duz, Some(&gecici))
         .into_iter()
         .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
         .collect();
@@ -171,7 +173,7 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) ->
             };
             let mut alt = gecici.clone();
             alt.okunus = Some(ok);
-            let r2: Vec<Analiz> = search_word::<P>(sozluk, &duz, Some(&alt))
+            let r2: Vec<Analiz> = search_word::<P>(lex, &duz, Some(&alt))
                 .into_iter()
                 .filter(|a| a.tur == Tur::OzelIsim && govde_tutar(a))
                 .collect();
@@ -185,7 +187,7 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(sozluk: &Sozluk, kelime: &str) ->
 
 /// Kesmesiz kelimeyi `MatchPolicy` altında çözümler; `gecici` sözlüğe eklenmiş sayılan kök.
 fn search_word<P: for<'w> MatchPolicy<'w>>(
-    sozluk: &Sozluk,
+    lex: LexiconView<'_>,
     girdi: &str,
     gecici: Option<&Kok>,
 ) -> Vec<Analiz> {
@@ -194,90 +196,85 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
     }
     let (kelime_cow, son_sapka) = P::prepare_word(girdi);
     let kelime = kelime_cow.as_ref();
+    let custom_lex = lex.overlay.is_some() || lex.base.base_id() != 1;
     let mut sonuc: Vec<Analiz> = Vec::new();
     let mut havuz: Vec<Vec<Gecis>> = Vec::new();
     let mut yol: Vec<(&'static str, <P as MatchPolicy<'_>>::Surface)> = Vec::new();
 
-    for (harf_idx, (i, _)) in kelime
-        .char_indices()
-        .skip(1)
-        .chain([(kelime.len(), ' ')])
-        .enumerate()
-    {
-        let harf_sayisi = harf_idx + 1;
-        // #111: şapkalı harf ekte olamaz (hâlâ ≠ hal+a); kökte şapka sözlükte olmasa da olur (mahlûk).
-        if son_sapka.is_some_and(|p| p >= harf_sayisi) {
-            continue;
-        }
-        let (bas, kalan) = kelime.split_at(i);
-        P::for_each_stem(sozluk, bas, gecici, |g| {
-            let kok = g.kok;
-            if let Some(ister) = g.unlu_ister {
-                let ilk_unlu = kalan.chars().next().map(unlu_mu);
-                let uygun = if ister {
-                    ilk_unlu == Some(true)
-                } else {
-                    ilk_unlu != Some(true)
-                };
-                if !uygun {
-                    return;
-                }
-            }
-            // Uyum okunuştan ya da kökün ünlüsünden gelir (ABD → abede-ye, hacim → hacm-i);
-            // son harf değişmiş gövdeden (kitab-ı), yoksa okunuştan.
-            // Zamirin özel gövdesi kendi ünlüsüyle uyuşur (ban-a).
-            use FiilGovde as F;
-            let kaynak = if g.degisik_zamir
-                || g.bilesik_govde
-                || matches!(g.fiil, F::Iyor | F::DeYe | F::DiYi | F::Imek)
-                    && g.yuzey.chars().any(unlu_mu)
-            {
-                g.yuzey
+    P::for_each_prefix_hit(lex, kelime, son_sapka, gecici, |g, kalan| {
+        let kok = g.kok;
+        if let Some(ister) = g.unlu_ister {
+            let ilk_unlu = kalan.chars().next().map(unlu_mu);
+            let uygun = if ister {
+                ilk_unlu == Some(true)
             } else {
-                kok.okunus.as_deref().unwrap_or(&kok.kok)
+                ilk_unlu != Some(true)
             };
-            let Some(mut b) = Baglam::kokten(kaynak, kok.oz.ters_uyum) else {
+            if !uygun {
                 return;
-            };
-            if g.unlu_ister == Some(true) || kok.okunus.is_none() {
-                b.son = g.yuzey.chars().last().unwrap_or(b.son);
             }
-            yol.clear();
-            let d0 = baslangic(kok, g.degisik_zamir, g.bilesik_govde, g.fiil);
-            let h = Gecmis {
-                bos: true,
-                grup_bos: true,
-                sifatli: kok.tur == Tur::Sifat,
-                icerir: if kok.tur == Tur::Sifat { I_ADJ } else { 0 },
-                bilesik_govde: g.bilesik_govde,
-                ..Gecmis::default()
+        }
+        // Uyum okunuştan ya da kökün ünlüsünden gelir (ABD → abede-ye, hacim → hacm-i);
+        // son harf değişmiş gövdeden (kitab-ı), yoksa okunuştan.
+        // Zamirin özel gövdesi kendi ünlüsüyle uyuşur (ban-a).
+        use FiilGovde as F;
+        let kaynak = if g.degisik_zamir
+            || g.bilesik_govde
+            || matches!(g.fiil, F::Iyor | F::DeYe | F::DiYi | F::Imek)
+                && g.yuzey.chars().any(unlu_mu)
+        {
+            g.yuzey
+        } else {
+            kok.okunus.unwrap_or(kok.kok)
+        };
+        let Some(mut b) = Baglam::kokten(kaynak, kok.oz.ters_uyum) else {
+            return;
+        };
+        if g.unlu_ister == Some(true) || kok.okunus.is_none() {
+            b.son = g.yuzey.chars().last().unwrap_or(b.son);
+        }
+        yol.clear();
+        let d0 = baslangic_ref(kok, g.degisik_zamir, g.bilesik_govde, g.fiil);
+        let h = Gecmis {
+            bos: true,
+            grup_bos: true,
+            sifatli: kok.tur == Tur::Sifat,
+            icerir: if kok.tur == Tur::Sifat { I_ADJ } else { 0 },
+            bilesik_govde: g.bilesik_govde,
+            ..Gecmis::default()
+        };
+        dfs::<P, _>(d0, kok, b, h, kalan, &mut yol, &mut havuz, &mut |ekler| {
+            let stem_override = if custom_lex && !ekler.is_empty() {
+                lex.stem_base_override(kok.kok, kok.tur)
+                    .map(|(bk, ug)| Box::new((bk.map(Into::into), ug.map(Into::into))))
+            } else {
+                None
             };
-            dfs::<P, _>(d0, kok, b, h, kalan, &mut yol, &mut havuz, &mut |ekler| {
-                let a = Analiz {
-                    kok: kok.kok.clone(),
-                    lemma: kok.ham.clone(),
-                    tur: kok.tur,
-                    ekler: ekler
-                        .iter()
-                        .map(|&(kimlik, yuzey)| Ek {
-                            kimlik,
-                            yuzey: P::materialize(yuzey),
-                        })
-                        .collect(),
-                };
-                if !sonuc.contains(&a) {
-                    sonuc.push(a);
-                }
-            });
+            let a = Analiz {
+                kok: kok.kok.to_string(),
+                lemma: kok.ham.to_string(),
+                tur: kok.tur,
+                ekler: ekler
+                    .iter()
+                    .map(|&(kimlik, yuzey)| Ek {
+                        kimlik,
+                        yuzey: P::materialize(yuzey),
+                    })
+                    .collect(),
+                stem_override,
+            };
+            if !sonuc.contains(&a) {
+                sonuc.push(a);
+            }
         });
-    }
+    });
     sonuc
 }
 
 #[allow(clippy::too_many_arguments)]
 fn dfs<'w, P, F>(
     d: Durum,
-    kok: &Kok,
+    kok: KokRef<'_>,
     b: Baglam,
     h: Gecmis,
     kalan: &'w str,
@@ -314,7 +311,7 @@ fn dfs<'w, P, F>(
         ..h
     };
     let mut gs = havuz.pop().unwrap_or_default();
-    gecisler(d, kok, h_simdi, &mut gs);
+    gecisler_ref(d, kok, h_simdi, &mut gs);
     let eleme = P::prefilter(b, kalan);
     for &(kimlik, kalip, sonraki) in &gs {
         // Önce yüzey: geçişlerin çoğu ilk harfte düşer, geçmişi boşuna kurmayalım.

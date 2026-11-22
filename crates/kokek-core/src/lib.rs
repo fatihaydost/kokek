@@ -22,9 +22,13 @@ pub use lexicon as sozluk;
 pub use phonology as ses;
 pub use tokenize as bolutleme;
 
-// Backward-compatible root re-exports.
-pub use analyze::{Analiz, Cozumleyici, Ek, yedek_arama_kokleri, yedek_arama_koku};
+// Core public re-exports (backward-compatible Turkish root symbols + v0.3 configuration types).
+pub use analyze::{
+    Analiz, AnalysisMode, AnalyzerBuilder, CacheConfig, Cozumleyici, Ek, yedek_arama_kokleri,
+    yedek_arama_koku,
+};
 pub use error::{KokekError, Result};
+pub use lexicon::{CompiledLexicon, OverlayLexicon};
 #[cfg(feature = "ud")]
 pub use ud::Okuma;
 pub use ud::tur_uyumlu;

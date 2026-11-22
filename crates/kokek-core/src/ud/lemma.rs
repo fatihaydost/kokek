@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use crate::automaton::Analiz;
 use crate::disambig::{Cumle, Model, ozellikler_lemma};
-use crate::lexicon::HizliMap;
+use crate::lexicon::LexiconView;
 
 /// Gömülü UD lemma modeli (`data/lemma.bin`, CC BY-SA 4.0).
 pub(crate) fn lemma_modeli() -> &'static Model {
@@ -16,10 +16,10 @@ pub(crate) fn lemma_modeli() -> &'static Model {
 pub(crate) fn cumle_lemma(
     kelimeler: &[&str],
     adaylar: Vec<Vec<Analiz>>,
-    ek_sozluk: Option<&HizliMap<u64, u32>>,
+    lex: LexiconView<'_>,
 ) -> Vec<Option<Analiz>> {
     let mut c = Cumle::new(kelimeler);
-    c.turleri_kur_ek(&adaylar, ek_sozluk);
+    c.turleri_kur_sozluk(&adaylar, lex);
     let secilen = lemma_modeli().sec_ile(&c, &adaylar, ozellikler_lemma);
     adaylar
         .into_iter()

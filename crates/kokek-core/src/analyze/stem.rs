@@ -1,9 +1,7 @@
-//! Derivation-preserving canonical stemming (`Analiz::govde`).
-
-use std::sync::OnceLock;
+//! Derivation-preserving canonical stemming (`Analiz::govde`) backed by zero-copy `KKL1`.
 
 use crate::automaton::{Analiz, Ek};
-use crate::lexicon::{FiilGovde, HizliMap, Sozluk, Tur};
+use crate::lexicon::{CompiledLexicon, Tur};
 use crate::phonology::unlu_mu;
 
 /// Arama ve gövdelemede korunan sözlüksel yapım ekleri.
@@ -18,45 +16,14 @@ fn sozluksel_yapim_mi(kimlik: &str, onceki_ekler: &[Ek]) -> bool {
     }
 }
 
-struct GovdeTabanBilgi {
-    bilesik_kok: Option<Box<str>>,
-    unlu_govde: Option<Box<str>>,
-}
-
-/// Gömülü sözlükteki köklerden yalnızca yapım eki önünde gövdesi değişen küçük alt kümeyi
-/// ilk `Analiz::govde` çağrısında tek seferlik indeksler (`Analiz` alanlarını ve `PartialEq`'i bozmaz).
-fn govde_taban_haritasi() -> &'static HizliMap<(String, Tur), GovdeTabanBilgi> {
-    static HARITA: OnceLock<HizliMap<(String, Tur), GovdeTabanBilgi>> = OnceLock::new();
-    HARITA.get_or_init(|| {
-        let sozluk = Sozluk::yukle();
-        let mut unlu_govdeler: Vec<Option<String>> = vec![None; sozluk.kokler.len()];
-        for (yuzey, gs) in &sozluk.govdeler {
-            for g in gs {
-                if g.unlu_ister == Some(true) && !matches!(g.fiil, FiilGovde::DusmeDegisik) {
-                    unlu_govdeler[g.kok] = Some(yuzey.clone());
-                }
-            }
-        }
-        let mut harita = HizliMap::default();
-        for (idx, k) in sozluk.kokler.iter().enumerate() {
-            if k.bilesik_kok.is_some() || unlu_govdeler[idx].is_some() {
-                harita
-                    .entry((k.kok.clone(), k.tur))
-                    .or_insert_with(|| GovdeTabanBilgi {
-                        bilesik_kok: k.bilesik_kok.as_deref().map(Into::into),
-                        unlu_govde: unlu_govdeler[idx].as_deref().map(Into::into),
-                    });
-            }
-        }
-        harita
-    })
-}
-
 impl Analiz {
     /// Çekim eklerini soyup sözlüksel yapım eklerini kanonik biçimde koruyan gövde
     /// (`gözlüğüm` → `"gözlük"`, `kulaklığım` → `"kulaklık"`, `okuyucular` → `"okuyucu"`,
     /// `önemlidir` → `"önemli"`, `temizleşti` → `"temizleş"`, `kitaplarımızdan` → `"kitap"`,
     /// `okuyamadım` → `"oku"`).
+    ///
+    /// Ön-derlenmiş sıfır-kopya `KKL1` sözlüğünden (`CompiledLexicon::embedded()`) veya
+    /// çalışma zamanı ek sözlüğünden (`stem_override`) doğrudan okur (sıfır `.dict` ayrıştırması).
     pub fn govde(&self) -> String {
         let son_yapim = self
             .ekler
@@ -77,10 +44,20 @@ impl Analiz {
             && ilk_acik.yuzey.starts_with('y')
         {
             if self.kok == "de" { "di" } else { "yi" }
-        } else if let Some(bilgi) = govde_taban_haritasi().get(&(self.kok.clone(), self.tur)) {
-            if let Some(bk) = &bilgi.bilesik_kok {
+        } else if let Some(ov) = &self.stem_override {
+            if let Some(bk) = ov.0.as_deref() {
                 bk
-            } else if ilk_unlu && let Some(ug) = &bilgi.unlu_govde {
+            } else if ilk_unlu && let Some(ug) = ov.1.as_deref() {
+                ug
+            } else {
+                &self.kok
+            }
+        } else if let Some((bk, ug)) =
+            CompiledLexicon::embedded().stem_base_override(&self.kok, self.tur)
+        {
+            if let Some(bk) = bk {
+                bk
+            } else if ilk_unlu && let Some(ug) = ug {
                 ug
             } else {
                 &self.kok

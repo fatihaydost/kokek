@@ -1,10 +1,8 @@
 //! Ham metni kelimelere ve cümlelere böler. Kural tabanlı, dize ayırmaz (parçalar metinden dilim).
-//! Noktalı kısaltma listesi Zemberek-NLP'den (TDK kısaltmaları, bkz. NOTICE).
+//! Noktalı kısaltma listesi ön-derlenmiş sıfır-kopya `KKL1` sözlüğünden okunur (bkz. NOTICE).
 
-use std::collections::HashSet;
-use std::sync::OnceLock;
-
-use crate::phonology::{kesme_mi, kucult};
+use crate::lexicon::CompiledLexicon;
+use crate::phonology::kesme_mi;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParcaTuru {
@@ -72,60 +70,14 @@ impl<'a> ByteCharCursor<'a> {
     }
 }
 
-struct KisaltmaTablosu {
-    hepsi: HashSet<String>,
-    /// Küçük harfle yazıldığında gerçek Türkçe kelime ya da emir fiiliyle çakışanlar (`bul`, `öl`, `kim`…).
-    cakisan: HashSet<String>,
-}
-
-fn kisaltma_tablosu() -> &'static KisaltmaTablosu {
-    static TABLO: OnceLock<KisaltmaTablosu> = OnceLock::new();
-    TABLO.get_or_init(|| {
-        let hepsi: HashSet<String> =
-            include_str!("../../../../data/zemberek/noktali-kisaltmalar.txt")
-                .lines()
-                .filter(|s| !s.is_empty())
-                .map(kucult)
-                .collect();
-        let mut cakisan = HashSet::new();
-        for satir in include_str!("../../../../data/zemberek/master-dictionary.dict").lines() {
-            let s = satir.trim();
-            if s.is_empty() || s.starts_with('#') {
-                continue;
-            }
-            let (kelime, etiketler) = match s.find('[') {
-                Some(i) => (s[..i].trim(), &s[i + 1..]),
-                None => (s, ""),
-            };
-            if etiketler.contains("Abbrv")
-                || etiketler.contains("Prop")
-                || etiketler.contains("Punc")
-            {
-                continue;
-            }
-            let aday = if (etiketler.contains("Verb") || !etiketler.contains("P:"))
-                && (kelime.ends_with("mak") || kelime.ends_with("mek"))
-            {
-                kucult(&kelime[..kelime.len() - 3])
-            } else if kelime.chars().next().is_some_and(char::is_lowercase) {
-                kucult(kelime)
-            } else {
-                continue;
-            };
-            if aday.chars().count() > 1 && aday != "vs" && hepsi.contains(&aday) {
-                cakisan.insert(aday);
-            }
-        }
-        KisaltmaTablosu { hepsi, cakisan }
-    })
-}
-
+#[inline]
 fn kisaltma_mi(k: &str) -> bool {
-    kisaltma_tablosu().hepsi.contains(&kucult(k))
+    CompiledLexicon::embedded().is_abbreviation(k)
 }
 
+#[inline]
 fn cakisan_kisaltma_mi(k: &str) -> bool {
-    kisaltma_tablosu().cakisan.contains(&kucult(k))
+    CompiledLexicon::embedded().is_colliding_abbreviation(k)
 }
 
 /// `A.B.D`, `T.C`, `A.Ş`, `U.S` biçimindeki tek büyük harfli noktalı kısaltma gövdesi mi.

@@ -1,5 +1,7 @@
 //! Turkish case conversion, circumflex stripping, ASCII folding, and surface helpers.
 
+use std::borrow::Cow;
+
 /// Türkçe küçük harfe çevirir (I → ı, İ → i); şapkaları korur. Harf sayısı değişmez.
 pub fn kucult(s: &str) -> String {
     s.chars()
@@ -46,12 +48,18 @@ pub fn ascii_harf(c: char) -> char {
 
 /// Metni küçük harfe çevirip Türkçe özel ve şapkalı harfleri ASCII karşılıklarına katlar.
 pub fn ascii_katla(s: &str) -> String {
+    ascii_katla_cow(s).into_owned()
+}
+
+/// Öbek ayırmadan ASCII-katlanmış görünüm döndürür (zaten saf küçük ASCII ise ödünç verir).
+#[inline]
+pub(crate) fn ascii_katla_cow(s: &str) -> Cow<'_, str> {
     if s.bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
-    kucult(s).chars().map(ascii_harf).collect()
+    Cow::Owned(kucult(s).chars().map(ascii_harf).collect())
 }
 
 /// Esnek çözümleme için girdiyi küçültür: açıkça yazılmış Türkçe harfleri (`ç, ğ, ı, ö, ş, ü`)
