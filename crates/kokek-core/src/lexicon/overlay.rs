@@ -252,6 +252,33 @@ impl OverlayLexicon {
         self.roots.push(k);
     }
 
+    /// Visits every canonical `(KokRef, Option<vowel_stem>)` matching `root` in this overlay.
+    pub fn for_each_canonical_root<'a>(
+        &'a self,
+        root: &str,
+        mut visitor: impl FnMut(KokRef<'a>, Option<&'a str>),
+    ) {
+        let Some(recs) = self.stems.get(root) else {
+            return;
+        };
+        let mut seen: Vec<usize> = Vec::new();
+        for r in recs {
+            if seen.contains(&r.root_idx) {
+                continue;
+            }
+            if let Some(k) = self.roots.get(r.root_idx)
+                && k.kok == root
+            {
+                seen.push(r.root_idx);
+                let vstem = self
+                    .stem_bases
+                    .get(&(k.kok.clone(), k.tur))
+                    .and_then(|(_, v)| v.as_deref());
+                visitor(KokRef::from_kok(k, true), vstem);
+            }
+        }
+    }
+
     /// Visits every [`StemHitRef`] matching surface `stem` in this overlay.
     #[inline]
     pub fn for_each_stem<'a>(&'a self, stem: &str, mut visitor: impl FnMut(StemHitRef<'a>)) {

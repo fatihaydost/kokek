@@ -8,6 +8,7 @@ pub mod analyze;
 pub mod automaton;
 pub mod disambig;
 pub mod error;
+pub mod generate;
 pub mod lexicon;
 pub mod normalize;
 pub mod phonology;
@@ -27,9 +28,12 @@ pub use analyze::{
     Analiz, AnalysisMode, AnalyzerBuilder, CacheConfig, Cozumleyici, Ek, yedek_arama_kokleri,
     yedek_arama_koku,
 };
+pub use automaton::{EkId, MorphemeId};
 pub use disambig::{QuantizedModel, QuantizedUposModel};
 pub use error::{KokekError, Result};
+pub use generate::{ApostrophePolicy, SuffixSpec};
 pub use lexicon::{CompiledLexicon, OverlayLexicon};
+pub use phonology::{syllabify, syllabify_strict};
 #[cfg(feature = "ud")]
 pub use ud::Okuma;
-pub use ud::tur_uyumlu;
+pub use ud::{UdFeats, tur_uyumlu};

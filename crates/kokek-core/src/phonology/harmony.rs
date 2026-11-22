@@ -62,12 +62,152 @@ impl Baglam {
     }
 }
 
-/// Zemberek `TurkishSyllableExtractor.STRICT`: sondan hece hece ayırır; ayrılamazsa `false`
-/// (iki ünsüzle biten `kart`, başı iki ünsüz `tren`, `url`).
-pub(crate) fn hecelenir(k: &str) -> bool {
-    let h: Vec<char> = k.chars().collect();
-    let u = |i: usize| unlu_mu(h[i]);
-    let mut son = h.len();
+/// Heceleme için büyük/küçük ve şapkalı tüm Türkçe ünlü harflerini tanır.
+#[inline]
+fn hece_unlusu(c: char) -> bool {
+    matches!(
+        c,
+        'a' | 'e'
+            | 'ı'
+            | 'i'
+            | 'o'
+            | 'ö'
+            | 'u'
+            | 'ü'
+            | 'A'
+            | 'E'
+            | 'I'
+            | 'İ'
+            | 'O'
+            | 'Ö'
+            | 'U'
+            | 'Ü'
+            | 'â'
+            | 'î'
+            | 'û'
+            | 'Â'
+            | 'Î'
+            | 'Û'
+    )
+}
+
+#[inline]
+fn kucuk_unsuz(c: char) -> char {
+    match c {
+        'Ç' => 'ç',
+        'Ğ' => 'ğ',
+        'Ş' => 'ş',
+        'A'..='Z' => c.to_ascii_lowercase(),
+        _ => c,
+    }
+}
+
+/// Türkçe hece sonu ünsüz çifti mi (`türk-ler`, `kalp-ler`, `sert-lik`, `çift-çi`, `genç-lik`).
+#[inline]
+fn turkce_son_cift(a: char, b: char) -> bool {
+    matches!(
+        (kucuk_unsuz(a), kucuk_unsuz(b)),
+        (
+            'r',
+            'k' | 't' | 'p' | 's' | 'ş' | 'ç' | 'f' | 'm' | 'n' | 'z'
+        ) | ('l', 'k' | 't' | 'p' | 'f' | 'm' | 'ç' | 's')
+            | ('n', 'k' | 't' | 'ç' | 's' | 'z' | 'c')
+            | ('m', 'p')
+            | ('s', 't' | 'k')
+            | ('f', 't')
+            | ('ş', 't' | 'k')
+            | ('ç', 't')
+            | ('k', 's')
+            | ('p', 's')
+    )
+}
+
+/// Alıntı sözcüklerde 3+ ünsüzlü öbeklerde sağ heceye başlangıç olabilen ünsüz çiftleri
+/// (`e-lek-trik`, `kon-trol`, `sür-priz`, `ek-spres`).
+#[inline]
+fn alinti_bas_cift(a: char, b: char) -> bool {
+    matches!(
+        (kucuk_unsuz(a), kucuk_unsuz(b)),
+        ('t' | 'p' | 'b' | 'd' | 'f' | 'g' | 'k', 'r')
+            | ('p' | 'b' | 'f' | 'g' | 'k', 'l')
+            | ('s', 'p' | 't' | 'k' | 'f')
+    )
+}
+
+/// Zero-copy right-to-left Turkish syllable splitter returning `&str` slices directly into `word`
+/// (`"kitaplarımızdan"` → `["ki", "tap", "la", "rı", "mız", "dan"]`, `"elektrik"` →
+/// `["e", "lek", "trik"]`, `"türk"` → `["türk"]`).
+///
+/// Always preserves exact UTF-8 slices such that `syllabify(word).concat() == word` and never
+/// panics on arbitrary Unicode input.
+pub fn syllabify(word: &str) -> Vec<&str> {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let vowels: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &(_, c))| hece_unlusu(c).then_some(idx))
+        .collect();
+
+    if vowels.len() <= 1 {
+        return vec![word];
+    }
+
+    let mut bounds: Vec<usize> = Vec::with_capacity(vowels.len() + 1);
+    bounds.push(0);
+    for pair in vowels.windows(2) {
+        let v_prev = pair[0];
+        let v_next = pair[1];
+        let cons = v_next - v_prev - 1;
+        let split_char_idx = match cons {
+            0 => v_next,
+            1 | 2 => v_next - 1,
+            _ => {
+                let c_last = chars[v_next - 1].1;
+                let c_prev = chars[v_next - 2].1;
+                let c_prev2 = chars[v_next - 3].1;
+                let keep_two_onset = if kucuk_unsuz(c_last) == 'r' {
+                    alinti_bas_cift(c_prev, c_last)
+                } else {
+                    !turkce_son_cift(c_prev2, c_prev) && alinti_bas_cift(c_prev, c_last)
+                };
+                if keep_two_onset {
+                    v_next - 2
+                } else {
+                    v_next - 1
+                }
+            }
+        };
+        bounds.push(chars[split_char_idx].0);
+    }
+    bounds.push(word.len());
+
+    let mut out = Vec::with_capacity(vowels.len());
+    for win in bounds.windows(2) {
+        out.push(&word[win[0]..win[1]]);
+    }
+    out
+}
+
+/// Zero-copy strict Turkish syllabifier matching Zemberek `TurkishSyllableExtractor.STRICT`
+/// semantics (rejects coda clusters like `"kart"` and onset clusters like `"tren"`/`"url"`).
+pub fn syllabify_strict(word: &str) -> Option<Vec<&str>> {
+    if word.is_empty() {
+        return Some(Vec::new());
+    }
+    let chars: Vec<(usize, char)> = word.char_indices().collect();
+    let u = |i: usize| hece_unlusu(chars[i].1);
+    let byte_at = |i: usize| {
+        if i == chars.len() {
+            word.len()
+        } else {
+            chars[i].0
+        }
+    };
+    let mut rev_slices: Vec<&str> = Vec::new();
+    let mut son = chars.len();
     while son > 0 {
         let n = if u(son - 1) {
             if son == 1 || u(son - 2) {
@@ -80,24 +220,34 @@ pub(crate) fn hecelenir(k: &str) -> bool {
                 2
             }
         } else if son == 1 {
-            return false;
+            return None;
         } else if u(son - 2) {
             if son == 2 || u(son - 3) {
                 2
             } else if son == 3 || u(son - 4) {
                 3
             } else if son == 4 {
-                return false;
+                return None;
             } else {
                 3
             }
         } else {
             // STRICT: iki ünsüzle biten hece yok.
-            return false;
+            return None;
         };
-        son -= n;
+        let bas = son - n;
+        rev_slices.push(&word[byte_at(bas)..byte_at(son)]);
+        son = bas;
     }
-    true
+    rev_slices.reverse();
+    Some(rev_slices)
+}
+
+/// Zemberek `TurkishSyllableExtractor.STRICT`: sondan hece hece ayırır; ayrılamazsa `false`
+/// (iki ünsüzle biten `kart`, başı iki ünsüz `tren`, `url`).
+#[inline]
+pub(crate) fn hecelenir(k: &str) -> bool {
+    syllabify_strict(k).is_some()
 }
 
 /// Zemberek `PronunciationGuesser.guessForAbbreviation`: hecelenemeyen, kısa ya da iki ünsüzle
@@ -248,5 +398,38 @@ mod tests {
         assert_eq!(kisaltma_okunusu("url"), "urele");
         assert_eq!(kisaltma_okunusu("tübitak"), "tübitak");
         assert_eq!(kisaltma_okunusu("tbmm"), "tebememe");
+
+        // Zero-copy syllabify (spec §3.4 examples + edge cases)
+        assert_eq!(
+            syllabify("kitaplarımızdan"),
+            vec!["ki", "tap", "la", "rı", "mız", "dan"]
+        );
+        assert_eq!(syllabify("elektrik"), vec!["e", "lek", "trik"]);
+        assert_eq!(syllabify("türk"), vec!["türk"]);
+        assert_eq!(syllabify("türkçe"), vec!["türk", "çe"]);
+        assert_eq!(syllabify("türkler"), vec!["türk", "ler"]);
+        assert_eq!(syllabify("kalpler"), vec!["kalp", "ler"]);
+        assert_eq!(syllabify("kontrol"), vec!["kon", "trol"]);
+        assert_eq!(syllabify("istanbul"), vec!["is", "tan", "bul"]);
+        assert_eq!(syllabify("Ankara"), vec!["An", "ka", "ra"]);
+        assert_eq!(syllabify("kâğıt"), vec!["kâ", "ğıt"]);
+        assert_eq!(syllabify("saat"), vec!["sa", "at"]);
+        assert_eq!(syllabify("aile"), vec!["a", "i", "le"]);
+        assert_eq!(syllabify("tren"), vec!["tren"]);
+        assert_eq!(syllabify("kart"), vec!["kart"]);
+        assert_eq!(syllabify("tbmm"), vec!["tbmm"]);
+        assert!(syllabify("").is_empty());
+
+        // Strict Zemberek syllabifier
+        assert_eq!(syllabify_strict("kitap"), Some(vec!["ki", "tap"]));
+        assert_eq!(
+            syllabify_strict("kitaplarımızdan"),
+            Some(vec!["ki", "tap", "la", "rı", "mız", "dan"])
+        );
+        assert_eq!(syllabify_strict("tübitak"), Some(vec!["tü", "bi", "tak"]));
+        assert_eq!(syllabify_strict("kart"), None);
+        assert_eq!(syllabify_strict("tren"), None);
+        assert_eq!(syllabify_strict("url"), None);
+        assert_eq!(syllabify_strict(""), Some(Vec::new()));
     }
 }

@@ -1,11 +1,13 @@
 //! Universal Dependencies (UD) helpers: rule-based POS compatibility and lemma candidate generation
 //! (always compiled, zero weights), plus `#[cfg(feature = "ud")]` lemma and UPOS inference.
 
+pub mod feats;
 #[cfg(feature = "ud")]
 pub mod lemma;
 #[cfg(feature = "ud")]
 pub mod upos;
 
+pub use feats::UdFeats;
 #[cfg(feature = "ud")]
 pub use upos::Okuma;
 
@@ -14,7 +16,7 @@ use crate::lexicon::Tur;
 use crate::phonology::{harf_arasi_tiresiz, kesme_mi, kucult, sapkasiz};
 
 /// UD ağaç bankalarında temel sayıya indirgenen sözlükleşmiş sıra ve üleştirme sayıları.
-fn sayi_temel_koku(kok: &str) -> Option<(&'static str, &'static str, &'static str)> {
+pub(crate) fn sayi_temel_koku(kok: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match kok {
         "sıfırıncı" => ("sıfır", "Ord", "ıncı"),
         "birinci" => ("bir", "Ord", "inci"),

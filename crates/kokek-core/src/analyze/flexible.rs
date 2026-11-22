@@ -7,6 +7,7 @@ use crate::disambig::{Cumle, yuzey_w_w3};
 use crate::lexicon::Tur;
 use crate::normalize::{adaylardan_yuzey, analiz_yuzeyi};
 use crate::phonology::{ascii_katlanabilir_mi, cumle_turkce_harfli, kesme_mi, sapkali_mi};
+use crate::tokenize::{ParcaTuru, cumle_parcalari};
 
 use super::Cozumleyici;
 
@@ -331,5 +332,82 @@ impl Cozumleyici {
         }
 
         (adaylar, yuzeyler, onarildi, secilen)
+    }
+
+    /// Restores missing Turkish diacritics (`ç, ğ, ı, İ, ö, ş, ü`) across arbitrary text via
+    /// two-pass Viterbi surface disambiguation, preserving exact original casing, apostrophes,
+    /// hyphens, dotted abbreviations, addresses/URLs, whitespace, and punctuation verbatim.
+    pub fn restore_diacritics(&self, text: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut out = String::with_capacity(text.len() + text.len() / 8);
+        let mut cursor = 0usize;
+
+        for (_sentence, spans) in cumle_parcalari(text) {
+            let tokens: Vec<&str> = spans.iter().map(|p| p.metin).collect();
+            let (_adaylar, yuzeyler, onarildi, _secilen) =
+                self.esnek_cumle_coz(&tokens, DELTA_ASCII);
+
+            for (span, (yuzey, &onar)) in spans.iter().zip(yuzeyler.iter().zip(&onarildi)) {
+                if span.bas >= cursor
+                    && let Some(gap) = text.get(cursor..span.bas)
+                {
+                    out.push_str(gap);
+                }
+                if onar && matches!(span.tur, ParcaTuru::Kelime | ParcaTuru::Sayi) {
+                    out.push_str(yuzey.as_ref());
+                } else {
+                    out.push_str(span.metin);
+                }
+                cursor = span.son;
+            }
+        }
+
+        if let Some(tail) = text.get(cursor..) {
+            out.push_str(tail);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use crate::Cozumleyici;
+
+    #[test]
+    fn restore_diacritics_spec_examples_and_verbatim_preservation() {
+        let c = Cozumleyici::new();
+
+        // Core §3.4 spec example
+        assert_eq!(
+            c.restore_diacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+            "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+        );
+
+        // Multi-sentence, arbitrary whitespace/newlines, URLs/emails/mentions, numbers, casing
+        assert_eq!(
+            c.restore_diacritics(
+                "  Turkiye'den  yeni gozluk aldi!\n\t1923'un onemi: https://ornek.tr/sirket a@b.co #gundem  "
+            ),
+            "  Türkiye'den  yeni gözlük aldı!\n\t1923'ün önemi: https://ornek.tr/sirket a@b.co #gundem  "
+        );
+
+        // Dotted abbreviation + apostrophe + ALL CAPS casing preserved
+        assert_eq!(c.restore_diacritics("I.T.U.'den"), "İ.T.Ü.'den");
+        assert_eq!(c.restore_diacritics("TURKIYE'DEN"), "TÜRKİYE'DEN");
+        assert_eq!(
+            c.restore_diacritics("Dr. Ayse yeni gozluk aldi."),
+            "Dr. Ayşe yeni gözlük aldı."
+        );
+
+        // Clean Turkish input stays verbatim
+        let clean = "İstanbul'da 1923'te güzel bir gün geçti.";
+        assert_eq!(c.restore_diacritics(clean), clean);
+
+        // Empty & whitespace-only inputs
+        assert_eq!(c.restore_diacritics(""), "");
+        assert_eq!(c.restore_diacritics("   \n\t  "), "   \n\t  ");
     }
 }

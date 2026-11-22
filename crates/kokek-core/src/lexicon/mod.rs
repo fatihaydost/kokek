@@ -436,14 +436,14 @@ pub(crate) fn parse_dict_line_strict(line: usize, s: &str) -> Result<Option<Kok>
     parse_dict_line_impl(line, s, true)
 }
 
-pub(super) fn satir(s: &str) -> Option<Kok> {
+pub(crate) fn satir(s: &str) -> Option<Kok> {
     parse_dict_line_impl(0, s, false).ok().flatten()
 }
 
 /// Zemberek `specialRoots` içindeki son ünlüsü düşen kökler.
-pub(super) fn son_unlu_duser(k: &Kok) -> bool {
+pub(crate) fn son_unlu_duser_ref(kok: &str, tur: Tur) -> bool {
     matches!(
-        (k.kok.as_str(), k.tur),
+        (kok, tur),
         ("içeri", Tur::Isim | Tur::Sifat)
             | ("dışarı", Tur::Isim | Tur::Sifat | Tur::Edat)
             | ("yukarı", Tur::Isim | Tur::Sifat)
@@ -452,9 +452,14 @@ pub(super) fn son_unlu_duser(k: &Kok) -> bool {
     )
 }
 
+/// Zemberek `specialRoots` içindeki son ünlüsü düşen kökler.
+pub(super) fn son_unlu_duser(k: &Kok) -> bool {
+    son_unlu_duser_ref(&k.kok, k.tur)
+}
+
 /// Fiilin gövdeleri: (yüzey, ünlü ister mi, başlangıç). Zemberek `handleSpecialRoots` ve
 /// `generateModifiedRootNodes` (Voicing, LastVowelDrop, ProgressiveVowelDrop).
-pub(super) fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
+pub(crate) fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> {
     match k.kok.as_str() {
         "de" | "ye" => {
             let d = if k.kok == "de" { "di" } else { "yi" };
@@ -502,7 +507,7 @@ pub(super) fn fiil_govdeleri(k: &Kok) -> Vec<(String, Option<bool>, FiilGovde)> 
 }
 
 /// Ünlüyle başlayan ekten önceki gövde (kitap → kitab, burun → burn, hak → hakk).
-pub(super) fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
+pub(crate) fn degisik_govde(kok: &str, oz: &Oznitelik) -> Option<String> {
     if !(oz.yumusama || oz.dusme || oz.ikizlesme) {
         return None;
     }

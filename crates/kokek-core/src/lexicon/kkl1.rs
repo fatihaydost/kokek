@@ -1725,6 +1725,29 @@ impl CompiledLexicon {
         self.lookup_abbreviation(word) == Some(true)
     }
 
+    /// Visits every canonical `(KokRef, Option<vowel_stem>)` matching `root` in canonical
+    /// dictionary order (zero extra `KKL1` reverse tables needed for `generate()`).
+    pub fn for_each_canonical_root<'a>(
+        &'a self,
+        root: &str,
+        mut visitor: impl FnMut(KokRef<'a>, Option<&'a str>),
+    ) {
+        let Some(sid) = self.get_stem_id(root) else {
+            return;
+        };
+        let Some(surf) = self.stem_str(sid) else {
+            return;
+        };
+        for rec in self.stem_records(sid) {
+            if rec.is_canonical_root() {
+                let rid = rec.root_id();
+                if let Some(kok) = self.root_ref_with_stem_hint(rid, sid, surf) {
+                    visitor(kok, self.root_vowel_stem(rid));
+                }
+            }
+        }
+    }
+
     /// Returns `true` iff `word` matches a verified non-proper-noun, non-abbreviation root in `G`.
     #[inline]
     pub fn has_lowercase_word(&self, word: &str) -> bool {
@@ -1799,6 +1822,19 @@ impl<'a> LexiconView<'a> {
     #[inline]
     pub fn root_count(&self) -> usize {
         self.base.root_count() + self.overlay.map_or(0, OverlayLexicon::root_count)
+    }
+
+    /// Visits every canonical `(KokRef, Option<vowel_stem>)` matching `root` across `base` and `overlay`.
+    #[inline]
+    pub fn for_each_canonical_root(
+        &self,
+        root: &str,
+        mut visitor: impl FnMut(KokRef<'a>, Option<&'a str>),
+    ) {
+        self.base.for_each_canonical_root(root, &mut visitor);
+        if let Some(ov) = self.overlay {
+            ov.for_each_canonical_root(root, &mut visitor);
+        }
     }
 
     /// Visits all matching surface stems across `base` and `overlay` (zero allocations).

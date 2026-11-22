@@ -3,6 +3,7 @@
 
 pub mod builder;
 pub mod cache;
+pub mod compound;
 pub mod fallback;
 pub mod flexible;
 pub(crate) mod policy;
@@ -18,11 +19,13 @@ pub use fallback::{yedek_arama_kokleri, yedek_arama_koku};
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use crate::automaton::EkId;
 #[cfg(feature = "ud")]
 use crate::disambig::UposModelSource;
 use crate::disambig::{Cumle, ModelSource, secim_modeli};
 use crate::error::Result;
-use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon};
+use crate::generate::{SuffixSpec, attach_suffix, generate_forms};
+use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon, Tur};
 use crate::tokenize::{ParcaTuru, cumle_parcalari};
 #[cfg(feature = "ud")]
 use crate::ud::Okuma;
@@ -290,6 +293,21 @@ impl Cozumleyici {
             .next()
             .flatten()
             .map_or_else(|| yedek_arama_koku(kelime), |a| a.govde())
+    }
+
+    /// Generates all grammatically valid surface realizations of `(root, pos)` inflected or
+    /// derived with `morphemes`, verified by the exact same CSR automaton and phonology rules
+    /// used by `cozumle()`.
+    pub fn generate(&self, root: &str, pos: Tur, morphemes: &[EkId]) -> Result<Vec<String>> {
+        generate_forms(self.lexicon_view(), root, pos, morphemes)
+    }
+
+    /// Smart Turkish dynamic suffixer for numerals (`1923'te`, `5.'si`), abbreviations
+    /// (`TBMM'ye`, `ABD'de`, `BJK'ya`, `T.C.'nin`), proper nouns (`Tokat'a`, `İkbal'e`,
+    /// `Kemal'de`), common words (`saatte`, `kalbi`, `anasınıfında`, `suyun`), and OOV words
+    /// (`finteği`), respecting [`crate::generate::ApostrophePolicy`].
+    pub fn attach(&self, word: &str, spec: &SuffixSpec<'_>) -> String {
+        attach_suffix(self.lexicon_view(), word, spec)
     }
 
     fn arama_terimleri(

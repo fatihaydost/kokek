@@ -4,6 +4,38 @@ use super::case::ascii_harf;
 use super::harmony::{Baglam, kalin_mi, sert_mi, unlu_mu, yuvarlak_mi};
 use super::inline_str::InlineStr24;
 
+/// Forward boundary constraint imposed on the next emitted surface character (from stem
+/// `unlu_ister` or suffix template `~` / `!` markers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NextCharConstraint {
+    /// Next emitted character MUST be a Turkish vowel (and word cannot end here).
+    RequiresVowel,
+    /// Next emitted character MUST NOT be a Turkish vowel (word MAY end here).
+    ForbidsVowel,
+}
+
+/// Realizes `kalip` forward from phonological context `b` into stack-allocated [`InlineStr24`],
+/// returning `(surface, next_context, trailing_constraint)` with zero heap allocations.
+#[inline]
+pub(crate) fn realize_pattern(
+    kalip: &str,
+    b: Baglam,
+) -> Option<(InlineStr24, Baglam, Option<NextCharConstraint>)> {
+    if kalip.is_empty() {
+        return Some((InlineStr24::EMPTY, b, None));
+    }
+    let mut out = InlineStr24::EMPTY;
+    let b2 = harf_harf(kalip, b, |c| out.push(c))?;
+    let constraint = if kalip.contains('!') {
+        Some(NextCharConstraint::RequiresVowel)
+    } else if kalip.contains('~') {
+        Some(NextCharConstraint::ForbidsVowel)
+    } else {
+        None
+    };
+    Some((out, b2, constraint))
+}
+
 /// Ek kalıbını yüzeye döker.
 ///
 /// Kalıp harfleri: `A` → a/e, `I` → ı/i/u/ü, `D` → d/t, `C` → c/ç.

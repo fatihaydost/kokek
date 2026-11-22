@@ -2,7 +2,9 @@
 //! over zero-copy [`LexiconView`].
 
 use crate::automaton::{
-    Analiz, Durum, Ek, Gecis, Gecmis, I_ADJ, baslangic_ref, bitebilir, gecis_ilerlet, gecisler_ref,
+    Analiz, Durum, Ek, EkId, baslangic_ref,
+    guards::{GuardId, History, eval_guard},
+    table::{PAT_EMPTY, state_edges, state_meta},
 };
 use crate::lexicon::{FiilGovde, Kok, KokRef, LexiconView, Tur, kisaltma, ozel_isim};
 use crate::phonology::{Baglam, harf_arasi_tiresiz, kesme_mi, sayi_okunusu, unlu_mu};
@@ -198,8 +200,7 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
     let kelime = kelime_cow.as_ref();
     let custom_lex = lex.overlay.is_some() || lex.base.base_id() != 1;
     let mut sonuc: Vec<Analiz> = Vec::new();
-    let mut havuz: Vec<Vec<Gecis>> = Vec::new();
-    let mut yol: Vec<(&'static str, <P as MatchPolicy<'_>>::Surface)> = Vec::new();
+    let mut yol: Vec<(EkId, <P as MatchPolicy<'_>>::Surface)> = Vec::new();
 
     P::for_each_prefix_hit(lex, kelime, son_sapka, gecici, |g, kalan| {
         let kok = g.kok;
@@ -235,15 +236,8 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
         }
         yol.clear();
         let d0 = baslangic_ref(kok, g.degisik_zamir, g.bilesik_govde, g.fiil);
-        let h = Gecmis {
-            bos: true,
-            grup_bos: true,
-            sifatli: kok.tur == Tur::Sifat,
-            icerir: if kok.tur == Tur::Sifat { I_ADJ } else { 0 },
-            bilesik_govde: g.bilesik_govde,
-            ..Gecmis::default()
-        };
-        dfs::<P, _>(d0, kok, b, h, kalan, &mut yol, &mut havuz, &mut |ekler| {
+        let h = History::for_root(kok, g.bilesik_govde, unlu_mu(b.son));
+        dfs::<P, _>(d0, kok, b, h, kalan, &mut yol, &mut |ekler| {
             let stem_override = if custom_lex && !ekler.is_empty() {
                 lex.stem_base_override(kok.kok, kok.tur)
                     .map(|(bk, ug)| Box::new((bk.map(Into::into), ug.map(Into::into))))
@@ -257,7 +251,7 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
                 ekler: ekler
                     .iter()
                     .map(|&(kimlik, yuzey)| Ek {
-                        kimlik,
+                        kimlik: kimlik.as_str(),
                         yuzey: P::materialize(yuzey),
                     })
                     .collect(),
@@ -276,80 +270,54 @@ fn dfs<'w, P, F>(
     d: Durum,
     kok: KokRef<'_>,
     b: Baglam,
-    h: Gecmis,
+    h: History,
     kalan: &'w str,
-    yol: &mut Vec<(&'static str, P::Surface)>,
-    havuz: &mut Vec<Vec<Gecis>>,
+    yol: &mut Vec<(EkId, P::Surface)>,
     bulundu: &mut F,
 ) where
     P: MatchPolicy<'w>,
-    F: FnMut(&[(&'static str, P::Surface)]),
+    F: FnMut(&[(EkId, P::Surface)]),
 {
-    if kalan.is_empty() && bitebilir(d) {
+    if kalan.is_empty() && state_meta(d).is_terminal() {
         bulundu(yol);
     }
     if yol.len() >= AZAMI_EK_DERINLIGI {
         return;
     }
-    let son_ek = yol.last().map_or("", |e| e.0);
-    let fiil = if h.fiilde {
-        &yol[h.fiil_bas..]
-    } else {
-        &[][..]
-    };
-    let h_simdi = Gecmis {
-        son_rel: son_ek == "Rel",
-        son_unlu: unlu_mu(b.son),
-        son_ek,
-        kuyruk: !kalan.is_empty(),
-        kopula_yasak: fiil.iter().any(|e| matches!(e.0, "Past" | "Cond" | "Cop")),
-        rivayet: fiil
-            .iter()
-            .rev()
-            .find(|e| matches!(e.0, "Past" | "Narr" | "Cond"))
-            .is_some_and(|e| e.0 == "Narr"),
-        ..h
-    };
-    let mut gs = havuz.pop().unwrap_or_default();
-    gecisler_ref(d, kok, h_simdi, &mut gs);
+    let has_tail = !kalan.is_empty();
     let eleme = P::prefilter(b, kalan);
-    for &(kimlik, kalip, sonraki) in &gs {
-        // Önce yüzey: geçişlerin çoğu ilk harfte düşer, geçmişi boşuna kurmayalım.
-        let eslesen = if kalip.is_empty() {
-            None
-        } else if !P::prefilter_allows(eleme, kalip) {
+    for &edge in state_edges(d) {
+        if edge.requires_tail() && !has_tail {
             continue;
+        }
+        let kalip = edge.pattern();
+        // Önce yüzey ön elemesi: geçişlerin çoğu tek bayt kontrolünde düşer, guard'a gerek kalmaz.
+        if edge.pattern_id != PAT_EMPTY && !P::prefilter_allows(eleme, kalip) {
+            continue;
+        }
+        if edge.guard != GuardId::Always && !eval_guard(edge.guard, kok, h) {
+            continue;
+        }
+        let eslesen = if edge.pattern_id == PAT_EMPTY {
+            None
         } else {
             match P::match_pattern(kalip, b, kalan) {
                 Some(x) => Some(x),
                 None => continue,
             }
         };
-        let (sonraki_h, turetme) = gecis_ilerlet(d, sonraki, kimlik, kalip, h, son_ek, yol.len());
+        let is_deriv = edge.is_derivation();
+        let next_h = h.step(d, edge.next, edge.morpheme, edge.is_caus_t(), is_deriv);
         match eslesen {
             None | Some((0, _, _)) => {
-                dfs::<P, F>(sonraki, kok, b, sonraki_h, kalan, yol, havuz, bulundu);
+                dfs::<P, F>(edge.next, kok, b, next_h, kalan, yol, bulundu);
             }
             Some((bayt, b2, yuzey)) => {
-                yol.push((kimlik, yuzey));
-                let sonraki_h = Gecmis {
-                    bos: false,
-                    grup_bos: turetme,
-                    ..sonraki_h
-                };
-                dfs::<P, F>(
-                    sonraki,
-                    kok,
-                    b2,
-                    sonraki_h,
-                    &kalan[bayt..],
-                    yol,
-                    havuz,
-                    bulundu,
-                );
+                yol.push((edge.morpheme, yuzey));
+                let next_h = next_h.commit_surface(edge.morpheme, is_deriv, unlu_mu(b2.son));
+                dfs::<P, F>(edge.next, kok, b2, next_h, &kalan[bayt..], yol, bulundu);
                 yol.pop();
             }
         }
     }
-    havuz.push(gs);
 }
