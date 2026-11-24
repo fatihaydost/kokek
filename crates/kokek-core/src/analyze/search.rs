@@ -4,7 +4,7 @@
 use crate::automaton::{
     Analysis, Durum, Morpheme, MorphemeId, baslangic_ref,
     guards::{GuardId, History, eval_guard},
-    table::{PAT_EMPTY, state_edges, state_meta},
+    table::{PAT_EMPTY, state_active_edges, state_edges, state_meta},
 };
 use crate::lexicon::{FiilGovde, Kok, KokRef, LexiconView, kisaltma, ozel_isim};
 use crate::phonology::{Baglam, harf_arasi_tiresiz, kesme_mi, sayi_okunusu, unlu_mu};
@@ -77,12 +77,16 @@ fn analyze_lexicon<P: for<'w> MatchPolicy<'w>>(
     kelime: &str,
 ) -> Vec<Analysis> {
     let norm = P::normalize_input(kelime);
-    let Some((kesme_harf, (kesme_bayt, kesme_c))) = norm
+    let norm_s = norm.as_ref();
+    if !norm_s.as_bytes().iter().any(|&b| b == b'\'' || b == 0xE2) {
+        return search_word::<P>(lex, norm_s, None);
+    }
+    let Some((kesme_harf, (kesme_bayt, kesme_c))) = norm_s
         .char_indices()
         .enumerate()
         .find(|(_, (_, c))| kesme_mi(*c))
     else {
-        return search_word::<P>(lex, &norm, None);
+        return search_word::<P>(lex, norm_s, None);
     };
     // Zemberek analyzeWordsWithApostrophe: kesmeler silinip çözümlenir; isim olup ya
     // gövdesi kesmeden önceki parça olan ya da 3. tekil iyelik içeren okumalar kalır
@@ -204,9 +208,10 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
     let kelime = kelime_cow.as_ref();
     let custom_lex = lex.overlay.is_some() || lex.base.base_id() != 1;
     let mut sonuc: Vec<Analysis> = Vec::new();
-    let mut yol: Vec<(MorphemeId, <P as MatchPolicy<'_>>::Surface)> = Vec::new();
+    let mut yol: [(MorphemeId, <P as MatchPolicy<'_>>::Surface); AZAMI_EK_DERINLIGI] =
+        [(MorphemeId::Zero, P::EMPTY_SURFACE); AZAMI_EK_DERINLIGI];
 
-    P::for_each_prefix_hit(lex, kelime, son_sapka, gecici, |g, kalan| {
+    P::for_each_prefix_hit(lex, kelime, son_sapka, gecici, |g, kalan, ham_diff_rid| {
         let kok = g.kok;
         if let Some(ister) = g.unlu_ister {
             let ilk_unlu = kalan.chars().next().map(unlu_mu);
@@ -235,22 +240,45 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
         let Some(mut b) = Baglam::kokten(kaynak, kok.oz.ters_uyum) else {
             return;
         };
-        if g.unlu_ister == Some(true) || kok.okunus.is_none() {
+        if (g.unlu_ister == Some(true) || kok.okunus.is_none())
+            && !std::ptr::eq(g.yuzey, kaynak)
+            && g.yuzey != kaynak
+        {
             b.son = g.yuzey.chars().last().unwrap_or(b.son);
         }
-        yol.clear();
         let d0 = baslangic_ref(kok, g.degisik_zamir, g.bilesik_govde, g.fiil);
         let h = History::for_root(kok, g.bilesik_govde, unlu_mu(b.son));
-        dfs::<P, _>(d0, kok, b, h, kalan, &mut yol, &mut |ekler| {
+        let mut resolved_ham: Option<&str> = None;
+        dfs::<P, _>(d0, kok, b, h, kalan, &mut yol, 0, &mut |ekler| {
+            let ham = *resolved_ham.get_or_insert_with(|| match ham_diff_rid {
+                Some(rid) => lex.base.root_ham(rid).unwrap_or(kok.kok),
+                None => kok.ham,
+            });
+            let duplicate = sonuc.iter().any(|existing| {
+                existing.pos == kok.tur
+                    && existing.root == kok.kok
+                    && existing.dictionary_form == ham
+                    && existing.morphemes.len() == ekler.len()
+                    && existing
+                        .morphemes
+                        .iter()
+                        .zip(ekler)
+                        .all(|(m, &(id, yuzey))| {
+                            m.id == id && m.surface == P::surface_as_str(&yuzey)
+                        })
+            });
+            if duplicate {
+                return;
+            }
             let stem_override = if custom_lex && !ekler.is_empty() {
                 lex.stem_base_override(kok.kok, kok.tur)
                     .map(|(bk, ug)| Box::new((bk.map(Into::into), ug.map(Into::into))))
             } else {
                 None
             };
-            let a = Analysis {
+            sonuc.push(Analysis {
                 root: kok.kok.to_string(),
-                dictionary_form: kok.ham.to_string(),
+                dictionary_form: ham.to_string(),
                 pos: kok.tur,
                 morphemes: ekler
                     .iter()
@@ -260,10 +288,7 @@ fn search_word<P: for<'w> MatchPolicy<'w>>(
                     })
                     .collect(),
                 stem_override,
-            };
-            if !sonuc.contains(&a) {
-                sonuc.push(a);
-            }
+            });
         });
     });
     sonuc
@@ -276,27 +301,31 @@ fn dfs<'w, P, F>(
     b: Baglam,
     h: History,
     kalan: &'w str,
-    yol: &mut Vec<(MorphemeId, P::Surface)>,
+    yol: &mut [(MorphemeId, P::Surface); AZAMI_EK_DERINLIGI],
+    yol_len: usize,
     bulundu: &mut F,
 ) where
     P: MatchPolicy<'w>,
     F: FnMut(&[(MorphemeId, P::Surface)]),
 {
     if kalan.is_empty() && state_meta(d).is_terminal() {
-        bulundu(yol);
+        bulundu(&yol[..yol_len]);
     }
-    if yol.len() >= AZAMI_EK_DERINLIGI {
+    if yol_len >= AZAMI_EK_DERINLIGI {
         return;
     }
-    let has_tail = !kalan.is_empty();
     let eleme = P::prefilter(b, kalan);
-    for &edge in state_edges(d) {
-        if edge.requires_tail() && !has_tail {
-            continue;
-        }
-        let kalip = edge.pattern();
-        // Önce yüzey ön elemesi: geçişlerin çoğu tek bayt kontrolünde düşer, guard'a gerek kalmaz.
-        if edge.pattern_id != PAT_EMPTY && !P::prefilter_allows(eleme, kalip) {
+    let mut active = state_active_edges(d, eleme.after_vowel_idx, eleme.allowed);
+    if active == 0 {
+        return;
+    }
+    let edges = state_edges(d);
+    let kalan_len = kalan.len();
+    while active != 0 {
+        let idx = active.trailing_zeros() as usize;
+        active &= active - 1;
+        let edge = edges[idx];
+        if kalan_len < edge.min_bytes(eleme.after_vowel_idx) {
             continue;
         }
         if edge.guard != GuardId::Always && !eval_guard(edge.guard, kok, h) {
@@ -305,7 +334,7 @@ fn dfs<'w, P, F>(
         let eslesen = if edge.pattern_id == PAT_EMPTY {
             None
         } else {
-            match P::match_pattern(kalip, b, kalan) {
+            match P::match_pattern(edge.pattern(), b, kalan) {
                 Some(x) => Some(x),
                 None => continue,
             }
@@ -314,13 +343,21 @@ fn dfs<'w, P, F>(
         let next_h = h.step(d, edge.next, edge.morpheme, edge.is_caus_t(), is_deriv);
         match eslesen {
             None | Some((0, _, _)) => {
-                dfs::<P, F>(edge.next, kok, b, next_h, kalan, yol, bulundu);
+                dfs::<P, F>(edge.next, kok, b, next_h, kalan, yol, yol_len, bulundu);
             }
             Some((bayt, b2, yuzey)) => {
-                yol.push((edge.morpheme, yuzey));
+                yol[yol_len] = (edge.morpheme, yuzey);
                 let next_h = next_h.commit_surface(edge.morpheme, is_deriv, unlu_mu(b2.son));
-                dfs::<P, F>(edge.next, kok, b2, next_h, &kalan[bayt..], yol, bulundu);
-                yol.pop();
+                dfs::<P, F>(
+                    edge.next,
+                    kok,
+                    b2,
+                    next_h,
+                    &kalan[bayt..],
+                    yol,
+                    yol_len + 1,
+                    bulundu,
+                );
             }
         }
     }

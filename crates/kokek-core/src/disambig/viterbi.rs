@@ -2,12 +2,151 @@
 //! [`QuantizedModel`] (`KKM1`) and mutable training [`Model`] (`HashMap`) via a monomorphized
 //! `ScoreTable` trait (zero dynamic dispatch, integer `i32` inner loops for `I16Linear`).
 
-use crate::automaton::Analysis;
+use crate::automaton::{Analysis, MorphemeId};
+use crate::lexicon::{Pos, PronounKind, fx, tur_no};
 
 use super::context::{Cumle, KonumBaglami};
-use super::features::{BAS, OzellikFn, SecimAdayOzeti, h, ozellikler};
+use super::features::{BAS, EKSIZ, OzellikFn, h, ozellikler};
 use super::kkm1::{Kkm1ScalarReader, QuantType, QuantizedModel, RadixIndex};
 use super::model::Model;
+
+const CARPAN: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+/// Enum-based, precomputed-hash equivalent of `SecimAdayOzeti` (0 runtime morpheme string hashing
+/// and 0 string comparisons; bit-identical to `features::SecimAdayOzeti::cikar`).
+#[derive(Clone, Copy)]
+struct FastAdayOzeti {
+    t: u64,
+    r: u64,
+    son: u64,
+    dizi: u64,
+    st: u64,
+    cek: u64,
+    ek_say: u64,
+    son_yapim: u64,
+    tamlayan: u64,
+}
+
+impl FastAdayOzeti {
+    #[inline]
+    fn cikar(a: &Analysis) -> Self {
+        use MorphemeId::*;
+        let t = tur_no(a.pos);
+        let r = fx(&a.root);
+        let mut dizi = 0u64;
+        let mut st_pos = a.pos;
+        let mut cogul = 0u64;
+        let mut iyelik = 0u64;
+        let mut onceki = Zero;
+        let mut son_yapim = EKSIZ;
+        for e in &a.morphemes {
+            let id = e.id;
+            let h_id = id.fx_hash();
+            dizi = (dizi.rotate_left(5) ^ h_id).wrapping_mul(CARPAN);
+            if id.is_derivational() {
+                son_yapim = h_id;
+            }
+            match id {
+                Become | Acquire | Caus | Pass | Able | Unable | EverSince | Repeat | Almost
+                | Hastily | Stay | Start => {
+                    st_pos = Pos::Verb;
+                    cogul = 0;
+                    iyelik = 0;
+                }
+                Inf1 | Inf2 | Inf3 | ActOf | NotState | Ness | Dim | Agt => {
+                    st_pos = Pos::Noun;
+                    cogul = 0;
+                    iyelik = 0;
+                }
+                With | Without | FitFor | JustLike | Related | PastPart | FutPart | NarrPart
+                | AorPart | PresPart | FeelLike => {
+                    st_pos = Pos::Adjective;
+                    cogul = 0;
+                    iyelik = 0;
+                }
+                Rel => {
+                    st_pos = if onceki == Gen && !matches!(a.pos, Pos::Pronoun(_)) {
+                        Pos::Pronoun(PronounKind::Other)
+                    } else {
+                        Pos::Adjective
+                    };
+                    cogul = 0;
+                    iyelik = 0;
+                }
+                Ly
+                | While
+                | When
+                | SinceDoingSo
+                | ByDoingSo
+                | Adamantly
+                | AfterDoingSo
+                | WithoutBeingAbleToHaveDoneSo
+                | AsLongAs
+                | WithoutHavingDoneSo => {
+                    st_pos = Pos::Adverb;
+                    cogul = 0;
+                    iyelik = 0;
+                }
+                AsIf => {
+                    if st_pos != Pos::Adjective {
+                        st_pos = Pos::Adverb;
+                    }
+                    cogul = 0;
+                    iyelik = 0;
+                }
+                A3pl if st_pos != Pos::Verb => {
+                    if matches!(st_pos, Pos::Adjective | Pos::Numeral | Pos::Postposition) {
+                        st_pos = Pos::Noun;
+                    }
+                    cogul = 1;
+                }
+                P1sg => iyelik = 1,
+                P2sg => iyelik = 2,
+                P3sg => iyelik = 3,
+                P1pl => iyelik = 4,
+                P2pl => iyelik = 5,
+                P3pl => iyelik = 6,
+                Acc | Dat | Loc | Abl | Gen | Ins | Equ => {
+                    if matches!(st_pos, Pos::Adjective | Pos::Numeral | Pos::Postposition) {
+                        st_pos = Pos::Noun;
+                    }
+                }
+                _ => {}
+            }
+            onceki = id;
+        }
+        let st = tur_no(st_pos);
+        let cek = (cogul << 4) | iyelik;
+        let ek_say = a.morphemes.len().min(6) as u64;
+        let (son, son_id) = match a.morphemes.last() {
+            Some(e) => (e.id.fx_hash(), e.id),
+            None => (EKSIZ, Zero),
+        };
+        let tamlayan = if son_id == Gen && !matches!(a.root.as_str(), "ben" | "sen" | "biz" | "siz")
+        {
+            2
+        } else if matches!(a.pos, Pos::Noun | Pos::ProperNoun | Pos::Abbreviation)
+            && matches!(st, 1..=3)
+            && !matches!(iyelik, 1 | 2 | 4 | 5)
+            && !matches!(son_id, Acc | Dat | Loc | Abl | Gen | Ins | Equ)
+        {
+            1
+        } else {
+            0
+        };
+        FastAdayOzeti {
+            t,
+            r,
+            son,
+            dizi,
+            st,
+            cek,
+            ek_say,
+            son_yapim,
+            tamlayan,
+        }
+    }
+}
 
 /// Monomorphized weight-lookup & accumulation interface for Viterbi / greedy decoders.
 pub(crate) trait ScoreTable {
@@ -15,14 +154,17 @@ pub(crate) trait ScoreTable {
 
     fn acc_zero(&self) -> Self::Acc;
     fn acc_add(&self, acc: Self::Acc, key: u64) -> Self::Acc;
+    fn acc_add_slice(&self, mut acc: Self::Acc, keys: &[u64]) -> Self::Acc {
+        for &k in keys {
+            acc = self.acc_add(acc, k);
+        }
+        acc
+    }
     fn acc_finish(&self, acc: Self::Acc) -> f32;
 
     #[inline]
     fn score_slice(&self, features: &[u64]) -> f32 {
-        let mut acc = self.acc_zero();
-        for &k in features {
-            acc = self.acc_add(acc, k);
-        }
+        let acc = self.acc_add_slice(self.acc_zero(), features);
         self.acc_finish(acc)
     }
 }
@@ -67,6 +209,11 @@ impl ScoreTable for Kkm1I16<'_> {
     }
 
     #[inline(always)]
+    fn acc_add_slice(&self, acc: i32, keys: &[u64]) -> i32 {
+        acc + self.index.sum_quantized(keys)
+    }
+
+    #[inline(always)]
     fn acc_finish(&self, acc: i32) -> f32 {
         (acc as f32) * self.scale
     }
@@ -85,6 +232,11 @@ impl ScoreTable for EmptyTable {
 
     #[inline(always)]
     fn acc_add(&self, _acc: i32, _key: u64) -> i32 {
+        0
+    }
+
+    #[inline(always)]
+    fn acc_add_slice(&self, _acc: i32, _keys: &[u64]) -> i32 {
         0
     }
 
@@ -117,11 +269,12 @@ impl ScoreTable for Kkm1F32<'_> {
     }
 }
 
-fn geri_coz(
+fn geri_coz_duz(
     bitis: usize,
     bas: usize,
     dp: &[f32],
-    izler: &[Vec<usize>],
+    geri_iz: &[usize],
+    iz_bas: &[usize],
     cikti: &mut [Option<usize>],
 ) {
     if dp.is_empty() {
@@ -139,7 +292,7 @@ fn geri_coz(
     for j in (bas..bitis).rev() {
         cikti[j] = Some(k);
         if j > bas {
-            k = izler[j][k];
+            k = geri_iz[iz_bas[j] + k];
         }
     }
 }
@@ -151,41 +304,108 @@ fn tekli_skor<S: ScoreTable>(
     kb: &KonumBaglami,
     w: u64,
     w3: u64,
-    a: &SecimAdayOzeti,
+    a: &FastAdayOzeti,
 ) -> f32 {
     let (t, r, son, dizi, st, cek) = (a.t, a.r, a.son, a.dizi, a.st, a.cek);
-    let mut s = model.acc_zero();
-    s = model.acc_add(s, h(1, &[t]));
-    s = model.acc_add(s, h(2, &[r]));
-    s = model.acc_add(s, h(3, &[r, t]));
-    s = model.acc_add(s, h(4, &[dizi]));
-    s = model.acc_add(s, h(5, &[t, dizi]));
-    s = model.acc_add(s, h(6, &[son]));
-    s = model.acc_add(s, h(7, &[t, son]));
-    s = model.acc_add(s, h(8, &[t, a.ek_say]));
-    s = model.acc_add(s, h(9, &[w, r]));
-    s = model.acc_add(s, h(10, &[w, r, t]));
-    s = model.acc_add(s, h(11, &[w, t, st]));
-    s = model.acc_add(s, h(12, &[kb.buyuk, kb.ilk, t]));
-    s = model.acc_add(s, h(13, &[w3, t, son]));
-    s = model.acc_add(s, h(14, &[kb.p, t]));
-    s = model.acc_add(s, h(15, &[kb.p, r]));
-    s = model.acc_add(s, h(16, &[kb.p2, t, son]));
-    s = model.acc_add(s, h(17, &[kb.n, t]));
-    s = model.acc_add(s, h(18, &[kb.n3, t, son]));
-    s = model.acc_add(s, h(51, &[st, cek, son]));
-    s = model.acc_add(s, h(52, &[kb.buyuk, kb.ilk, st, cek, son]));
-    s = model.acc_add(s, h(55, &[kb.p2, st, cek, son]));
-    s = model.acc_add(s, h(56, &[kb.n2, st, cek, son]));
-    s = model.acc_add(s, h(58, &[kb.yuklem_mi, st, son]));
-    s = model.acc_add(s, h(68, &[kb.sag_ipucu, st, cek, son]));
-    s = model.acc_add(s, h(69, &[kb.sag_ipucu, t, a.son_yapim]));
+    let mut keys = [
+        h(1, &[t]),
+        h(2, &[r]),
+        h(3, &[r, t]),
+        h(4, &[dizi]),
+        h(5, &[t, dizi]),
+        h(6, &[son]),
+        h(7, &[t, son]),
+        h(8, &[t, a.ek_say]),
+        h(9, &[w, r]),
+        h(10, &[w, r, t]),
+        h(11, &[w, t, st]),
+        h(12, &[kb.buyuk, kb.ilk, t]),
+        h(13, &[w3, t, son]),
+        h(14, &[kb.p, t]),
+        h(15, &[kb.p, r]),
+        h(16, &[kb.p2, t, son]),
+        h(17, &[kb.n, t]),
+        h(18, &[kb.n3, t, son]),
+        h(51, &[st, cek, son]),
+        h(52, &[kb.buyuk, kb.ilk, st, cek, son]),
+        h(55, &[kb.p2, st, cek, son]),
+        h(56, &[kb.n2, st, cek, son]),
+        h(58, &[kb.yuklem_mi, st, son]),
+        h(68, &[kb.sag_ipucu, st, cek, son]),
+        h(69, &[kb.sag_ipucu, t, a.son_yapim]),
+        0,
+        0,
+    ];
     let (cogul, iyelik) = (cek >> 4, cek & 15);
-    if iyelik != 0 && kb.tam != 0 {
-        s = model.acc_add(s, h(63, &[kb.tam, iyelik]));
-        s = model.acc_add(s, h(64, &[kb.tam, cogul, iyelik]));
+    let len = if iyelik != 0 && kb.tam != 0 {
+        keys[25] = h(63, &[kb.tam, iyelik]);
+        keys[26] = h(64, &[kb.tam, cogul, iyelik]);
+        27
+    } else {
+        25
+    };
+    model.score_slice(&keys[..len])
+}
+
+/// Yalnız `ptam` (`0 | 1 | 2`) ve mevcut adaya bağlı geçiş özelliklerinin toplamı (m > 1 iken önbelleklenir).
+#[inline]
+fn gecis_ptam_acc<S: ScoreTable>(
+    model: &S,
+    kb: &KonumBaglami,
+    a: &FastAdayOzeti,
+    ptam: u64,
+) -> S::Acc {
+    let (son, st, cek) = (a.son, a.st, a.cek);
+    let mut keys = [
+        h(53, &[ptam, st, cek, son]),
+        h(54, &[kb.sonraki_fiil, ptam, st, cek, son]),
+        h(59, &[kb.ykisi, kb.yetken, ptam, cek, son]),
+        0,
+        0,
+        0,
+        0,
+    ];
+    let mut len = 3usize;
+    let iyelik = cek & 15;
+    if iyelik != 0 {
+        keys[len] = h(94, &[kb.tam, kb.oz, kb.ykisi, ptam, iyelik]);
+        len += 1;
+        if kb.oz != 0 {
+            keys[len] = h(65, &[kb.oz, ptam, iyelik]);
+            keys[len + 1] = h(66, &[kb.oz, kb.ykisi, ptam, iyelik]);
+            len += 2;
+        }
+        if kb.ykisi != 0 {
+            keys[len] = h(67, &[kb.ykisi, ptam, iyelik]);
+            len += 1;
+        }
     }
-    model.acc_finish(s)
+    model.acc_add_slice(model.acc_zero(), &keys[..len])
+}
+
+/// Önceki adayın `(t, son, r, st, cek)` alanlarına bağlı 8 geçiş özelliğini `base` üstüne ekler.
+#[inline]
+fn gecis_cift_skor<S: ScoreTable>(
+    model: &S,
+    a: &FastAdayOzeti,
+    onceki: Option<&FastAdayOzeti>,
+    base: S::Acc,
+) -> f32 {
+    let (pt, pson, pr, pst, pcek) = onceki.map_or((BAS, BAS, BAS, BAS, BAS), |o| {
+        (o.t, o.son, o.r, o.st, o.cek)
+    });
+    let (t, r, son, st, cek) = (a.t, a.r, a.son, a.st, a.cek);
+    let keys = [
+        h(19, &[pt, t]),
+        h(20, &[pt, pson, t, son]),
+        h(21, &[pr, r]),
+        h(57, &[pst, pson, pcek, st, cek, son]),
+        h(90, &[pst, st]),
+        h(91, &[pson, st]),
+        h(92, &[pst, cek, son]),
+        h(93, &[pson, cek]),
+    ];
+    model.acc_finish(model.acc_add_slice(base, &keys))
 }
 
 /// Yalnız önceki adaya (`onceki`) bağlı `ozellikler` geçiş puanı.
@@ -193,43 +413,18 @@ fn tekli_skor<S: ScoreTable>(
 fn gecis_skor<S: ScoreTable>(
     model: &S,
     kb: &KonumBaglami,
-    a: &SecimAdayOzeti,
-    onceki: Option<&SecimAdayOzeti>,
+    a: &FastAdayOzeti,
+    onceki: Option<&FastAdayOzeti>,
 ) -> f32 {
-    let (pt, pson, pr, pst, pcek, ptam) = onceki.map_or((BAS, BAS, BAS, BAS, BAS, 0), |o| {
-        (o.t, o.son, o.r, o.st, o.cek, o.tamlayan)
-    });
-    let (t, r, son, st, cek) = (a.t, a.r, a.son, a.st, a.cek);
-    let mut s = model.acc_zero();
-    s = model.acc_add(s, h(19, &[pt, t]));
-    s = model.acc_add(s, h(20, &[pt, pson, t, son]));
-    s = model.acc_add(s, h(21, &[pr, r]));
-    s = model.acc_add(s, h(53, &[ptam, st, cek, son]));
-    s = model.acc_add(s, h(54, &[kb.sonraki_fiil, ptam, st, cek, son]));
-    s = model.acc_add(s, h(57, &[pst, pson, pcek, st, cek, son]));
-    s = model.acc_add(s, h(59, &[kb.ykisi, kb.yetken, ptam, cek, son]));
-    s = model.acc_add(s, h(90, &[pst, st]));
-    s = model.acc_add(s, h(91, &[pson, st]));
-    s = model.acc_add(s, h(92, &[pst, cek, son]));
-    s = model.acc_add(s, h(93, &[pson, cek]));
-    let iyelik = cek & 15;
-    if iyelik != 0 {
-        s = model.acc_add(s, h(94, &[kb.tam, kb.oz, kb.ykisi, ptam, iyelik]));
-        if kb.oz != 0 {
-            s = model.acc_add(s, h(65, &[kb.oz, ptam, iyelik]));
-            s = model.acc_add(s, h(66, &[kb.oz, kb.ykisi, ptam, iyelik]));
-        }
-        if kb.ykisi != 0 {
-            s = model.acc_add(s, h(67, &[kb.ykisi, ptam, iyelik]));
-        }
-    }
-    model.acc_finish(s)
+    let ptam = onceki.map_or(0, |o| o.tamlayan);
+    let base = gecis_ptam_acc(model, kb, a, ptam);
+    gecis_cift_skor(model, a, onceki, base)
 }
 
-fn sec_viterbi_ic<S: ScoreTable>(
+fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
     model: &S,
     c: &Cumle,
-    adaylar: &[Vec<Analysis>],
+    adaylar: &[A],
     aday_w_w3: Option<&[Vec<(u64, u64)>]>,
     aday_ek_puan: Option<&[Vec<f32>]>,
 ) -> Vec<Option<usize>> {
@@ -237,31 +432,34 @@ fn sec_viterbi_ic<S: ScoreTable>(
     if n == 0 {
         return Vec::new();
     }
-    if !adaylar.iter().any(|a| a.len() > 1) {
+    if !adaylar.iter().any(|a| a.as_ref().len() > 1) {
         return adaylar
             .iter()
-            .map(|a| (!a.is_empty()).then_some(0))
+            .map(|a| (!a.as_ref().is_empty()).then_some(0))
             .collect();
     }
-    c.baglam_kur(adaylar);
+    c.baglam_kur_slice(adaylar);
 
     let mut secim = vec![None; n];
-    let mut geri_iz: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let toplam_aday: usize = adaylar.iter().map(|a| a.as_ref().len()).sum();
+    let mut geri_iz: Vec<usize> = Vec::with_capacity(toplam_aday);
+    let mut iz_bas: Vec<usize> = Vec::with_capacity(n);
     let mut dp_onceki: Vec<f32> = Vec::new();
     let mut dp_simdi: Vec<f32> = Vec::new();
-    let mut oz_onceki: Vec<SecimAdayOzeti> = Vec::new();
-    let mut oz_simdi: Vec<SecimAdayOzeti> = Vec::new();
+    let mut oz_onceki: Vec<FastAdayOzeti> = Vec::new();
+    let mut oz_simdi: Vec<FastAdayOzeti> = Vec::new();
     let mut zincir_bas: Option<usize> = None;
 
-    for (i, aday) in adaylar.iter().enumerate() {
+    for (i, aday_ref) in adaylar.iter().enumerate() {
+        let aday = aday_ref.as_ref();
         let k_say = aday.len();
+        iz_bas.push(geri_iz.len());
         if k_say == 0 {
             if let Some(bas) = zincir_bas.take() {
-                geri_coz(i, bas, &dp_onceki, &geri_iz, &mut secim);
+                geri_coz_duz(i, bas, &dp_onceki, &geri_iz, &iz_bas, &mut secim);
             }
             dp_onceki.clear();
             oz_onceki.clear();
-            geri_iz.push(Vec::new());
             continue;
         }
 
@@ -273,12 +471,15 @@ fn sec_viterbi_ic<S: ScoreTable>(
         // Darboğaz: önceki konum en fazla 1 adaylı ve bu konum 1 adaylıysa dallanma yok;
         // yalnız sonraki konum çok adaylıysa bu tek adayın özeti gerekecek.
         if m <= 1 && k_say == 1 {
-            geri_iz.push(vec![0]);
+            geri_iz.push(0);
             dp_onceki.clear();
             dp_onceki.push(0.0);
             oz_onceki.clear();
-            if adaylar.get(i + 1).is_some_and(|sonraki| sonraki.len() > 1) {
-                oz_onceki.push(SecimAdayOzeti::cikar(&aday[0]));
+            if adaylar
+                .get(i + 1)
+                .is_some_and(|sonraki| sonraki.as_ref().len() > 1)
+            {
+                oz_onceki.push(FastAdayOzeti::cikar(&aday[0]));
             }
             continue;
         }
@@ -295,12 +496,12 @@ fn sec_viterbi_ic<S: ScoreTable>(
         let aday_ek = |j: usize| -> f32 { ek_satir.and_then(|v| v.get(j)).copied().unwrap_or(0.0) };
 
         oz_simdi.clear();
-        oz_simdi.extend(aday.iter().map(SecimAdayOzeti::cikar));
+        oz_simdi.extend(aday.iter().map(FastAdayOzeti::cikar));
         dp_simdi.clear();
         dp_simdi.reserve(k_say);
 
         if m == 0 {
-            geri_iz.push(vec![0; k_say]);
+            geri_iz.resize(geri_iz.len() + k_say, 0);
             for (j, a_oz) in oz_simdi.iter().enumerate() {
                 let (w, w3) = aday_w(j);
                 dp_simdi.push(
@@ -311,11 +512,11 @@ fn sec_viterbi_ic<S: ScoreTable>(
             }
         } else if m == 1 {
             if oz_onceki.is_empty() {
-                oz_onceki.push(SecimAdayOzeti::cikar(&adaylar[i - 1][0]));
+                oz_onceki.push(FastAdayOzeti::cikar(&adaylar[i - 1].as_ref()[0]));
             }
             let p_oz = &oz_onceki[0];
             let taban = dp_onceki[0];
-            geri_iz.push(vec![0; k_say]);
+            geri_iz.resize(geri_iz.len() + k_say, 0);
             for (j, a_oz) in oz_simdi.iter().enumerate() {
                 let (w, w3) = aday_w(j);
                 dp_simdi.push(
@@ -327,36 +528,44 @@ fn sec_viterbi_ic<S: ScoreTable>(
             }
         } else if k_say == 1 {
             let a_oz = &oz_simdi[0];
+            let mut ptam_cache: [Option<S::Acc>; 3] = [None; 3];
             let mut en_p = 0usize;
             let mut en_s = f32::NEG_INFINITY;
             for (p, &p_skor) in dp_onceki.iter().enumerate() {
-                let s = p_skor + gecis_skor(model, &kb, a_oz, Some(&oz_onceki[p]));
+                let o = &oz_onceki[p];
+                let ptam_idx = o.tamlayan as usize;
+                let base = *ptam_cache[ptam_idx]
+                    .get_or_insert_with(|| gecis_ptam_acc(model, &kb, a_oz, o.tamlayan));
+                let s = p_skor + gecis_cift_skor(model, a_oz, Some(o), base);
                 if s > en_s {
                     en_s = s;
                     en_p = p;
                 }
             }
-            geri_iz.push(vec![en_p]);
+            geri_iz.push(en_p);
             // Tek düğüm darboğazından sonra göreli fark sıfırlanır.
             dp_simdi.push(0.0);
         } else {
-            let mut iz = Vec::with_capacity(k_say);
             for (j, a_oz) in oz_simdi.iter().enumerate() {
                 let (w, w3) = aday_w(j);
                 let tekli = tekli_skor(model, &kb, w, w3, a_oz) + aday_ek(j);
+                let mut ptam_cache: [Option<S::Acc>; 3] = [None; 3];
                 let mut en_p = 0usize;
                 let mut en_s = f32::NEG_INFINITY;
                 for (p, &p_skor) in dp_onceki.iter().enumerate() {
-                    let s = p_skor + gecis_skor(model, &kb, a_oz, Some(&oz_onceki[p]));
+                    let o = &oz_onceki[p];
+                    let ptam_idx = o.tamlayan as usize;
+                    let base = *ptam_cache[ptam_idx]
+                        .get_or_insert_with(|| gecis_ptam_acc(model, &kb, a_oz, o.tamlayan));
+                    let s = p_skor + gecis_cift_skor(model, a_oz, Some(o), base);
                     if s > en_s {
                         en_s = s;
                         en_p = p;
                     }
                 }
-                iz.push(en_p);
+                geri_iz.push(en_p);
                 dp_simdi.push(tekli + en_s);
             }
-            geri_iz.push(iz);
         }
 
         std::mem::swap(&mut dp_onceki, &mut dp_simdi);
@@ -364,7 +573,7 @@ fn sec_viterbi_ic<S: ScoreTable>(
     }
 
     if let Some(bas) = zincir_bas {
-        geri_coz(n, bas, &dp_onceki, &geri_iz, &mut secim);
+        geri_coz_duz(n, bas, &dp_onceki, &geri_iz, &iz_bas, &mut secim);
     }
     secim
 }
@@ -386,7 +595,9 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
             .collect();
     }
     let mut secim = vec![None; n];
-    let mut geri_iz: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let toplam_aday: usize = adaylar.iter().map(Vec::len).sum();
+    let mut geri_iz: Vec<usize> = Vec::with_capacity(toplam_aday);
+    let mut iz_bas: Vec<usize> = Vec::with_capacity(n);
     let mut dp_onceki: Vec<f32> = Vec::new();
     let mut dp_simdi: Vec<f32> = Vec::new();
     let mut f = Vec::new();
@@ -394,12 +605,12 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
 
     for (i, aday) in adaylar.iter().enumerate() {
         let k_say = aday.len();
+        iz_bas.push(geri_iz.len());
         if k_say == 0 {
             if let Some(bas) = zincir_bas.take() {
-                geri_coz(i, bas, &dp_onceki, &geri_iz, &mut secim);
+                geri_coz_duz(i, bas, &dp_onceki, &geri_iz, &iz_bas, &mut secim);
             }
             dp_onceki.clear();
-            geri_iz.push(Vec::new());
             continue;
         }
         let m = dp_onceki.len();
@@ -407,7 +618,7 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
             zincir_bas = Some(i);
         }
         if m <= 1 && k_say == 1 {
-            geri_iz.push(vec![0]);
+            geri_iz.push(0);
             dp_onceki.clear();
             dp_onceki.push(0.0);
             continue;
@@ -415,7 +626,7 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
         dp_simdi.clear();
         dp_simdi.reserve(k_say);
         if m == 0 {
-            geri_iz.push(vec![0; k_say]);
+            geri_iz.resize(geri_iz.len() + k_say, 0);
             for a in aday {
                 ozellik(c, i, a, None, &mut f);
                 dp_simdi.push(model.score_slice(&f));
@@ -423,13 +634,12 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
         } else if m == 1 {
             let onceki = Some(&adaylar[i - 1][0]);
             let taban = dp_onceki[0];
-            geri_iz.push(vec![0; k_say]);
+            geri_iz.resize(geri_iz.len() + k_say, 0);
             for a in aday {
                 ozellik(c, i, a, onceki, &mut f);
                 dp_simdi.push(taban + model.score_slice(&f));
             }
         } else {
-            let mut iz = Vec::with_capacity(k_say);
             for a in aday {
                 let mut en_p = 0usize;
                 let mut en_s = f32::NEG_INFINITY;
@@ -441,36 +651,36 @@ fn sec_viterbi_ile_ic<S: ScoreTable>(
                         en_p = p;
                     }
                 }
-                iz.push(en_p);
+                geri_iz.push(en_p);
                 dp_simdi.push(if k_say == 1 { 0.0 } else { en_s });
             }
-            geri_iz.push(iz);
         }
         std::mem::swap(&mut dp_onceki, &mut dp_simdi);
     }
 
     if let Some(bas) = zincir_bas {
-        geri_coz(n, bas, &dp_onceki, &geri_iz, &mut secim);
+        geri_coz_duz(n, bas, &dp_onceki, &geri_iz, &iz_bas, &mut secim);
     }
     secim
 }
 
-fn sec_acgozlu_ile_ic<S: ScoreTable>(
+fn sec_acgozlu_ile_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
     model: &S,
     c: &Cumle,
-    adaylar: &[Vec<Analysis>],
+    adaylar: &[A],
     ozellik: OzellikFn,
 ) -> Vec<Option<usize>> {
     let mut secim: Vec<Option<usize>> = Vec::with_capacity(adaylar.len());
     let mut f = Vec::new();
-    for (i, aday) in adaylar.iter().enumerate() {
+    for (i, aday_ref) in adaylar.iter().enumerate() {
+        let aday = aday_ref.as_ref();
         if aday.len() == 1 {
             secim.push(Some(0));
             continue;
         }
         let onceki = i
             .checked_sub(1)
-            .and_then(|j| secim[j].map(|s| &adaylar[j][s]));
+            .and_then(|j| secim[j].map(|s| &adaylar[j].as_ref()[s]));
         let mut en: Option<(usize, f32)> = None;
         for (k, a) in aday.iter().enumerate() {
             ozellik(c, i, a, onceki, &mut f);
@@ -569,11 +779,50 @@ impl QuantizedModel {
         self.sec_viterbi_dispatch(c, adaylar, Some(aday_w_w3), aday_ek_puan)
     }
 
+    /// `ozellikler` için tekli/geçiş ayrışımlı hızlı Exact Viterbi dizi çözümlemesi (`&[A]` genel).
     #[inline]
-    fn sec_viterbi_dispatch(
+    pub(crate) fn sec_viterbi_slice<A: AsRef<[Analysis]>>(
         &self,
         c: &Cumle,
-        adaylar: &[Vec<Analysis>],
+        adaylar: &[A],
+    ) -> Vec<Option<usize>> {
+        self.sec_viterbi_dispatch(c, adaylar, None, None)
+    }
+
+    /// Karşılaştırma ve ablasyon için soldan sağa açgözlü (greedy) seçim (`&[A]` genel).
+    #[inline]
+    pub(crate) fn sec_acgozlu_slice<A: AsRef<[Analysis]>>(
+        &self,
+        c: &Cumle,
+        adaylar: &[A],
+    ) -> Vec<Option<usize>> {
+        if adaylar.iter().any(|a| a.as_ref().len() > 1) {
+            c.baglam_kur_slice(adaylar);
+        }
+        let reader = self.as_reader();
+        match reader.header().quant_type {
+            QuantType::I16Linear => match reader.radix_index() {
+                Some(index) => {
+                    let tbl = Kkm1I16 {
+                        index,
+                        scale: reader.header().scale,
+                    };
+                    sec_acgozlu_ile_ic(&tbl, c, adaylar, ozellikler)
+                }
+                None => sec_acgozlu_ile_ic(&EmptyTable, c, adaylar, ozellikler),
+            },
+            QuantType::F32 => {
+                let tbl = Kkm1F32(reader);
+                sec_acgozlu_ile_ic(&tbl, c, adaylar, ozellikler)
+            }
+        }
+    }
+
+    #[inline]
+    fn sec_viterbi_dispatch<A: AsRef<[Analysis]>>(
+        &self,
+        c: &Cumle,
+        adaylar: &[A],
         aday_w_w3: Option<&[Vec<(u64, u64)>]>,
         aday_ek_puan: Option<&[Vec<f32>]>,
     ) -> Vec<Option<usize>> {
@@ -664,5 +913,69 @@ impl QuantizedModel {
                 sec_acgozlu_ile_ic(&tbl, c, adaylar, ozellik)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FastAdayOzeti;
+    use crate::Analyzer;
+    use crate::disambig::features::SecimAdayOzeti;
+
+    #[test]
+    fn fast_aday_ozeti_matches_secim_aday_ozeti_bit_for_bit() {
+        let c = Analyzer::new();
+        let kelimeler = [
+            "kitaplarımızdan",
+            "evdekiler",
+            "masanınkiler",
+            "gözlükçülerimizdenmiş",
+            "yapabildiğince",
+            "okuyamadım",
+            "eskimiş",
+            "geliyormuşsunuz",
+            "benimkini",
+            "onların",
+            "çocukçasına",
+            "güzelleştirebilecekmiş",
+            "Türkiye'den",
+            "1923'te",
+            "değilmiş",
+            "gibiydiler",
+        ];
+        let mut checked = 0usize;
+        for w in kelimeler {
+            for a in c.analyze(w) {
+                let fast = FastAdayOzeti::cikar(&a);
+                let orig = SecimAdayOzeti::cikar(&a);
+                assert_eq!(
+                    (
+                        fast.t,
+                        fast.r,
+                        fast.son,
+                        fast.dizi,
+                        fast.st,
+                        fast.cek,
+                        fast.ek_say,
+                        fast.son_yapim,
+                        fast.tamlayan
+                    ),
+                    (
+                        orig.t,
+                        orig.r,
+                        orig.son,
+                        orig.dizi,
+                        orig.st,
+                        orig.cek,
+                        orig.ek_say,
+                        orig.son_yapim,
+                        orig.tamlayan
+                    ),
+                    "FastAdayOzeti mismatch for {w}: {a:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 25);
     }
 }

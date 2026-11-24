@@ -682,7 +682,7 @@ impl History {
 ///
 /// Analysis-only `HAS_TAIL` pruning is intentionally separated into `Edge::flags`
 /// (`EDGE_ANALYZE_REQUIRES_TAIL`) so `generate()` can reinterpret it as `!remaining.is_empty()`.
-#[repr(u16)]
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuardId {
     Always = 0,

@@ -3,6 +3,8 @@
 //! Splits raw text into [`Span`] slices (`text`, byte `start`/`end`, [`SpanKind`]) backed by
 //! compiled `KKL1` abbreviation tables (see `NOTICE`).
 
+use std::cell::RefCell;
+
 use crate::lexicon::CompiledLexicon;
 use crate::phonology::kesme_mi;
 pub use crate::types::{Span, SpanKind};
@@ -70,38 +72,183 @@ fn cakisan_kisaltma_mi(k: &str) -> bool {
     CompiledLexicon::embedded().is_colliding_abbreviation(k)
 }
 
+#[inline(always)]
+fn tr_is_alphabetic(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphabetic()
+    } else {
+        matches!(
+            c,
+            'ç' | 'Ç'
+                | 'ğ'
+                | 'Ğ'
+                | 'ı'
+                | 'İ'
+                | 'ö'
+                | 'Ö'
+                | 'ş'
+                | 'Ş'
+                | 'ü'
+                | 'Ü'
+                | 'â'
+                | 'Â'
+                | 'î'
+                | 'Î'
+                | 'û'
+                | 'Û'
+        ) || c.is_alphabetic()
+    }
+}
+
+#[inline(always)]
+fn tr_is_alphanumeric(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric()
+    } else {
+        matches!(
+            c,
+            'ç' | 'Ç'
+                | 'ğ'
+                | 'Ğ'
+                | 'ı'
+                | 'İ'
+                | 'ö'
+                | 'Ö'
+                | 'ş'
+                | 'Ş'
+                | 'ü'
+                | 'Ü'
+                | 'â'
+                | 'Â'
+                | 'î'
+                | 'Î'
+                | 'û'
+                | 'Û'
+        ) || c.is_alphanumeric()
+    }
+}
+
+#[inline(always)]
+fn tr_is_uppercase(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_uppercase()
+    } else {
+        matches!(c, 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' | 'Â' | 'Î' | 'Û')
+            || (!matches!(c, 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'â' | 'î' | 'û')
+                && c.is_uppercase())
+    }
+}
+
+#[inline(always)]
+fn tr_is_lowercase(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_lowercase()
+    } else {
+        matches!(c, 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'â' | 'î' | 'û')
+            || (!matches!(c, 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' | 'Â' | 'Î' | 'Û')
+                && c.is_lowercase())
+    }
+}
+
+#[inline(always)]
+fn tr_is_whitespace(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_whitespace()
+    } else {
+        c.is_whitespace()
+    }
+}
+
 /// `A.B.D`, `T.C`, `A.Ş`, `U.S` biçimindeki tek büyük harfli noktalı kısaltma gövdesi mi.
 fn nokta_dizisi_mi(s: &str) -> bool {
     s.contains('.')
         && s.split('.')
-            .all(|p| p.chars().count() == 1 && p.chars().all(char::is_uppercase))
+            .all(|p| p.chars().count() == 1 && p.chars().all(tr_is_uppercase))
 }
 
 /// `i`'de başlayan boşluksuz öbek URL/e-posta ise bitiş konumu.
 fn adres_sonu(metin: &str, i: usize) -> Option<usize> {
     let kalan = &metin[i..];
-    let obek = kalan.split(char::is_whitespace).next()?;
+    let bytes = kalan.as_bytes();
+    let b0 = *bytes.first()?;
+    let obek_len = bytes
+        .iter()
+        .position(|&b| b.is_ascii_whitespace() || b >= 0x80)
+        .map_or(kalan.len(), |pos| {
+            if bytes[pos].is_ascii_whitespace() {
+                pos
+            } else {
+                kalan.find(char::is_whitespace).unwrap_or(kalan.len())
+            }
+        });
+    let obek = &kalan[..obek_len];
+    let maybe_url = matches!(b0, b'h' | b'H' | b'w' | b'W') && obek.len() >= 4;
+    let has_at = obek.as_bytes().contains(&b'@');
+    if !maybe_url && !has_at {
+        return None;
+    }
     let temiz = obek.trim_end_matches(|c: char| ".,;:!?)\"'”’»]".contains(c));
-    let k = temiz.to_ascii_lowercase();
-    let url = k.starts_with("http://") || k.starts_with("https://") || k.starts_with("www.");
-    let eposta = temiz.split_once('@').is_some_and(|(a, b)| {
-        !a.is_empty()
-            && a.chars().all(|c| c.is_alphanumeric() || "._-+".contains(c))
-            && b.contains('.')
-    });
-    (url || eposta).then(|| i + temiz.len())
+    let tb = temiz.as_bytes();
+    let url = maybe_url
+        && (tb.len() >= 7 && tb[..7].eq_ignore_ascii_case(b"http://")
+            || tb.len() >= 8 && tb[..8].eq_ignore_ascii_case(b"https://")
+            || tb.len() >= 4 && tb[..4].eq_ignore_ascii_case(b"www."));
+    let eposta = has_at
+        && temiz.split_once('@').is_some_and(|(a, b)| {
+            !a.is_empty()
+                && a.chars()
+                    .all(|c| tr_is_alphanumeric(c) || matches!(c, '.' | '_' | '-' | '+'))
+                && b.contains('.')
+        });
+    (url || eposta).then_some(i + temiz.len())
+}
+
+thread_local! {
+    static TOK_CHARS: RefCell<Vec<(usize, char)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn fill_chars_fast(text: &str, out: &mut Vec<(usize, char)>) {
+    out.clear();
+    let bytes = text.as_bytes();
+    out.reserve(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            out.push((i, b as char));
+            i += 1;
+        } else if let Some(ch) = text[i..].chars().next() {
+            out.push((i, ch));
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
 }
 
 /// Tokenizes `text` into zero-copy [`Span`] slices with UTF-8 byte offsets.
 pub fn tokenize(text: &str) -> Vec<Span<'_>> {
-    let harfler: Vec<(usize, char)> = text.char_indices().collect();
+    TOK_CHARS.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            fill_chars_fast(text, &mut buf);
+            tokenize_with_chars(text, &buf)
+        } else {
+            let mut local = Vec::new();
+            fill_chars_fast(text, &mut local);
+            tokenize_with_chars(text, &local)
+        }
+    })
+}
+
+fn tokenize_with_chars<'a>(text: &'a str, harfler: &[(usize, char)]) -> Vec<Span<'a>> {
     let harf = |j: usize| harfler.get(j).map(|x| x.1);
     let konum = |j: usize| harfler.get(j).map_or(text.len(), |x| x.0);
-    let mut v = Vec::new();
+    let mut v = Vec::with_capacity(text.len() / 5 + 4);
     let mut j = 0;
     while j < harfler.len() {
         let (i, c) = harfler[j];
-        if c.is_whitespace() {
+        if tr_is_whitespace(c) {
             j += 1;
             continue;
         }
@@ -114,66 +261,67 @@ pub fn tokenize(text: &str) -> Vec<Span<'_>> {
                 kind,
             });
         };
-        if let Some(son) = c.is_alphanumeric().then(|| adres_sonu(text, i)).flatten() {
+        let alnum = tr_is_alphanumeric(c);
+        if let Some(son) = alnum.then(|| adres_sonu(text, i)).flatten() {
             let k = harfler.partition_point(|x| x.0 < son);
             ekle(k, SpanKind::Address);
             j = k;
             continue;
         }
-        if matches!(c, '#' | '@') && harf(j + 1).is_some_and(char::is_alphanumeric) {
+        if matches!(c, '#' | '@') && harf(j + 1).is_some_and(tr_is_alphanumeric) {
             let mut k = j + 1;
-            while harf(k).is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            while harf(k).is_some_and(|c| tr_is_alphanumeric(c) || c == '_') {
                 k += 1;
             }
             ekle(k, SpanKind::Address);
             j = k;
             continue;
         }
-        if c.is_alphanumeric() {
+        if alnum {
             let mut k = j + 1;
             loop {
                 let (Some(a), Some(b)) = (harf(k), harf(k + 1)) else {
-                    if harf(k).is_some_and(char::is_alphanumeric) {
+                    if harf(k).is_some_and(tr_is_alphanumeric) {
                         k += 1;
                         continue;
                     }
                     break;
                 };
                 let onceki = harfler[k - 1].1;
-                let birlesir = a.is_alphanumeric()
-                    || (kesme_mi(a) && b.is_alphanumeric())
+                let birlesir = tr_is_alphanumeric(a)
+                    || (kesme_mi(a) && tr_is_alphanumeric(b))
                     // Sayı içi ayraç: 3,5 · 1.000 · 10:30 · 1/2 · 1990-1995
                     || (matches!(a, '.' | ',' | ':' | '/' | '-') && onceki.is_ascii_digit() && b.is_ascii_digit())
                     // Kesmeli sıra sayısı: 5.'si · 1.'lik · 2.’ye
                     || (a == '.'
                         && harfler[j..k].iter().all(|x| x.1.is_ascii_digit())
                         && kesme_mi(b)
-                        && harf(k + 2).is_some_and(char::is_alphanumeric))
+                        && harf(k + 2).is_some_and(tr_is_alphanumeric))
                     // Çok noktalı büyük harf kısaltması: A.B.D. · T.C. · A.Ş. · U.S.
                     || (a == '.'
-                        && onceki.is_uppercase()
-                        && b.is_uppercase()
+                        && tr_is_uppercase(onceki)
+                        && tr_is_uppercase(b)
                         && (k == j + 1 || harf(k - 2) == Some('.')))
                     // Noktalı kısaltma + kesmeli ek: Co.'nun · Corp.'un · Prof.'un · A.B.D.'de
                     || (a == '.'
                         && kesme_mi(b)
-                        && harf(k + 2).is_some_and(char::is_alphabetic)
+                        && harf(k + 2).is_some_and(tr_is_alphabetic)
                         && {
                             let on = &text[i..konum(k)];
                             kisaltma_mi(on)
                                 || nokta_dizisi_mi(on)
-                                || (k == j + 1 && c.is_uppercase())
+                                || (k == j + 1 && tr_is_uppercase(c))
                         })
                     // Prudential-Bache, e-posta, P&G
-                    || (a == '-' && onceki.is_alphabetic() && b.is_alphabetic())
-                    || (a == '&' && onceki.is_uppercase() && b.is_uppercase());
+                    || (a == '-' && tr_is_alphabetic(onceki) && tr_is_alphabetic(b))
+                    || (a == '&' && tr_is_uppercase(onceki) && tr_is_uppercase(b));
                 if !birlesir {
                     break;
                 }
                 k += 1;
             }
             let govde = &text[i..konum(k)];
-            let sayi = govde.chars().next().is_some_and(|c| c.is_ascii_digit());
+            let sayi = govde.as_bytes().first().is_some_and(u8::is_ascii_digit);
             let mut kind = if sayi {
                 SpanKind::Number
             } else {
@@ -181,22 +329,21 @@ pub fn tokenize(text: &str) -> Vec<Span<'_>> {
             };
             if harf(k) == Some('.') {
                 let mut s = k + 1;
-                while harf(s).is_some_and(char::is_whitespace) {
+                while harf(s).is_some_and(tr_is_whitespace) {
                     s += 1;
                 }
                 let sonraki = harf(s);
-                let tek_buyuk = govde.chars().count() == 1 && c.is_uppercase();
+                let tek_buyuk = k - j == 1 && tr_is_uppercase(c);
                 // Sıra sayısı: "5. madde", "1. Dünya Savaşı"; cümle sonundaki 4+ haneli yıl noktayı almaz.
                 let hane = govde.len();
                 let sira = sayi
-                    && govde.chars().all(|c| c.is_ascii_digit())
-                    && (sonraki.is_some_and(char::is_lowercase)
-                        || (hane <= 3 && s > k + 1 && sonraki.is_some_and(char::is_uppercase)));
+                    && govde.bytes().all(|b| b.is_ascii_digit())
+                    && (sonraki.is_some_and(tr_is_lowercase)
+                        || (hane <= 3 && s > k + 1 && sonraki.is_some_and(tr_is_uppercase)));
                 // Küçük harfli kelime/emir fiili cümle sonunda kısaltma sanılmasın ("Onu bul. Sonra ara.").
-                let cumle_sonu_cakisma = c.is_lowercase()
+                let cumle_sonu_cakisma = tr_is_lowercase(c)
                     && cakisan_kisaltma_mi(govde)
-                    && (sonraki.is_none()
-                        || (s > k + 1 && sonraki.is_some_and(char::is_uppercase)));
+                    && (sonraki.is_none() || (s > k + 1 && sonraki.is_some_and(tr_is_uppercase)));
                 let gecerli_kisaltma = kisaltma_mi(govde) && !cumle_sonu_cakisma;
                 if gecerli_kisaltma || tek_buyuk || nokta_dizisi_mi(govde) || sira {
                     k += 1;

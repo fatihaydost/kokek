@@ -5,6 +5,7 @@
 //! puanlanır; Exact Viterbi dizi çözümlemesi ile seçilir.
 
 pub mod context;
+#[allow(dead_code)]
 pub mod features;
 pub mod kkm1;
 pub mod model;

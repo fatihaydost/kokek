@@ -504,7 +504,140 @@ pub const I_AORPART: u32 = 1 << 18;
 /// Bitişik `able verb pastPart` dizisi (Zemberek: yapabildiğince).
 pub const I_ABLE_PASTPART: u32 = 1 << 19;
 
+/// Compile-time `FxHash` matching `lexicon::fx` bit-for-bit (`0x517cc1b727220a95`).
+pub(crate) const fn fx_const(s: &str) -> u64 {
+    const K: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+    let bytes = s.as_bytes();
+    let mut h = 0u64;
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() {
+        let word = u64::from_le_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        h = (h.rotate_left(5) ^ word).wrapping_mul(K);
+        i += 8;
+    }
+    while i < bytes.len() {
+        h = (h.rotate_left(5) ^ (bytes[i] as u64)).wrapping_mul(K);
+        i += 1;
+    }
+    h
+}
+
+/// Total number of [`MorphemeId`] variants (`0..=81`).
+pub(crate) const MORPHEME_ID_COUNT: usize = 82;
+
+const MORPHEME_ALL: [MorphemeId; MORPHEME_ID_COUNT] = [
+    MorphemeId::Zero,
+    MorphemeId::A1sg,
+    MorphemeId::A2sg,
+    MorphemeId::A3sg,
+    MorphemeId::A1pl,
+    MorphemeId::A2pl,
+    MorphemeId::A3pl,
+    MorphemeId::Pnon,
+    MorphemeId::P1sg,
+    MorphemeId::P2sg,
+    MorphemeId::P3sg,
+    MorphemeId::P1pl,
+    MorphemeId::P2pl,
+    MorphemeId::P3pl,
+    MorphemeId::Nom,
+    MorphemeId::Dat,
+    MorphemeId::Acc,
+    MorphemeId::Abl,
+    MorphemeId::Loc,
+    MorphemeId::Ins,
+    MorphemeId::Gen,
+    MorphemeId::Equ,
+    MorphemeId::Rel,
+    MorphemeId::Pres,
+    MorphemeId::Past,
+    MorphemeId::Narr,
+    MorphemeId::Cond,
+    MorphemeId::Cop,
+    MorphemeId::While,
+    MorphemeId::Prog1,
+    MorphemeId::Prog2,
+    MorphemeId::Aor,
+    MorphemeId::Fut,
+    MorphemeId::Opt,
+    MorphemeId::Desr,
+    MorphemeId::Neces,
+    MorphemeId::Neg,
+    MorphemeId::Caus,
+    MorphemeId::Pass,
+    MorphemeId::Able,
+    MorphemeId::Unable,
+    MorphemeId::Inf1,
+    MorphemeId::Inf2,
+    MorphemeId::Inf3,
+    MorphemeId::ActOf,
+    MorphemeId::PastPart,
+    MorphemeId::FutPart,
+    MorphemeId::NarrPart,
+    MorphemeId::AorPart,
+    MorphemeId::PresPart,
+    MorphemeId::FeelLike,
+    MorphemeId::NotState,
+    MorphemeId::When,
+    MorphemeId::SinceDoingSo,
+    MorphemeId::ByDoingSo,
+    MorphemeId::Adamantly,
+    MorphemeId::AfterDoingSo,
+    MorphemeId::WithoutBeingAbleToHaveDoneSo,
+    MorphemeId::AsLongAs,
+    MorphemeId::WithoutHavingDoneSo,
+    MorphemeId::EverSince,
+    MorphemeId::Repeat,
+    MorphemeId::Almost,
+    MorphemeId::Hastily,
+    MorphemeId::Stay,
+    MorphemeId::Start,
+    MorphemeId::Dim,
+    MorphemeId::Ness,
+    MorphemeId::Agt,
+    MorphemeId::With,
+    MorphemeId::Without,
+    MorphemeId::JustLike,
+    MorphemeId::Related,
+    MorphemeId::Become,
+    MorphemeId::Acquire,
+    MorphemeId::Ly,
+    MorphemeId::AsIf,
+    MorphemeId::Ord,
+    MorphemeId::Dist,
+    MorphemeId::FitFor,
+    MorphemeId::Reflex,
+    MorphemeId::Recip,
+];
+
+/// Precomputed `fx(id.as_str())` hashes for all 82 [`MorphemeId`] variants (zero runtime hashing).
+const MORPHEME_FX: [u64; MORPHEME_ID_COUNT] = {
+    let mut table = [0u64; MORPHEME_ID_COUNT];
+    let mut i = 0usize;
+    while i < MORPHEME_ID_COUNT {
+        assert!(MORPHEME_ALL[i] as usize == i, "MORPHEME_ALL order mismatch");
+        table[i] = fx_const(MORPHEME_ALL[i].as_str());
+        i += 1;
+    }
+    table
+};
+
 impl MorphemeId {
+    /// Precomputed `fx(self.as_str())` hash (bit-identical to `lexicon::fx`, O(1) table load).
+    #[inline(always)]
+    pub(crate) const fn fx_hash(self) -> u64 {
+        MORPHEME_FX[self as usize]
+    }
+
     /// Canonical Zemberek morpheme label (`""` for [`MorphemeId::Zero`]).
     #[inline]
     pub const fn as_str(self) -> &'static str {

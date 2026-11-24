@@ -51,13 +51,14 @@ struct OnbellekYuvasi {
     karma: u64,
     uzunluk: u8,
     anahtar: [u8; 32],
-    adaylar: Vec<Analysis>,
+    adaylar: Option<Arc<Vec<Analysis>>>,
 }
 
 impl OnbellekYuvasi {
     #[inline]
     fn matches(&self, key: CacheKey, karma: u64, baytlar: &[u8]) -> bool {
-        self.base_lexicon_id == key.base_lexicon_id
+        self.adaylar.is_some()
+            && self.base_lexicon_id == key.base_lexicon_id
             && self.overlay_version == key.overlay_version
             && self.mode_tag == key.mode_tag
             && self.karma == karma
@@ -66,15 +67,32 @@ impl OnbellekYuvasi {
     }
 
     #[inline]
-    fn store(&mut self, key: CacheKey, karma: u64, baytlar: &[u8], sonuc: &[Analysis]) {
+    fn store_arc(&mut self, key: CacheKey, karma: u64, baytlar: &[u8], sonuc: Arc<Vec<Analysis>>) {
         self.base_lexicon_id = key.base_lexicon_id;
         self.overlay_version = key.overlay_version;
         self.mode_tag = key.mode_tag;
         self.karma = karma;
         self.uzunluk = baytlar.len() as u8;
         self.anahtar[..baytlar.len()].copy_from_slice(baytlar);
-        self.adaylar.clear();
-        self.adaylar.extend_from_slice(sonuc);
+        self.adaylar = Some(sonuc);
+    }
+
+    #[inline]
+    fn store_slice(&mut self, key: CacheKey, karma: u64, baytlar: &[u8], sonuc: &[Analysis]) {
+        self.base_lexicon_id = key.base_lexicon_id;
+        self.overlay_version = key.overlay_version;
+        self.mode_tag = key.mode_tag;
+        self.karma = karma;
+        self.uzunluk = baytlar.len() as u8;
+        self.anahtar[..baytlar.len()].copy_from_slice(baytlar);
+        if let Some(arc) = self.adaylar.as_mut()
+            && let Some(v) = Arc::get_mut(arc)
+        {
+            v.clear();
+            v.extend_from_slice(sonuc);
+            return;
+        }
+        self.adaylar = Some(Arc::new(sonuc.to_vec()));
     }
 }
 
@@ -100,6 +118,33 @@ impl BoundedCache {
         }
     }
 
+    fn lookup_or_compute_arc(
+        &self,
+        key: CacheKey,
+        karma: u64,
+        baytlar: &[u8],
+        compute: impl FnOnce() -> Vec<Analysis>,
+    ) -> Arc<Vec<Analysis>> {
+        let idx = (karma as usize) & (self.cap - 1);
+        {
+            let tablo = self.slots.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(y) = tablo.get(idx)
+                && y.matches(key, karma, baytlar)
+                && let Some(ref arc) = y.adaylar
+            {
+                return Arc::clone(arc);
+            }
+        }
+        let sonuc = Arc::new(compute());
+        {
+            let mut tablo = self.slots.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(y) = tablo.get_mut(idx) {
+                y.store_arc(key, karma, baytlar, Arc::clone(&sonuc));
+            }
+        }
+        sonuc
+    }
+
     fn lookup_or_compute(
         &self,
         key: CacheKey,
@@ -112,15 +157,16 @@ impl BoundedCache {
             let tablo = self.slots.read().unwrap_or_else(|e| e.into_inner());
             if let Some(y) = tablo.get(idx)
                 && y.matches(key, karma, baytlar)
+                && let Some(ref arc) = y.adaylar
             {
-                return y.adaylar.clone();
+                return arc.as_ref().clone();
             }
         }
         let sonuc = compute();
         {
             let mut tablo = self.slots.write().unwrap_or_else(|e| e.into_inner());
             if let Some(y) = tablo.get_mut(idx) {
-                y.store(key, karma, baytlar, &sonuc);
+                y.store_slice(key, karma, baytlar, &sonuc);
             }
         }
         sonuc
@@ -187,6 +233,66 @@ impl CacheHandle {
         }
     }
 
+    /// Zero-clone cache lookup returning shared `Arc<Vec<Analysis>>` (used by sentence disambiguators
+    /// and stem/root helpers so non-winning candidates are never deep-cloned on cache hits).
+    #[inline]
+    pub(crate) fn lookup_or_compute_arc(
+        &self,
+        key: CacheKey,
+        kelime: &str,
+        compute: impl FnOnce() -> Vec<Analysis>,
+    ) -> Arc<Vec<Analysis>> {
+        let baytlar = kelime.as_bytes();
+        if baytlar.is_empty() || baytlar.len() > 32 {
+            return Arc::new(compute());
+        }
+        match self {
+            Self::Disabled => Arc::new(compute()),
+            Self::ThreadLocal { cap, .. } => {
+                let cap = *cap;
+                let karma = onbellek_karmasi(key, baytlar);
+                let idx = (karma as usize) & (cap - 1);
+                let bulundu = KELIME_ONBELLEGI.with(|huc| {
+                    huc.try_borrow().ok().and_then(|opt| {
+                        let tablo = opt.as_ref()?;
+                        let y = tablo.get(idx)?;
+                        if y.matches(key, karma, baytlar) {
+                            y.adaylar.as_ref().map(Arc::clone)
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some(adaylar) = bulundu {
+                    return adaylar;
+                }
+                let sonuc = Arc::new(compute());
+                KELIME_ONBELLEGI.with(|huc| {
+                    if let Ok(mut opt) = huc.try_borrow_mut() {
+                        let needs_grow = opt.as_ref().is_none_or(|t| t.len() < cap);
+                        if needs_grow {
+                            let new_slots = (0..cap)
+                                .map(|_| OnbellekYuvasi::default())
+                                .collect::<Vec<_>>()
+                                .into_boxed_slice();
+                            *opt = Some(new_slots);
+                        }
+                        if let Some(tablo) = opt.as_mut()
+                            && let Some(y) = tablo.get_mut(idx)
+                        {
+                            y.store_arc(key, karma, baytlar, Arc::clone(&sonuc));
+                        }
+                    }
+                });
+                sonuc
+            }
+            Self::Bounded { inner, .. } => {
+                let karma = onbellek_karmasi(key, baytlar);
+                inner.lookup_or_compute_arc(key, karma, baytlar, compute)
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn lookup_or_compute(
         &self,
@@ -208,7 +314,11 @@ impl CacheHandle {
                     huc.try_borrow().ok().and_then(|opt| {
                         let tablo = opt.as_ref()?;
                         let y = tablo.get(idx)?;
-                        y.matches(key, karma, baytlar).then(|| y.adaylar.clone())
+                        if y.matches(key, karma, baytlar) {
+                            y.adaylar.as_deref().cloned()
+                        } else {
+                            None
+                        }
                     })
                 });
                 if let Some(adaylar) = bulundu {
@@ -228,7 +338,7 @@ impl CacheHandle {
                         if let Some(tablo) = opt.as_mut()
                             && let Some(y) = tablo.get_mut(idx)
                         {
-                            y.store(key, karma, baytlar, &sonuc);
+                            y.store_slice(key, karma, baytlar, &sonuc);
                         }
                     }
                 });

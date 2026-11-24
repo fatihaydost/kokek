@@ -342,8 +342,8 @@ impl<'a> RadixIndex<'a> {
     }
 
     #[inline(always)]
-    fn bucket_range(&self, b: usize) -> (usize, usize) {
-        let b = b & (KKM1_RADIX_BUCKETS - 1);
+    fn bucket_range(&self, b: u16) -> (usize, usize) {
+        let b = b as usize;
         let sb = b >> 6;
         let base = u32::from_le_bytes(self.sb[sb]) as usize;
         let start = base.wrapping_add(usize::from(u16::from_le_bytes(self.rel[b])));
@@ -355,22 +355,18 @@ impl<'a> RadixIndex<'a> {
         (start, end)
     }
 
-    /// Hot-path quantized `i16` lookup (kept out-of-line so ~35 calls inside Viterbi stay in L1I).
-    #[inline(never)]
-    pub(super) fn get_quantized(&self, key: u64) -> i16 {
-        let (start, end) = self.bucket_range((key >> 48) as usize);
+    #[inline(always)]
+    fn probe_bucket(&self, start: usize, end: usize, target_hi: u64) -> i16 {
         if start >= end {
             return 0;
         }
         let Some(bucket) = self.entries.get(start..end) else {
             return 0;
         };
-        let target_hi = key << 16;
         for chunk in bucket {
             let entry = u64::from_le_bytes(*chunk);
-            let entry_hi = entry & !0xFFFF;
-            if entry_hi >= target_hi {
-                return if entry_hi == target_hi {
+            if entry >= target_hi {
+                return if (entry ^ target_hi) <= 0xFFFF {
                     entry as u16 as i16
                 } else {
                     0
@@ -378,6 +374,40 @@ impl<'a> RadixIndex<'a> {
             }
         }
         0
+    }
+
+    #[inline(always)]
+    fn get_quantized_inline(&self, key: u64) -> i16 {
+        let (start, end) = self.bucket_range((key >> 48) as u16);
+        self.probe_bucket(start, end, key << 16)
+    }
+
+    /// Hot-path quantized `i16` lookup (kept out-of-line for single-key callers).
+    #[inline(never)]
+    pub(super) fn get_quantized(&self, key: u64) -> i16 {
+        self.get_quantized_inline(key)
+    }
+
+    /// Batched quantized `i16` sum over `keys` with 4-way software pipelining so independent
+    /// `rel[]` and `entries[]` L2/L3 cache loads overlap in the CPU's out-of-order window.
+    #[inline(never)]
+    pub(super) fn sum_quantized(&self, keys: &[u64]) -> i32 {
+        let mut sum = 0i32;
+        let (chunks, rem) = keys.as_chunks::<4>();
+        for &[k0, k1, k2, k3] in chunks {
+            let (s0, e0) = self.bucket_range((k0 >> 48) as u16);
+            let (s1, e1) = self.bucket_range((k1 >> 48) as u16);
+            let (s2, e2) = self.bucket_range((k2 >> 48) as u16);
+            let (s3, e3) = self.bucket_range((k3 >> 48) as u16);
+            sum += i32::from(self.probe_bucket(s0, e0, k0 << 16));
+            sum += i32::from(self.probe_bucket(s1, e1, k1 << 16));
+            sum += i32::from(self.probe_bucket(s2, e2, k2 << 16));
+            sum += i32::from(self.probe_bucket(s3, e3, k3 << 16));
+        }
+        for &key in rem {
+            sum += i32::from(self.get_quantized_inline(key));
+        }
+        sum
     }
 }
 
@@ -554,7 +584,7 @@ impl<'a> Kkm1ScalarReader<'a> {
         let Some(idx) = self.index else {
             return 0.0;
         };
-        let (start, end) = idx.bucket_range((key >> 48) as usize);
+        let (start, end) = idx.bucket_range((key >> 48) as u16);
         if start >= end {
             return 0.0;
         }
@@ -591,10 +621,10 @@ impl<'a> Kkm1ScalarReader<'a> {
     pub fn score(&self, features: &[u64]) -> f32 {
         match self.header.quant_type {
             QuantType::I16Linear => {
-                let sum_q: i32 = features
-                    .iter()
-                    .map(|&k| i32::from(self.get_quantized(k)))
-                    .sum();
+                let sum_q = match self.index {
+                    Some(ref idx) => idx.sum_quantized(features),
+                    None => 0,
+                };
                 (sum_q as f32) * self.header.scale
             }
             QuantType::F32 => features.iter().map(|&k| self.get(k)).sum(),
@@ -818,7 +848,7 @@ impl<'a> Kkm1UposReader<'a> {
             return;
         };
         let feat = feat & !31;
-        let (start, end) = idx.bucket_range((feat >> 48) as usize);
+        let (start, end) = idx.bucket_range((feat >> 48) as u16);
         if start >= end {
             return;
         }
@@ -875,20 +905,18 @@ impl<'a> Kkm1UposReader<'a> {
         let Some(idx) = self.index else {
             return;
         };
-        let feat = feat & !31;
-        let (start, end) = idx.bucket_range((feat >> 48) as usize);
+        let (start, end) = idx.bucket_range((feat >> 48) as u16);
         if start >= end {
             return;
         }
         let Some(bucket) = idx.entries.get(start..end) else {
             return;
         };
-        let target_lo43 = (feat >> 5) & 0x07FF_FFFF_FFFF;
+        let target_hi = (feat << 16) & !0x001F_FFFF;
         for (rel_idx, chunk) in bucket.iter().enumerate() {
             let entry = u64::from_le_bytes(*chunk);
-            let lo43 = entry >> 21;
-            if lo43 >= target_lo43 {
-                if lo43 == target_lo43 {
+            if entry >= target_hi {
+                if (entry ^ target_hi) <= 0x001F_FFFF {
                     let p_start = (entry & 0x001F_FFFF) as usize;
                     let next_entry = idx
                         .entries

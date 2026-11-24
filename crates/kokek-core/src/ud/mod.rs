@@ -11,8 +11,10 @@ pub use feats::UdFeats;
 #[cfg(feature = "ud")]
 pub use upos::{Okuma, Reading};
 
+use std::borrow::Cow;
+
 use crate::automaton::{Analysis, Morpheme, MorphemeId, derived_pos_step};
-use crate::phonology::{harf_arasi_tiresiz, kesme_mi, kucult, sapkasiz};
+use crate::phonology::{harf_arasi_tiresiz, kesme_mi, kucult_cow, sapkali_var_mi, sapkasiz};
 use crate::types::{Pos, UposTag};
 
 /// UD ağaç bankalarında temel sayıya indirgenen sözlükleşmiş sıra ve üleştirme sayıları.
@@ -77,13 +79,25 @@ pub(crate) fn sayi_temel_koku(kok: &str) -> Option<(&'static str, MorphemeId, &'
 
 /// `kelime`nin lemma adayları (bkz. `Analyzer::lemma_candidates`).
 pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analysis> {
-    let duz: String = sapkasiz(&kucult(kelime))
-        .chars()
-        .filter(|&c| !kesme_mi(c))
-        .collect();
-    let duz_tiresiz = harf_arasi_tiresiz(&duz);
-    let govde_kaynagi = duz_tiresiz.as_deref().unwrap_or(&duz);
-    let mut v: Vec<Analysis> = Vec::new();
+    let kucuk = kucult_cow(kelime);
+    let kucuk_sapkasiz: Cow<'_, str> = if sapkali_var_mi(kucuk.as_ref()) {
+        Cow::Owned(sapkasiz(kucuk.as_ref()))
+    } else {
+        kucuk
+    };
+    let has_apo = kucuk_sapkasiz
+        .as_bytes()
+        .iter()
+        .any(|&b| b == b'\'' || b == 0xE2)
+        && kucuk_sapkasiz.chars().any(kesme_mi);
+    let duz: Cow<'_, str> = if has_apo {
+        Cow::Owned(kucuk_sapkasiz.chars().filter(|&c| !kesme_mi(c)).collect())
+    } else {
+        Cow::Borrowed(kucuk_sapkasiz.as_ref())
+    };
+    let duz_tiresiz = harf_arasi_tiresiz(duz.as_ref());
+    let govde_kaynagi = duz_tiresiz.as_deref().unwrap_or(duz.as_ref());
+    let mut v: Vec<Analysis> = Vec::with_capacity(analizler.len() + 2);
     let ekle = |a: Analysis, v: &mut Vec<Analysis>| {
         if !v
             .iter()
@@ -93,7 +107,12 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analys
         }
     };
     for a in analizler {
-        ekle(a.clone(), &mut v);
+        if !v
+            .iter()
+            .any(|b| b.root == a.root && b.morphemes == a.morphemes)
+        {
+            v.push(a.clone());
+        }
         if a.pos == Pos::Question {
             ekle(
                 Analysis {
@@ -143,11 +162,19 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analys
                 &mut v,
             );
         }
+        let has_deriv = a
+            .morphemes
+            .iter()
+            .any(|e| e.id.is_derivational() && !e.surface.is_empty());
+        if !has_deriv {
+            continue;
+        }
         let ek_uz: usize = a.morphemes.iter().map(|e| e.surface.len()).sum();
         let Some(govde) = govde_kaynagi.get(..govde_kaynagi.len().saturating_sub(ek_uz)) else {
             continue;
         };
-        let mut onek = govde.to_string();
+        let mut onek = String::with_capacity(govde_kaynagi.len());
+        onek.push_str(govde);
         let mut guncel_tur = a.pos;
         for (j, e) in a.morphemes.iter().enumerate() {
             guncel_tur = derived_pos_step(guncel_tur, e.id);
@@ -160,30 +187,36 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analys
                 l.pop();
                 l.push('k');
             }
-            ekle(
-                Analysis {
+            let tail = &a.morphemes[j + 1..];
+            if !v.iter().any(|b| b.root == l && b.morphemes == tail) {
+                v.push(Analysis {
                     root: l,
+                    dictionary_form: a.dictionary_form.clone(),
                     pos: guncel_tur,
-                    morphemes: a.morphemes[j + 1..].to_vec(),
-                    ..a.clone()
-                },
-                &mut v,
-            );
+                    morphemes: tail.to_vec(),
+                    stem_override: a.stem_override.clone(),
+                });
+            }
         }
     }
     if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
-        let tur = analizler
-            .first()
-            .map_or(Pos::ProperNoun, Analysis::derived_pos);
-        ekle(Analysis::new(duz.clone(), duz, tur, Vec::new()), &mut v);
+        if !v
+            .iter()
+            .any(|b| b.root == duz.as_ref() && b.morphemes.is_empty())
+        {
+            let tur = analizler
+                .first()
+                .map_or(Pos::ProperNoun, Analysis::derived_pos);
+            let duz_s = duz.into_owned();
+            v.push(Analysis::new(duz_s.clone(), duz_s, tur, Vec::new()));
+        }
     } else if v.is_empty() && kelime.chars().any(char::is_alphanumeric) {
-        let kucuk = sapkasiz(&kucult(kelime));
-        let yedek = match kucuk.split_once(kesme_mi) {
+        let yedek = match kucuk_sapkasiz.split_once(kesme_mi) {
             Some((on, _)) if !on.is_empty() => on.to_string(),
-            _ => duz,
+            _ => duz.into_owned(),
         };
         if !yedek.is_empty() {
-            let tur = if yedek.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            let tur = if yedek.as_bytes().first().is_some_and(u8::is_ascii_digit) {
                 Pos::Numeral
             } else {
                 Pos::ProperNoun
