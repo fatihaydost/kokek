@@ -267,6 +267,7 @@ pub(crate) fn turkce_harf_mi(c: char) -> bool {
     )
 }
 
+#[cfg(any(test, feature = "train-hooks"))]
 pub(crate) fn cumle_turkce_harfli(kelimeler: &[&str]) -> bool {
     kelimeler.iter().any(|w| w.chars().any(turkce_harf_mi))
 }

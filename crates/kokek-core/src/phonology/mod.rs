@@ -19,8 +19,10 @@ pub(crate) use archiphoneme::{
     NextCharConstraint, PrefilterMask, eslestir_ascii_inline, pattern_first_class,
     pattern_min_bytes, realize_pattern,
 };
+#[cfg(any(test, feature = "train-hooks"))]
+pub(crate) use case::cumle_turkce_harfli;
 pub(crate) use case::{
-    ascii_katla_cow, ascii_katlanabilir_mi, cumle_turkce_harfli, esnek_kucult_cow,
-    harf_arasi_tiresiz, kesme_mi, kucult_cow, sapkali_var_mi, turkce_buyut_harf,
+    ascii_katla_cow, ascii_katlanabilir_mi, esnek_kucult_cow, harf_arasi_tiresiz, kesme_mi,
+    kucult_cow, sapkali_var_mi, turkce_buyut_harf, turkce_harf_mi,
 };
 pub(crate) use harmony::{kisaltma_okunusu, sert_durak};

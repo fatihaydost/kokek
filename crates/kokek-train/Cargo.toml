@@ -35,3 +35,7 @@ required-features = ["train"]
 
 [[bin]]
 name = "prob"
+
+[[bin]]
+name = "j2_olc"
+required-features = ["train"]
