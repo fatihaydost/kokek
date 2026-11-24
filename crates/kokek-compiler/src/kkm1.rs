@@ -255,6 +255,30 @@ fn compute_scale_and_stats(
     })
 }
 
+/// Filters `(key, weight)` pairs by magnitude, retaining entries with `|weight| >= threshold`.
+///
+/// When `threshold == 0.0`, all finite entries are kept verbatim. Non-finite or negative
+/// thresholds are rejected with [`CompilerError::InvalidLayout`].
+pub fn prune_entries_by_magnitude(
+    entries: &[(u64, f32)],
+    threshold: f32,
+) -> Result<Vec<(u64, f32)>, CompilerError> {
+    if !threshold.is_finite() || threshold < 0.0 {
+        return Err(CompilerError::InvalidLayout {
+            format: "KKM1",
+            detail: "prune threshold must be finite and >= 0.0",
+        });
+    }
+    if threshold == 0.0 {
+        return Ok(entries.to_vec());
+    }
+    Ok(entries
+        .iter()
+        .copied()
+        .filter(|&(_, w)| w.abs() >= threshold)
+        .collect())
+}
+
 /// Encodes `(u64, f32)` model weights into a byte-exact `KKM1` binary image.
 ///
 /// For `ModelKind::Upos`, keys must use the canonical `(feat & !31) | tag` encoding with
@@ -1555,5 +1579,31 @@ mod tests {
         assert!(urep.top1_agreement >= 0.99, "top1={}", urep.top1_agreement);
         assert_eq!(urep.clear_margin_matches, urep.clear_margin_groups);
         assert!((urep.i32_vs_f32_top1_agreement - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn prune_entries_by_magnitude_filters_deterministically_and_validates() {
+        let entries = vec![
+            (1u64, -2.5f32),
+            (2u64, 0.8f32),
+            (3u64, -1.5f32),
+            (4u64, 1.499f32),
+            (5u64, 1.5f32),
+        ];
+        assert_eq!(
+            prune_entries_by_magnitude(&entries, 0.0).expect("zero threshold keeps all"),
+            entries
+        );
+        let pruned = prune_entries_by_magnitude(&entries, 1.5).expect("prune at 1.5");
+        assert_eq!(
+            pruned,
+            vec![(1u64, -2.5f32), (3u64, -1.5f32), (5u64, 1.5f32)]
+        );
+        for bad in [-0.1f32, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(matches!(
+                prune_entries_by_magnitude(&entries, bad),
+                Err(CompilerError::InvalidLayout { format: "KKM1", .. })
+            ));
+        }
     }
 }

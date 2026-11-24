@@ -164,9 +164,13 @@ mod tests {
         let base = kokek_reset_dictionary();
         let lines = "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\n";
         let added = service::add_dictionary(lines).unwrap();
-        assert_eq!(added, 3);
-        assert_eq!(kokek_root_count(), base + 3);
-        assert_eq!(kokek_kok_sayisi(), base + 3);
+        #[cfg(not(feature = "slim"))]
+        let expected_added = 3usize;
+        #[cfg(feature = "slim")]
+        let expected_added = 4usize;
+        assert_eq!(added, expected_added);
+        assert_eq!(kokek_root_count(), base + expected_added);
+        assert_eq!(kokek_kok_sayisi(), base + expected_added);
 
         let j = service::analyze("Labra");
         assert!(
@@ -176,7 +180,7 @@ mod tests {
 
         // Malformed dictionary line returns structured error without mutating overlay.
         assert!(service::add_dictionary("[P:Prop]").is_err());
-        assert_eq!(kokek_root_count(), base + 3);
+        assert_eq!(kokek_root_count(), base + expected_added);
 
         assert_eq!(kokek_reset_dictionary(), base);
         assert_eq!(service::analyze("Labra"), "[]");
@@ -276,7 +280,10 @@ mod tests {
     fn c_abi_init_and_empty_error_boundaries() {
         let _guard = lock_unpoisoned(&TEST_LOCK);
         let count = kokek_init();
+        #[cfg(not(feature = "slim"))]
         assert!(count >= 66_769);
+        #[cfg(feature = "slim")]
+        assert_eq!(count, 40_080);
         assert_eq!(hazirla(), count);
         assert_eq!(kokek_hazirla(), count);
         assert_eq!(kokek_last_error_code(), ERR_NONE);

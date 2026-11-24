@@ -3,6 +3,7 @@ veri/
 demo/kokek_wasm.wasm
 demo/kokek.js
 wasm/kokek_wasm.wasm
+wasm/kokek_wasm_slim.wasm
 wasm/LICENSE-MIT
 wasm/LICENSE-APACHE
 wasm/NOTICE

@@ -8,9 +8,16 @@ use crate::lexicon::binutil::AlignedBytes;
 
 use super::kkm1::{ANALYSIS_SCHEMA_HASH, KKM1_HEADER_SIZE, ModelKind, QuantizedModel};
 
-/// Static 8-byte aligned embedded `data/secim.kkm1` image (MIT TrMor2018, zero heap allocs).
+/// Static 8-byte aligned embedded `data/secim.kkm1` full image (MIT TrMor2018, zero heap allocs).
+#[cfg(not(feature = "slim"))]
 static EMBEDDED_SECIM_BYTES: AlignedBytes<{ include_bytes!("../../../../data/secim.kkm1").len() }> =
     AlignedBytes(*include_bytes!("../../../../data/secim.kkm1"));
+
+/// Static 8-byte aligned embedded `data/secim_slim.kkm1` magnitude-pruned image (`|w| >= 1.30`).
+#[cfg(feature = "slim")]
+static EMBEDDED_SECIM_BYTES: AlignedBytes<
+    { include_bytes!("../../../../data/secim_slim.kkm1").len() },
+> = AlignedBytes(*include_bytes!("../../../../data/secim_slim.kkm1"));
 
 // Compile-time structural guard on the embedded binary image.
 const _: () = {
@@ -110,5 +117,30 @@ impl UposModel {
             v.entry(k & !31).or_default().push(((k & 31) as u8, w));
         }
         UposModel(v)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::disambig::kkm1::{Kkm1ScalarReader, QuantType};
+
+    #[test]
+    fn embedded_secim_matches_active_feature_profile() {
+        let model = try_embedded_secim().expect("embedded secim KKM1 valid");
+        let full_check = Kkm1ScalarReader::from_bytes(
+            EMBEDDED_SECIM_BYTES.as_bytes(),
+            ModelKind::Analysis,
+            ANALYSIS_SCHEMA_HASH,
+        )
+        .expect("full CRC-32 validation of embedded secim");
+        assert_eq!(model.header(), full_check.header());
+        assert_eq!(model.header().quant_type, QuantType::I16Linear);
+        assert_eq!(model.header().schema_hash, ANALYSIS_SCHEMA_HASH);
+        #[cfg(not(feature = "slim"))]
+        assert_eq!(model.header().entry_count, 165_529);
+        #[cfg(feature = "slim")]
+        assert_eq!(model.header().entry_count, 67_619);
     }
 }

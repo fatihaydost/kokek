@@ -29,6 +29,7 @@ include = [
 
 [features]
 default = []
+slim = ["kokek-core/slim"]
 ud = ["kokek-core/ud"]
 serde = ["kokek-core/serde"]
 rayon = ["kokek-core/rayon"]

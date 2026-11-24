@@ -73,10 +73,17 @@ pub const FLAG_HAS_PRONUNCIATION: u16 = 1 << 13;
 pub const FLAG_HAS_COMPOUND_ROOT: u16 = 1 << 14;
 pub const FLAG_HAS_VOWEL_STEM: u16 = 1 << 15;
 
-/// Static 8-byte aligned embedded `data/lexicon.kkl1` image (Apache-2.0, zero heap allocs).
+/// Static 8-byte aligned embedded `data/lexicon.kkl1` full 6-dict image (Apache-2.0, zero heap allocs).
+#[cfg(not(feature = "slim"))]
 static EMBEDDED_LEXICON_BYTES: AlignedBytes<
     { include_bytes!("../../../../data/lexicon.kkl1").len() },
 > = AlignedBytes(*include_bytes!("../../../../data/lexicon.kkl1"));
+
+/// Static 8-byte aligned embedded `data/lexicon_slim.kkl1` verified 5-dict image (`FLAG_INCLUDES_CORPUS_PROPER = 0`).
+#[cfg(feature = "slim")]
+static EMBEDDED_LEXICON_BYTES: AlignedBytes<
+    { include_bytes!("../../../../data/lexicon_slim.kkl1").len() },
+> = AlignedBytes(*include_bytes!("../../../../data/lexicon_slim.kkl1"));
 
 // Compile-time structural guard on the embedded binary image.
 const _: () = {
@@ -84,6 +91,10 @@ const _: () = {
     assert!(b.len() >= KKL1_HEADER_SIZE);
     assert!(b[0] == b'K' && b[1] == b'K' && b[2] == b'L' && b[3] == b'1');
     assert!(b[4] == 1 && b[5] == 0);
+    #[cfg(not(feature = "slim"))]
+    assert!(b[6] == 1 && b[7] == 0);
+    #[cfg(feature = "slim")]
+    assert!(b[6] == 0 && b[7] == 0);
 };
 
 /// Monotonic rank for the 2nd character of a string (`1..=40`; `0` means no 2nd character).
@@ -2079,10 +2090,20 @@ mod tests {
 
         let emb = CompiledLexicon::try_embedded().expect("embedded KKL1 valid");
         assert_eq!(emb.base_id(), 1);
-        assert_eq!(emb.header().flags, FLAG_INCLUDES_CORPUS_PROPER);
-        assert_eq!(emb.root_count(), 66_770);
-        assert_eq!(emb.verified_root_count(), 40_080);
-        assert_eq!(emb.stem_count(), 68_499);
+        #[cfg(not(feature = "slim"))]
+        {
+            assert_eq!(emb.header().flags, FLAG_INCLUDES_CORPUS_PROPER);
+            assert_eq!(emb.root_count(), 66_770);
+            assert_eq!(emb.verified_root_count(), 40_080);
+            assert_eq!(emb.stem_count(), 68_499);
+        }
+        #[cfg(feature = "slim")]
+        {
+            assert_eq!(emb.header().flags, 0);
+            assert_eq!(emb.root_count(), 40_080);
+            assert_eq!(emb.verified_root_count(), 40_080);
+            assert_eq!(emb.stem_count(), 42_671);
+        }
 
         // Full CRC-32 + UTF-8 + bounds validation on embedded bytes.
         let full = CompiledLexicon::from_bytes(EMBEDDED_LEXICON_BYTES.as_bytes())
