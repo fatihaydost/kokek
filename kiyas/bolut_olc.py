@@ -21,7 +21,7 @@ def ikili_bul(varsayilan):
 
 ARAC = {
     "kokek": [ikili_bul("target/release/examples/bolut")],
-    "akana-core 0.11": [ikili_bul("kiyas/target/release/akana_bolut")],
+    "akana-core 0.12": [ikili_bul("kiyas/target/release/akana_bolut")],
     "Zemberek 0.17.1": ["java", "-cp", "veri/lib/*", "kiyas/ZemberekBolut.java"],
     **({"Zemberek 0.18.0": ["java", "-cp", f"{Z018_DIR}/*", "kiyas/ZemberekBolut.java"]}
        if os.path.isdir(Z018_DIR) else {}),
