@@ -2,17 +2,11 @@
 
 use std::sync::OnceLock;
 
-use crate::automaton::Analysis;
 use crate::error::{KokekError, Result};
 use crate::lexicon::HizliMap;
 use crate::lexicon::binutil::AlignedBytes;
 
-use super::context::Cumle;
-use super::features::{BAS, UPOS, upos_ozellikleri};
-use super::kkm1::{
-    ANALYSIS_SCHEMA_HASH, KKM1_HEADER_SIZE, ModelKind, QuantType, QuantizedModel,
-    QuantizedUposModel,
-};
+use super::kkm1::{ANALYSIS_SCHEMA_HASH, KKM1_HEADER_SIZE, ModelKind, QuantizedModel};
 
 /// Static 8-byte aligned embedded `data/secim.kkm1` image (MIT TrMor2018, zero heap allocs).
 static EMBEDDED_SECIM_BYTES: AlignedBytes<{ include_bytes!("../../../../data/secim.kkm1").len() }> =
@@ -106,7 +100,7 @@ pub(crate) fn secim_modeli() -> &'static QuantizedModel {
 
 /// UPOS modeli: özellik başına (etiket, ağırlık) listesi; eğitim/değerlendirme için.
 #[derive(Default)]
-pub struct UposModel(HizliMap<u64, Vec<(u8, f32)>>);
+pub struct UposModel(pub(super) HizliMap<u64, Vec<(u8, f32)>>);
 
 impl UposModel {
     pub fn modelden(m: &Model) -> Self {
@@ -116,69 +110,5 @@ impl UposModel {
             v.entry(k & !31).or_default().push(((k & 31) as u8, w));
         }
         UposModel(v)
-    }
-
-    /// Soldan sağa UPOS seçimi; `kok` kök modelinin seçimleri, `c.turler` hazır olmalı.
-    pub fn sec(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
-        let (mut t1, mut t2) = (BAS, BAS);
-        let mut f = Vec::new();
-        let mut v = Vec::with_capacity(kok.len());
-        for (i, a) in kok.iter().enumerate() {
-            upos_ozellikleri(c, i, a.as_ref(), t1, t2, &mut f);
-            let mut s = [0f32; UPOS.len()];
-            for k in &f {
-                for &(y, w) in self.0.get(&(k & !31)).map_or(&[][..], Vec::as_slice) {
-                    if let Some(slot) = s.get_mut(y as usize) {
-                        *slot += w;
-                    }
-                }
-            }
-            let en = (0..UPOS.len()).fold(0, |e, y| if s[y] > s[e] { y } else { e });
-            v.push(en);
-            (t1, t2) = (en as u64 + 1, t1);
-        }
-        v
-    }
-}
-
-impl QuantizedUposModel {
-    /// Soldan sağa sıfır kopyalı UPOS seçimi (`data/upos.kkm1`); `kok` kök modelinin seçimleri,
-    /// `c.turler` hazır olmalı. `I16Linear` modunda saf `i32` biriktirme kullanır.
-    pub fn sec(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
-        let reader = self.as_reader();
-        let (mut t1, mut t2) = (BAS, BAS);
-        let mut f = Vec::new();
-        let mut v = Vec::with_capacity(kok.len());
-        match reader.header().quant_type {
-            QuantType::I16Linear => {
-                for (i, a) in kok.iter().enumerate() {
-                    upos_ozellikleri(c, i, a.as_ref(), t1, t2, &mut f);
-                    let mut s = [0i32; UPOS.len()];
-                    for &k in &f {
-                        reader.accumulate_i32(k, &mut s);
-                    }
-                    let en = (0..UPOS.len()).fold(0, |e, y| if s[y] > s[e] { y } else { e });
-                    v.push(en);
-                    (t1, t2) = (en as u64 + 1, t1);
-                }
-            }
-            QuantType::F32 => {
-                for (i, a) in kok.iter().enumerate() {
-                    upos_ozellikleri(c, i, a.as_ref(), t1, t2, &mut f);
-                    let mut s = [0f32; UPOS.len()];
-                    for &k in &f {
-                        reader.visit_feature(k, |y, w| {
-                            if let Some(slot) = s.get_mut(y as usize) {
-                                *slot += w;
-                            }
-                        });
-                    }
-                    let en = (0..UPOS.len()).fold(0, |e, y| if s[y] > s[e] { y } else { e });
-                    v.push(en);
-                    (t1, t2) = (en as u64 + 1, t1);
-                }
-            }
-        }
-        v
     }
 }

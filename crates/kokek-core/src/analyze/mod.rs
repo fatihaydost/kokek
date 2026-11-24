@@ -1144,7 +1144,7 @@ mod testler {
                 .unwrap()
                 .header()
                 .entry_count,
-            65_800
+            111_955
         );
 
         // Swapped model kinds rejected with typed ModelKindMismatch.

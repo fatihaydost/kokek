@@ -588,7 +588,7 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
     // 2. Grouped UPOS model: upos.bin -> upos.kkm1.
     let upos_raw = fs::read(data_dir.join("upos.bin")).expect("read upos.bin");
     let upos_entries = parse_legacy_bin(&upos_raw).expect("parse upos.bin");
-    assert_eq!(upos_entries.len(), 120_160);
+    assert_eq!(upos_entries.len(), 197_775);
     let live_upos = UposModel::modelden(&Model::baytlardan(&upos_raw));
     let _ = live_upos;
 
@@ -599,32 +599,32 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
         UPOS_SCHEMA_HASH,
     )
     .expect("encode upos KKM1");
-    assert_eq!(built_upos.bytes.len(), 1_022_104);
+    assert_eq!(built_upos.bytes.len(), 1_624_192);
     assert_eq!(built_upos.bytes.len() % 8, 0);
-    assert_eq!(built_upos.header.entry_count, 65_800);
+    assert_eq!(built_upos.header.entry_count, 111_955);
     assert_eq!(
         built_upos
             .upos_subheader
             .expect("upos subheader")
             .posting_count,
-        120_160
+        197_775
     );
     assert_eq!(built_upos.stats.zero_collapsed, 0);
-    assert!(built_upos.stats.max_abs_err <= 8.84e-4);
+    assert!(built_upos.stats.max_abs_err <= 1.12e-3);
 
     let ureader =
         Kkm1UposReader::from_bytes(&built_upos.bytes, UPOS_SCHEMA_HASH).expect("validate upos");
     let half_step = f64::from(ureader.header().scale) * 0.500_001;
 
-    // Group original entries for exhaustive verification of all 65,800 unique features & 120,160 pairs.
-    let mut expected_groups: HashMap<u64, BTreeMap<u8, f32>> = HashMap::with_capacity(65_800);
+    // Group original entries for exhaustive verification of all 111,955 unique features & 197,775 pairs.
+    let mut expected_groups: HashMap<u64, BTreeMap<u8, f32>> = HashMap::with_capacity(111_955);
     for &(k, w) in &upos_entries {
         expected_groups
             .entry(k & !31)
             .or_default()
             .insert((k & 31) as u8, w);
     }
-    assert_eq!(expected_groups.len(), 65_800);
+    assert_eq!(expected_groups.len(), 111_955);
 
     let mut visited_pairs = 0usize;
     for (&feat, exp_tags) in &expected_groups {
@@ -651,7 +651,7 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
             );
         }
     }
-    assert_eq!(visited_pairs, 120_160);
+    assert_eq!(visited_pairs, 197_775);
 
     // Also verify F32 Upos encoding & validation.
     let built_upos_f32 = encode_kkm1(
@@ -804,7 +804,7 @@ fn cli_compiles_and_verifies_in_temp_dir_without_touching_data() {
 
     assert_eq!(fs::metadata(&kkl1_out).expect("meta").len(), 1_799_760);
     assert_eq!(fs::metadata(&secim_out).expect("meta").len(), 1_450_824);
-    assert_eq!(fs::metadata(&upos_out).expect("meta").len(), 1_022_104);
+    assert_eq!(fs::metadata(&upos_out).expect("meta").len(), 1_624_192);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -960,12 +960,12 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     assert_eq!(lemma.header().entry_count, 117_386);
 
     let upos_bytes = fs::read(root.join("data/upos.kkm1")).expect("read upos.kkm1");
-    assert_eq!(upos_bytes.len(), 1_022_104);
+    assert_eq!(upos_bytes.len(), 1_624_192);
     let upos =
         Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
     assert_eq!(upos.header().quant_type, QuantType::I16Linear);
-    assert_eq!(upos.header().entry_count, 65_800);
-    assert_eq!(upos.subheader().posting_count, 120_160);
+    assert_eq!(upos.header().entry_count, 111_955);
+    assert_eq!(upos.subheader().posting_count, 197_775);
 }
 
 #[test]

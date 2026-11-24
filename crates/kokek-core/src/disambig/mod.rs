@@ -15,7 +15,7 @@ pub mod viterbi;
 pub use context::Cumle;
 pub use features::{
     OzellikFn, UPOS, ozellikler, ozellikler_lemma, tur_adi, upos_anahtar, upos_ozellikleri,
-    yuzey_w_w3,
+    upos_ozellikleri_emisyon, upos_ozellikleri_gecis1, upos_ozellikleri_gecis2, yuzey_w_w3,
 };
 pub use kkm1::{
     ANALYSIS_SCHEMA_HASH, Kkm1Header, Kkm1ScalarReader, Kkm1UposReader, Kkm1UposSubheader,
@@ -24,6 +24,7 @@ pub use kkm1::{
 pub use model::{Model, UposModel};
 #[cfg(feature = "train-hooks")]
 pub use train::{Egitici, ozellikler_ablasyon};
+pub use viterbi::UPOS_VITERBI_BEAM;
 
 pub(crate) use kkm1::ModelSource;
 #[cfg(feature = "ud")]
@@ -198,5 +199,164 @@ mod testler {
             let genel = m.sec_viterbi_ile(&cu, &adaylar, super::ozellikler);
             assert_eq!(hizli, genel, "Viterbi eşdeğerliği bozuldu: {kelimeler:?}");
         }
+    }
+
+    #[test]
+    fn upos_ozellik_ayristirma_esitligi() {
+        let c = Analyzer::new();
+        let cumleler: &[&[&str]] = &[
+            &["Ali", "kitabını", "aldı", "."],
+            &["Evlenmek", "ve", "konuşmaya", "başlamak", "istedi", "."],
+            &["Bilinmeyenxyz", "1923'te", "Ankara'ya", "gitti", "."],
+        ];
+        let mut tam = Vec::new();
+        let mut em = Vec::new();
+        let mut g1 = Vec::new();
+        let mut g2 = Vec::new();
+        let mut birlesik = Vec::new();
+
+        for kelimeler in cumleler {
+            let adaylar: Vec<Vec<Analysis>> = kelimeler.iter().map(|w| c.analyze(w)).collect();
+            let mut cu = super::Cumle::new(kelimeler);
+            cu.turleri_kur(&adaylar);
+            let kok = c.disambiguate(kelimeler);
+            for (i, a) in kok.iter().enumerate() {
+                for &t1 in &[super::features::BAS, 1u64, 8, 16] {
+                    for &t2 in &[super::features::BAS, 1u64, 12, 17] {
+                        super::upos_ozellikleri(&cu, i, a.as_ref(), t1, t2, &mut tam);
+                        super::upos_ozellikleri_emisyon(&cu, i, a.as_ref(), &mut em);
+                        super::upos_ozellikleri_gecis1(&cu, i, a.as_ref(), t1, &mut g1);
+                        super::upos_ozellikleri_gecis2(&cu, i, a.as_ref(), t1, t2, &mut g2);
+                        birlesik.clear();
+                        birlesik.extend_from_slice(&em);
+                        birlesik.extend_from_slice(&g1);
+                        birlesik.extend_from_slice(&g2);
+                        tam.sort_unstable();
+                        birlesik.sort_unstable();
+                        assert_eq!(
+                            tam, birlesik,
+                            "upos_ozellikleri != emisyon ∪ gecis1 ∪ gecis2 (i={i}, t1={t1}, t2={t2})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "ud")]
+    #[test]
+    fn upos_viterbi2_beam1_acgozlu_esdegerligi() {
+        let c = Analyzer::new();
+        let um = crate::ud::upos::upos_modeli();
+        let cumleler: &[&[&str]] = &[
+            &[
+                "Kısa",
+                "vadeli",
+                "anlaşma",
+                "önemli",
+                "satış",
+                "sağladı",
+                ".",
+            ],
+            &["Evlenmek", "ve", "konuşmaya", "başlamak", "istedi", "."],
+            &[
+                "Bakanlığın",
+                "aldığı",
+                "kararlar",
+                "yarın",
+                "yürürlüğe",
+                "girecek",
+                ".",
+            ],
+        ];
+        for kelimeler in cumleler {
+            let lemma: Vec<Vec<Analysis>> =
+                kelimeler.iter().map(|w| c.lemma_candidates(w)).collect();
+            let mut cu = super::Cumle::new(kelimeler);
+            cu.turleri_kur(&lemma);
+            let kok = c.disambiguate(kelimeler);
+            assert_eq!(
+                um.sec_acgozlu(&cu, &kok),
+                um.sec_viterbi2(&cu, &kok, 1),
+                "beam=1 açgözlüyle birebir eşleşmeli: {kelimeler:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn upos_viterbi1_kaba_kuvvet_kesin_esitligi() {
+        let c = Analyzer::new();
+        let kelimeler: &[&str] = &["Ali", "eve", "gitti"];
+        let adaylar: Vec<Vec<Analysis>> = kelimeler.iter().map(|w| c.analyze(w)).collect();
+        let mut cu = super::Cumle::new(kelimeler);
+        cu.turleri_kur(&adaylar);
+        let kok = c.disambiguate(kelimeler);
+
+        // Deterministik sentetik ağırlık tablosu (emisyon + 1. derece geçiş).
+        let mut m = super::Model::default();
+        let mut em = Vec::new();
+        let mut g1 = Vec::new();
+        for (i, a) in kok.iter().enumerate() {
+            super::upos_ozellikleri_emisyon(&cu, i, a.as_ref(), &mut em);
+            for (idx, &k) in em.iter().enumerate() {
+                for y in 0..super::UPOS.len() {
+                    let w = (((k.wrapping_add(y as u64 * 131 + idx as u64 * 17)) % 23) as f32
+                        - 11.0)
+                        * 0.125;
+                    m.agirlik.insert(super::upos_anahtar(k, y), w);
+                }
+            }
+            let t1_adaylar: Vec<u64> = if i == 0 {
+                vec![super::features::BAS]
+            } else {
+                (1..=super::UPOS.len() as u64).collect()
+            };
+            for t1 in t1_adaylar {
+                super::upos_ozellikleri_gecis1(&cu, i, a.as_ref(), t1, &mut g1);
+                for &k in &g1 {
+                    for y in 0..super::UPOS.len() {
+                        let w = (((k.wrapping_mul(31).wrapping_add(y as u64 * 73)) % 29) as f32
+                            - 14.0)
+                            * 0.25;
+                        m.agirlik.insert(super::upos_anahtar(k, y), w);
+                    }
+                }
+            }
+        }
+        let um = super::UposModel::modelden(&m);
+        let vit = um.sec_viterbi1(&cu, &kok);
+
+        // Kaba kuvvet: tüm 17^3 = 4913 diziyi tara ve kesin en yüksek puanlı yolu bul.
+        let mut en_yol = [0usize; 3];
+        let mut en_skor = f32::NEG_INFINITY;
+        for y0 in 0..super::UPOS.len() {
+            for y1 in 0..super::UPOS.len() {
+                for y2 in 0..super::UPOS.len() {
+                    let yol = [y0, y1, y2];
+                    let mut toplam = 0.0f32;
+                    for (i, &y) in yol.iter().enumerate() {
+                        let t1 = if i == 0 {
+                            super::features::BAS
+                        } else {
+                            yol[i - 1] as u64 + 1
+                        };
+                        super::upos_ozellikleri_emisyon(&cu, i, kok[i].as_ref(), &mut em);
+                        super::upos_ozellikleri_gecis1(&cu, i, kok[i].as_ref(), t1, &mut g1);
+                        for &k in em.iter().chain(g1.iter()) {
+                            toplam += m
+                                .agirlik
+                                .get(&super::upos_anahtar(k, y))
+                                .copied()
+                                .unwrap_or(0.0);
+                        }
+                    }
+                    if toplam > en_skor {
+                        en_skor = toplam;
+                        en_yol = yol;
+                    }
+                }
+            }
+        }
+        assert_eq!(vit, en_yol.to_vec());
     }
 }
