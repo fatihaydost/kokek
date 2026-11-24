@@ -4,7 +4,7 @@ use crate::automaton::Analysis;
 use crate::lexicon::HizliMap;
 
 use super::context::Cumle;
-use super::features::ozellikler_seviye;
+use super::features::{ozellikler_l3_aday, ozellikler_seviye};
 use super::model::Model;
 
 /// Ortalamalı perceptron eğiticisi: w ağırlık, u adım ağırlıklı toplam; ortalama = w - u / c.
@@ -46,4 +46,18 @@ pub fn ozellikler_ablasyon(
     f: &mut Vec<u64>,
 ) {
     ozellikler_seviye(seviye, c, i, a, onceki, f);
+}
+
+/// J7 dev şablon seçimi için `AdayBaglami`'sız L3+ek aday özellik çıkarımı.
+/// `bayraklar`: bit 0 = `h(63,64)`, bit 1 = `h(65)`, bit 2 = `h(58)` (yalnız cümle sonu).
+#[doc(hidden)]
+pub fn ozellikler_j7_aday(
+    bayraklar: u8,
+    c: &Cumle,
+    i: usize,
+    a: &Analysis,
+    onceki: Option<&Analysis>,
+    f: &mut Vec<u64>,
+) {
+    ozellikler_l3_aday(bayraklar, c, i, a, onceki, f);
 }

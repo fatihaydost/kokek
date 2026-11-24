@@ -1,6 +1,7 @@
 //! Feature extraction for morphological disambiguation, UD lemma selection, and UPOS tagging.
 
 use crate::automaton::{Analysis, turetme_eki};
+use crate::lexicon::binutil::fnv1a_64;
 use crate::lexicon::{Pos, PronounKind, fx, tur_no};
 use crate::phonology::{kucult, sapkasiz_harf};
 
@@ -11,6 +12,77 @@ const CARPAN: u64 = 0x51_7c_c1_b7_27_22_0a_95;
 pub(super) const BAS: u64 = 0x9e37_79b9_7f4a_7c15;
 pub(super) const SON: u64 = 0xc2b3_e1f7_3a5d_9b01;
 pub(super) const EKSIZ: u64 = 0x7a1f_0c35_d2e4_8b63;
+
+/// Canonical ASCII schema descriptor for legacy [`FeatureSchema::V2Full`] (`L5`).
+pub const ANALYSIS_SCHEMA_DESC_V2: &[u8] =
+    b"kokek:kkm1:analysis:v1|fx=517cc1b727220a95|pos=1..19|tpl=1..21,51..59,63..69,90..94";
+
+/// Canonical ASCII schema descriptor for [`FeatureSchema::V3Pruned`] (`L3 + h(63,64)`).
+pub const ANALYSIS_SCHEMA_DESC_V3: &[u8] =
+    b"kokek:kkm1:analysis:v3|fx=517cc1b727220a95|pos=1..19|tpl=1..21,51..53,55..57,63..64,90..93";
+
+/// Deterministic 64-bit FNV-1a schema hash for legacy [`FeatureSchema::V2Full`].
+pub const ANALYSIS_SCHEMA_HASH_V2: u64 = fnv1a_64(ANALYSIS_SCHEMA_DESC_V2);
+
+/// Deterministic 64-bit FNV-1a schema hash for [`FeatureSchema::V3Pruned`].
+pub const ANALYSIS_SCHEMA_HASH_V3: u64 = fnv1a_64(ANALYSIS_SCHEMA_DESC_V3);
+
+/// Feature template schema for morphological analysis disambiguation (`secim.kkm1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FeatureSchema {
+    /// Legacy full L5 template set (`h(1..21, 51..59, 63..69, 90..94)`), requiring the
+    /// whole-sentence `AdayBaglami` pre-pass.
+    V2Full,
+    /// Ablation-pruned v0.3 template set (`h(1..21, 51..53, 55..57, 63..64, 90..93)`): L3 +
+    /// local genitive-possessive agreement `h(63, 64)`, requiring no `AdayBaglami` pre-pass.
+    #[default]
+    V3Pruned,
+}
+
+impl FeatureSchema {
+    /// Canonical ASCII schema descriptor hashed into `KKM1::schema_hash`.
+    #[inline]
+    pub const fn descriptor(self) -> &'static [u8] {
+        match self {
+            Self::V2Full => ANALYSIS_SCHEMA_DESC_V2,
+            Self::V3Pruned => ANALYSIS_SCHEMA_DESC_V3,
+        }
+    }
+
+    /// Deterministic 64-bit FNV-1a `KKM1::schema_hash` for this feature schema.
+    #[inline]
+    pub const fn schema_hash(self) -> u64 {
+        match self {
+            Self::V2Full => ANALYSIS_SCHEMA_HASH_V2,
+            Self::V3Pruned => ANALYSIS_SCHEMA_HASH_V3,
+        }
+    }
+
+    /// Returns whether this schema reads the whole-sentence candidate context (`Cumle::baglam`).
+    #[inline]
+    pub const fn needs_candidate_context(self) -> bool {
+        match self {
+            Self::V2Full => true,
+            Self::V3Pruned => false,
+        }
+    }
+
+    /// Extracts morphological disambiguation features for candidate `a` at token position `i`.
+    #[inline]
+    pub fn extract(
+        self,
+        c: &Cumle,
+        i: usize,
+        a: &Analysis,
+        onceki: Option<&Analysis>,
+        f: &mut Vec<u64>,
+    ) {
+        match self {
+            Self::V2Full => ozellikler_seviye(5, c, i, a, onceki, f),
+            Self::V3Pruned => ozellikler_v3_pruned(c, i, a, onceki, f),
+        }
+    }
+}
 
 /// Özellik çıkarıcı imzası.
 pub type OzellikFn = fn(&Cumle, usize, &Analysis, Option<&Analysis>, &mut Vec<u64>);
@@ -142,7 +214,6 @@ pub(super) struct SecimAdayOzeti {
     pub(super) st: u64,
     pub(super) cek: u64,
     pub(super) ek_say: u64,
-    pub(super) son_yapim: u64,
     pub(super) tamlayan: u64,
 }
 
@@ -154,12 +225,6 @@ impl SecimAdayOzeti {
         let son = son_ek(a);
         let (dizi, st, cek) = aday_ozeti(a);
         let ek_say = a.morphemes.len().min(6) as u64;
-        let son_yapim = a
-            .morphemes
-            .iter()
-            .rev()
-            .find(|e| e.id.is_derivational())
-            .map_or(EKSIZ, |e| fx(e.id.as_str()));
         let son_k = a.morphemes.last().map_or("", |e| e.id.as_str());
         let tamlayan =
             if son_k == "Gen" && !matches!(a.root.as_str(), "ben" | "sen" | "biz" | "siz") {
@@ -181,7 +246,6 @@ impl SecimAdayOzeti {
             st,
             cek,
             ek_say,
-            son_yapim,
             tamlayan,
         }
     }
@@ -251,38 +315,34 @@ fn ozellikler_temel_seviye(
     (son, dizi, st, cek)
 }
 
-/// `i`. kelimenin `a` adayının özellikleri; `onceki` soldaki seçilmiş çözümleme.
+/// `i`. kelimenin `a` adayının varsayılan (`FeatureSchema::V3Pruned`) özellikleri;
+/// `onceki` soldaki seçilmiş çözümleme (`AdayBaglami` gerektirmez).
 pub fn ozellikler(c: &Cumle, i: usize, a: &Analysis, onceki: Option<&Analysis>, f: &mut Vec<u64>) {
-    ozellikler_seviye(5, c, i, a, onceki, f);
+    ozellikler_v3_pruned(c, i, a, onceki, f);
 }
 
+/// `FeatureSchema::V3Pruned`: L3 (`h(1..21, 51..53, 55..57, 90..93)`) + yakın tamlayan-iyelik
+/// uyumu `h(63, 64)` (`AdayBaglami` gerektirmez).
 #[inline(always)]
-pub(super) fn ozellikler_seviye(
-    seviye: u8,
+pub(super) fn ozellikler_v3_pruned(
     c: &Cumle,
     i: usize,
     a: &Analysis,
     onceki: Option<&Analysis>,
     f: &mut Vec<u64>,
 ) {
-    let (son, _, st, cek) = ozellikler_temel_seviye(seviye, c, i, a, onceki, f);
-    let ilk = u64::from(i == 0);
-    let buyuk = u64::from(c.buyuk[i]);
-    f.extend([h(51, &[st, cek, son]), h(52, &[buyuk, ilk, st, cek, son])]);
-    if seviye < 2 {
-        return;
+    let (_, _, cek, _) = ozellikler_l3_ic(c, i, a, onceki, f);
+    let (cogul, iyelik) = (cek >> 4, cek & 15);
+    let tam = u64::from(c.zamir[i] >> 4);
+    if iyelik != 0 && tam != 0 {
+        f.push(h(63, &[tam, iyelik]));
+        f.push(h(64, &[tam, cogul, iyelik]));
     }
-    let p2 = i.checked_sub(1).map_or(BAS, |j| c.parca[j][1]);
-    let n2 = c.parca.get(i + 1).map_or(SON, |x| x[1]);
-    f.extend([h(55, &[p2, st, cek, son]), h(56, &[n2, st, cek, son])]);
-    if seviye < 3 {
-        return;
-    }
-    let (pst, pson, pcek) = onceki.map_or((BAS, BAS, BAS), |o| {
-        let (_, ost, ocek) = aday_ozeti(o);
-        (ost, son_ek(o), ocek)
-    });
-    let onceki_tamlayan = onceki.map_or(0u64, |o| {
+}
+
+#[inline(always)]
+fn onceki_tamlayan_kodu(onceki: Option<&Analysis>) -> u64 {
+    onceki.map_or(0u64, |o| {
         let (_, ost, ocek) = aday_ozeti(o);
         let son_k = o.morphemes.last().map_or("", |e| e.id.as_str());
         if son_k == "Gen" && !matches!(o.root.as_str(), "ben" | "sen" | "biz" | "siz") {
@@ -296,8 +356,33 @@ pub(super) fn ozellikler_seviye(
         } else {
             0
         }
+    })
+}
+
+/// Seviye 3 (L3: `h(1..21, 51..53, 55..57, 90..93)`) özelliklerini yazar ve `(son, st, cek, onceki_tamlayan)` döndürür.
+#[inline(always)]
+fn ozellikler_l3_ic(
+    c: &Cumle,
+    i: usize,
+    a: &Analysis,
+    onceki: Option<&Analysis>,
+    f: &mut Vec<u64>,
+) -> (u64, u64, u64, u64) {
+    let (son, _, st, cek) = ozellikler_temel_seviye(3, c, i, a, onceki, f);
+    let ilk = u64::from(i == 0);
+    let buyuk = u64::from(c.buyuk[i]);
+    let p2 = i.checked_sub(1).map_or(BAS, |j| c.parca[j][1]);
+    let n2 = c.parca.get(i + 1).map_or(SON, |x| x[1]);
+    let (pst, pson, pcek) = onceki.map_or((BAS, BAS, BAS), |o| {
+        let (_, ost, ocek) = aday_ozeti(o);
+        (ost, son_ek(o), ocek)
     });
+    let onceki_tamlayan = onceki_tamlayan_kodu(onceki);
     f.extend([
+        h(51, &[st, cek, son]),
+        h(52, &[buyuk, ilk, st, cek, son]),
+        h(55, &[p2, st, cek, son]),
+        h(56, &[n2, st, cek, son]),
         h(53, &[onceki_tamlayan, st, cek, son]),
         h(57, &[pst, pson, pcek, st, cek, son]),
         h(90, &[pst, st]),
@@ -305,6 +390,67 @@ pub(super) fn ozellikler_seviye(
         h(92, &[pst, cek, son]),
         h(93, &[pson, cek]),
     ]);
+    (son, st, cek, onceki_tamlayan)
+}
+
+/// L3 tabanı üzerine `AdayBaglami` gerektirmeyen aday şablon kombinasyonları (J7 dev ablasyonu için).
+/// `bayraklar`: bit 0 = `h(63,64)`, bit 1 = `h(65)`, bit 2 = `h(58)` (yalnız cümle sonu).
+#[cfg(feature = "train-hooks")]
+#[inline(always)]
+pub(super) fn ozellikler_l3_aday(
+    bayraklar: u8,
+    c: &Cumle,
+    i: usize,
+    a: &Analysis,
+    onceki: Option<&Analysis>,
+    f: &mut Vec<u64>,
+) {
+    let ek_63_64 = (bayraklar & 1) != 0;
+    let ek_65 = (bayraklar & 2) != 0;
+    let ek_58_cumle = (bayraklar & 4) != 0;
+    let (son, st, cek, onceki_tamlayan) = ozellikler_l3_ic(c, i, a, onceki, f);
+    if ek_58_cumle {
+        f.push(h(58, &[u64::from(i == c.yuklem), st, son]));
+    }
+    if ek_63_64 || ek_65 {
+        let zb = c.zamir[i];
+        let (tam, oz) = (u64::from(zb >> 4), u64::from(zb & 15));
+        let (cogul, iyelik) = (cek >> 4, cek & 15);
+        if iyelik != 0 {
+            if ek_63_64 && tam != 0 {
+                f.push(h(63, &[tam, iyelik]));
+                f.push(h(64, &[tam, cogul, iyelik]));
+            }
+            if ek_65 && oz != 0 {
+                f.push(h(65, &[oz, onceki_tamlayan, iyelik]));
+            }
+        }
+    }
+}
+
+#[inline(always)]
+pub(super) fn ozellikler_seviye(
+    seviye: u8,
+    c: &Cumle,
+    i: usize,
+    a: &Analysis,
+    onceki: Option<&Analysis>,
+    f: &mut Vec<u64>,
+) {
+    if seviye < 3 {
+        let (son, _, st, cek) = ozellikler_temel_seviye(seviye, c, i, a, onceki, f);
+        let ilk = u64::from(i == 0);
+        let buyuk = u64::from(c.buyuk[i]);
+        f.extend([h(51, &[st, cek, son]), h(52, &[buyuk, ilk, st, cek, son])]);
+        if seviye < 2 {
+            return;
+        }
+        let p2 = i.checked_sub(1).map_or(BAS, |j| c.parca[j][1]);
+        let n2 = c.parca.get(i + 1).map_or(SON, |x| x[1]);
+        f.extend([h(55, &[p2, st, cek, son]), h(56, &[n2, st, cek, son])]);
+        return;
+    }
+    let (son, st, cek, onceki_tamlayan) = ozellikler_l3_ic(c, i, a, onceki, f);
     if seviye < 4 {
         return;
     }

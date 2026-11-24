@@ -53,9 +53,14 @@ pub const fn fnv1a_64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Canonical `schema_hash` for `secim.kkm1` (`model_kind = 1`, Analysis).
-pub const ANALYSIS_SCHEMA_HASH: u64 = fnv1a_64(
+/// Legacy `schema_hash` for `FeatureSchema::V2Full` (`L5`, kept for drift-rejection tests).
+pub const ANALYSIS_SCHEMA_HASH_V2: u64 = fnv1a_64(
     b"kokek:kkm1:analysis:v1|fx=517cc1b727220a95|pos=1..19|tpl=1..21,51..59,63..69,90..94",
+);
+
+/// Canonical `schema_hash` for `secim.kkm1` (`model_kind = 1`, Analysis, `FeatureSchema::V3Pruned`).
+pub const ANALYSIS_SCHEMA_HASH: u64 = fnv1a_64(
+    b"kokek:kkm1:analysis:v3|fx=517cc1b727220a95|pos=1..19|tpl=1..21,51..53,55..57,63..64,90..93",
 );
 
 /// Canonical `schema_hash` for `lemma.kkm1` (`model_kind = 2`, Lemma).
@@ -312,8 +317,10 @@ mod tests {
     #[test]
     fn schema_hashes_are_distinct_and_nonzero() {
         assert_ne!(ANALYSIS_SCHEMA_HASH, 0);
+        assert_ne!(ANALYSIS_SCHEMA_HASH_V2, 0);
         assert_ne!(LEMMA_SCHEMA_HASH, 0);
         assert_ne!(UPOS_SCHEMA_HASH, 0);
+        assert_ne!(ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2);
         assert_ne!(ANALYSIS_SCHEMA_HASH, LEMMA_SCHEMA_HASH);
         assert_ne!(ANALYSIS_SCHEMA_HASH, UPOS_SCHEMA_HASH);
         assert_ne!(LEMMA_SCHEMA_HASH, UPOS_SCHEMA_HASH);

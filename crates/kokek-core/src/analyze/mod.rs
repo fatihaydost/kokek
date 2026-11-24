@@ -1098,7 +1098,7 @@ mod testler {
 
         // Embedded model initializes cleanly via fallible loader.
         let embedded = crate::disambig::try_embedded_secim().unwrap();
-        assert_eq!(embedded.header().entry_count, 164_452);
+        assert_eq!(embedded.header().entry_count, 154_523);
 
         // TruncatedData
         assert!(matches!(
@@ -1137,13 +1137,25 @@ mod testler {
             Err(KokekError::CorruptChecksum { format: "KKM1", .. })
         ));
 
-        // SchemaMismatch (with valid recomputed CRC-32)
+        // SchemaMismatch (with valid recomputed CRC-32), including legacy V2Full schema hash.
         let mut bad_schema = secim_bytes.to_vec();
         bad_schema[8] ^= 0x01;
         recompute_kkm1_crc32(&mut bad_schema);
         assert!(matches!(
             Analyzer::builder().with_analysis_model_bytes(bad_schema),
             Err(KokekError::SchemaMismatch { model: "secim", .. })
+        ));
+        let mut v2_schema = secim_bytes.to_vec();
+        v2_schema[8..16].copy_from_slice(&crate::disambig::ANALYSIS_SCHEMA_HASH_V2.to_le_bytes());
+        recompute_kkm1_crc32(&mut v2_schema);
+        assert!(matches!(
+            Analyzer::builder().with_analysis_model_bytes(v2_schema),
+            Err(KokekError::SchemaMismatch {
+                model: "secim",
+                expected,
+                found,
+            }) if expected == crate::disambig::ANALYSIS_SCHEMA_HASH
+                && found == crate::disambig::ANALYSIS_SCHEMA_HASH_V2
         ));
 
         // ModelKindMismatch (kind=Lemma=2 with valid recomputed CRC-32)

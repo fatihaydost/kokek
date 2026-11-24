@@ -15,16 +15,18 @@ pub mod viterbi;
 
 pub use context::Cumle;
 pub use features::{
+    ANALYSIS_SCHEMA_DESC_V2, ANALYSIS_SCHEMA_DESC_V3, ANALYSIS_SCHEMA_HASH_V3, FeatureSchema,
     OzellikFn, UPOS, ozellikler, ozellikler_lemma, tur_adi, upos_anahtar, upos_ozellikleri,
     upos_ozellikleri_emisyon, upos_ozellikleri_gecis1, upos_ozellikleri_gecis2, yuzey_w_w3,
 };
 pub use kkm1::{
-    ANALYSIS_SCHEMA_HASH, Kkm1Header, Kkm1ScalarReader, Kkm1UposReader, Kkm1UposSubheader,
-    LEMMA_SCHEMA_HASH, ModelKind, QuantType, QuantizedModel, QuantizedUposModel, UPOS_SCHEMA_HASH,
+    ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2, Kkm1Header, Kkm1ScalarReader, Kkm1UposReader,
+    Kkm1UposSubheader, LEMMA_SCHEMA_HASH, ModelKind, QuantType, QuantizedModel, QuantizedUposModel,
+    UPOS_SCHEMA_HASH,
 };
 pub use model::{Model, UposModel};
 #[cfg(feature = "train-hooks")]
-pub use train::{Egitici, ozellikler_ablasyon};
+pub use train::{Egitici, ozellikler_ablasyon, ozellikler_j7_aday};
 pub use viterbi::UPOS_VITERBI_BEAM;
 
 pub(crate) use kkm1::ModelSource;
@@ -171,6 +173,8 @@ mod testler {
         let cumleler: &[&[&str]] = &[
             &["Ali", "kitabını", "aldı", "."],
             &["Sen", "kitabını", "aldın", "."],
+            &["Senin", "kitabını", "okudum", "."],
+            &["Benim", "evimde", "kaldı", "."],
             &["Gelen", "adam", "gelecek", "hafta", "gidecek", "."],
             &["Yüzü", "güldü", ",", "kazı", "başladı", "."],
             &["Ders", "kitapları", "masada", "kaldı", "."],
@@ -195,10 +199,13 @@ mod testler {
         for kelimeler in cumleler {
             let adaylar: Vec<Vec<Analysis>> = kelimeler.iter().map(|w| c.analyze(w)).collect();
             let cu = super::Cumle::new(kelimeler);
-            cu.baglam_kur(&adaylar);
             let hizli = m.sec_viterbi(&cu, &adaylar);
             let genel = m.sec_viterbi_ile(&cu, &adaylar, super::ozellikler);
             assert_eq!(hizli, genel, "Viterbi eşdeğerliği bozuldu: {kelimeler:?}");
+            assert!(
+                cu.baglam.get().is_none(),
+                "V3Pruned yolunda AdayBaglami kurulmamalı: {kelimeler:?}"
+            );
         }
     }
 

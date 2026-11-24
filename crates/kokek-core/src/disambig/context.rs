@@ -59,7 +59,8 @@ pub struct Cumle<'a> {
     lexicon: Option<LexiconView<'a>>,
 }
 
-/// Konum `i` için adaya veya önceki kelimeye bağlı olmayan cümle içi bağlam sabitleri.
+/// Konum `i` için adaya veya önceki kelimeye bağlı olmayan cümle içi bağlam sabitleri
+/// (`FeatureSchema::V3Pruned`: `AdayBaglami` gerektirmez).
 #[derive(Clone, Copy)]
 pub(super) struct KonumBaglami {
     pub(super) w: u64,
@@ -72,12 +73,6 @@ pub(super) struct KonumBaglami {
     pub(super) n2: u64,
     pub(super) n3: u64,
     pub(super) tam: u64,
-    pub(super) oz: u64,
-    pub(super) sonraki_fiil: u64,
-    pub(super) sag_ipucu: u64,
-    pub(super) yuklem_mi: u64,
-    pub(super) ykisi: u64,
-    pub(super) yetken: u64,
 }
 
 impl KonumBaglami {
@@ -93,34 +88,7 @@ impl KonumBaglami {
             .parca
             .get(i + 1)
             .map_or((SON, SON, SON), |x| (x[0], x[1], x[2]));
-        let zb = c.zamir[i];
-        let (tam, oz) = (u64::from(zb >> 4), u64::from(zb & 15));
-        let (sonraki_fiil, sag_ipucu, yuklem_mi, ykisi, yetken) = if let Some(bg) = c.baglam.get() {
-            let (sf, si) = bg.maske.get(i + 1).map_or((0u64, 0u64), |&m| {
-                let f_durum = if (m & M_SADECE_FIIL) != 0 && (m & M_ETKEN_FIIL) != 0 {
-                    2
-                } else if (m & M_FIIL_VAR) != 0 {
-                    1
-                } else {
-                    0
-                };
-                (f_durum, u64::from((m >> 9) & 15))
-            });
-            let ky = bg.alt_yuklem[i];
-            let ymi = u64::from(i == ky || i == c.yuklem);
-            let (yk, ye) = if ky < bg.maske.len() && ky != i {
-                let ym = bg.maske[ky];
-                (
-                    u64::from((ym >> 4) & 15),
-                    u64::from((ym & M_ETKEN_FIIL) != 0),
-                )
-            } else {
-                (0, 0)
-            };
-            (sf, si, ymi, yk, ye)
-        } else {
-            (0, 0, u64::from(i == c.yuklem), 0, 0)
-        };
+        let tam = u64::from(c.zamir[i] >> 4);
         KonumBaglami {
             w,
             w3,
@@ -132,12 +100,6 @@ impl KonumBaglami {
             n2,
             n3,
             tam,
-            oz,
-            sonraki_fiil,
-            sag_ipucu,
-            yuklem_mi,
-            ykisi,
-            yetken,
         }
     }
 }
