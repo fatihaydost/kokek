@@ -8,7 +8,10 @@
 //! Çalıştırma: `cargo run --release --example makale_analiz`
 
 use kokek_core::automaton::turetme_eki;
-use kokek_core::disambig::{Cumle, Egitici, Model, OzellikFn, ozellikler_ablasyon};
+use kokek_core::disambig::{
+    ANALYSIS_SCHEMA_HASH, Cumle, Egitici, Model, ModelKind, OzellikFn, QuantizedModel, ozellikler,
+    ozellikler_ablasyon,
+};
 use kokek_core::lexicon::HizliMap;
 use kokek_core::tr::{Analiz, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};
 use std::collections::HashSet;
@@ -958,20 +961,77 @@ fn olc_vektor(m: &Model, ornekler: &[&Ornek], oz: OzellikFn, viterbi: bool) -> [
     v
 }
 
+fn olc_quantized(m: &QuantizedModel, ornekler: &[&Ornek]) -> Olcum {
+    let (mut token, mut tavan, mut kok, mut tam_uyumlu, mut tam_siki) =
+        (0usize, 0usize, 0usize, 0usize, 0usize);
+    for o in ornekler {
+        let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
+        let c = Cumle::new(&ham);
+        let secim = m.sec_viterbi(&c, &o.adaylar);
+        for (i, g) in o.altin.iter().enumerate() {
+            let Some(g) = g else {
+                continue;
+            };
+            token += 1;
+            let km = &o.kok_uyum[i];
+            let tm = &o.tam_uyum[i];
+            tavan += usize::from(km.iter().any(|&x| x));
+            if let Some(s) = secim[i] {
+                kok += usize::from(km[s]);
+                tam_uyumlu += usize::from(tm[s]);
+                tam_siki += usize::from(siki_tam_uyum(&o.adaylar[i][s], g));
+            }
+        }
+    }
+    let y = |x: usize| 100.0 * x as f64 / token.max(1) as f64;
+    Olcum {
+        cumle: ornekler.len(),
+        token,
+        tavan_kok: y(tavan),
+        kok: y(kok),
+        tam_uyumlu: y(tam_uyumlu),
+        tam_siki: y(tam_siki),
+    }
+}
+
+fn olc_vektor_quantized(m: &QuantizedModel, ornekler: &[&Ornek]) -> [Vec<u8>; 3] {
+    let mut v: [Vec<u8>; 3] = Default::default();
+    for o in ornekler {
+        let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
+        let c = Cumle::new(&ham);
+        let secim = m.sec_viterbi(&c, &o.adaylar);
+        for (i, g) in o.altin.iter().enumerate() {
+            let Some(g) = g else { continue };
+            let (k, t, s) = secim[i].map_or((false, false, false), |s| {
+                (
+                    o.kok_uyum[i][s],
+                    o.tam_uyum[i][s],
+                    siki_tam_uyum(&o.adaylar[i][s], g),
+                )
+            });
+            v[0].push(u8::from(k));
+            v[1].push(u8::from(t));
+            v[2].push(u8::from(s));
+        }
+    }
+    v
+}
+
 fn ablasyon_vektor_kaydet(
     yol: &str,
     tum: &[Ornek],
     e: &[usize],
     g: &[usize],
     t: &[usize],
-    gomulu: &Model,
+    gomulu: &QuantizedModel,
 ) {
-    let tanim: [(&str, OzellikFn, bool); 5] = [
+    let tanim: [(&str, OzellikFn, bool); 6] = [
         ("a_unigram_acgozlu", oz_lvl1, false),
         ("b_komsu_ikili_acgozlu", oz_lvl2, false),
         ("c_viterbi_gecis", oz_lvl3, true),
         ("d_yuklem_sag_ipucu", oz_lvl4, true),
         ("e_zamir_iyelik_tam", oz_lvl5, true),
+        ("f_v3pruned", ozellikler, true),
     ];
     let test_ref: Vec<&Ornek> = t.iter().map(|&i| &tum[i]).collect();
     let mut sonuclar: Vec<(String, usize, [Vec<u8>; 3])> = std::thread::scope(|s| {
@@ -997,8 +1057,8 @@ fn ablasyon_vektor_kaydet(
     });
     sonuclar.push((
         "gomulu_secim_bin".into(),
-        gomulu.agirlik.len(),
-        olc_vektor(gomulu, &test_ref, oz_lvl5, true),
+        gomulu.header().entry_count as usize,
+        olc_vektor_quantized(gomulu, &test_ref),
     ));
     let dizi = |v: &[u8]| v.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
     let belge: Vec<String> = test_ref
@@ -1537,11 +1597,19 @@ fn main() {
         t0.elapsed().as_secs_f64()
     );
 
-    // 1. Gömülü modeller ve bayt boyutları
+    // 1. Gömülü modeller ve bayt boyutları (v0.3 KKM1 sıfır-kopya + .bin arşiv boyutları)
     let secim_bayt = std::fs::metadata("data/secim.bin").unwrap().len();
     let lemma_bayt = std::fs::metadata("data/lemma.bin").unwrap().len();
     let upos_bayt = std::fs::metadata("data/upos.bin").unwrap().len();
-    let secim_model = Model::baytlardan(include_bytes!("../../../../data/secim.bin"));
+    let secim_kkm1_bayt = std::fs::metadata("data/secim.kkm1").unwrap().len();
+    let lemma_kkm1_bayt = std::fs::metadata("data/lemma.kkm1").unwrap().len();
+    let upos_kkm1_bayt = std::fs::metadata("data/upos.kkm1").unwrap().len();
+    let secim_model = QuantizedModel::from_bytes(
+        include_bytes!("../../../../data/secim.kkm1"),
+        ModelKind::Analysis,
+        ANALYSIS_SCHEMA_HASH,
+    )
+    .expect("secim.kkm1");
     let lemma_model = Model::baytlardan(include_bytes!("../../../../data/lemma.bin"));
     let upos_model = Model::baytlardan(include_bytes!("../../../../data/upos.bin"));
 
@@ -1620,8 +1688,14 @@ fn main() {
         ),
         (
             "e_zamir_iyelik_tam",
-            "(e) +Pronoun & possessive agreement (Full)",
+            "(e) +Pronoun & possessive agreement (V2Full)",
             oz_lvl5,
+            true,
+        ),
+        (
+            "f_v3pruned",
+            "(f) V3Pruned (J7 feature schema, clean train)",
+            ozellikler,
             true,
         ),
     ];
@@ -1661,7 +1735,7 @@ fn main() {
                 e_idx,
                 g_idx,
                 t_idx,
-                oz_lvl5,
+                ozellikler,
                 true,
             ));
             let (e_idx, g_idx, t_idx) = bol_80_10_10_belge(&ornekler, belge_say, seed);
@@ -1672,7 +1746,7 @@ fn main() {
                 e_idx,
                 g_idx,
                 t_idx,
-                oz_lvl5,
+                ozellikler,
                 true,
             ));
         }
@@ -1683,7 +1757,7 @@ fn main() {
             sent_egitim.clone(),
             sent_gel.clone(),
             sent_test.clone(),
-            oz_lvl5,
+            ozellikler,
             true,
         ));
         jobs.push((
@@ -1693,7 +1767,7 @@ fn main() {
             doc_egitim.clone(),
             doc_gel.clone(),
             doc_test.clone(),
-            oz_lvl5,
+            ozellikler,
             true,
         ));
         jobs
@@ -1765,13 +1839,13 @@ fn main() {
     ablasyon_sonuclari.sort_by_key(|x| x.0);
     sizinti_sonuclari.sort_by_key(|x| x.0);
 
-    // Ayrıca gömülü data/secim.bin için <DOC> dev & test ölçümü
+    // Ayrıca gömülü data/secim.kkm1 (V3Pruned + J1 noise-mix) için <DOC> dev & test ölçümü
     let doc_gel_ref: Vec<&Ornek> = doc_gel.iter().map(|&i| &ornekler[i]).collect();
     let doc_test_ref: Vec<&Ornek> = doc_test.iter().map(|&i| &ornekler[i]).collect();
-    let gomulu_gel = olc_ile(&secim_model, &doc_gel_ref, oz_lvl5, true);
-    let gomulu_test = olc_ile(&secim_model, &doc_test_ref, oz_lvl5, true);
+    let gomulu_gel = olc_quantized(&secim_model, &doc_gel_ref);
+    let gomulu_test = olc_quantized(&secim_model, &doc_test_ref);
 
-    let full_abl = &ablasyon_sonuclari[4].1;
+    let full_abl = &ablasyon_sonuclari[5].1;
 
     // JSON oluşturma
     let mut json = String::new();
@@ -1788,10 +1862,10 @@ fn main() {
     // Bölüm 1: Hiperparametreler ve model boyutu
     let _ = writeln!(
         json,
-        "  \"model_hiperparametreleri_ve_boyutu\": {{\n    \"secim\": {{\n      \"algoritma\": \"Averaged structured perceptron with first-order Viterbi decoding\",\n      \"egitim_turu_epochs\": {TURLAR},\n      \"karistirma_tohumu\": 7,\n      \"budama_esigi_ESIK\": {ESIK:.1},\n      \"gumus_uyum_onarimi\": \"train_only\",\n      \"ham_ozellik_sayisi_full_doc\": {},\n      \"budanmis_ozellik_sayisi_full_doc\": {},\n      \"gomulu_secim_bin_ozellik_sayisi\": {},\n      \"gomulu_secim_bin_bayt\": {secim_bayt},\n      \"gomulu_doc_gelistirme_kok_yuzde\": {:.4},\n      \"gomulu_doc_gelistirme_uyumlu_tam_yuzde\": {:.4},\n      \"gomulu_doc_test_kok_yuzde\": {:.4},\n      \"gomulu_doc_test_uyumlu_tam_yuzde\": {:.4},\n      \"gomulu_doc_test_siki_tam_yuzde\": {:.4}\n    }},\n    \"lemma\": {{\n      \"algoritma\": \"Averaged perceptron with domain adaptation (ALAN=1, greedy)\",\n      \"gomulu_lemma_bin_ozellik_sayisi\": {},\n      \"gomulu_lemma_bin_bayt\": {lemma_bayt}\n    }},\n    \"upos\": {{\n      \"algoritma\": \"Averaged perceptron with domain adaptation (ALAN=1, greedy left-to-right)\",\n      \"gomulu_upos_bin_ozellik_sayisi\": {},\n      \"gomulu_upos_bin_bayt\": {upos_bayt}\n    }}\n  }},",
+        "  \"model_hiperparametreleri_ve_boyutu\": {{\n    \"secim\": {{\n      \"algoritma\": \"Averaged structured perceptron with first-order Viterbi decoding (V3Pruned + J1 80/10/10 noise-mix, KKM1 int16)\",\n      \"egitim_turu_epochs\": {TURLAR},\n      \"karistirma_tohumu\": 7,\n      \"budama_esigi_ESIK\": {ESIK:.1},\n      \"gumus_uyum_onarimi\": \"train_only\",\n      \"ham_ozellik_sayisi_full_doc\": {},\n      \"budanmis_ozellik_sayisi_full_doc\": {},\n      \"gomulu_secim_bin_ozellik_sayisi\": {},\n      \"gomulu_secim_bin_bayt\": {secim_bayt},\n      \"gomulu_secim_kkm1_bayt\": {secim_kkm1_bayt},\n      \"gomulu_doc_gelistirme_kok_yuzde\": {:.4},\n      \"gomulu_doc_gelistirme_uyumlu_tam_yuzde\": {:.4},\n      \"gomulu_doc_test_kok_yuzde\": {:.4},\n      \"gomulu_doc_test_uyumlu_tam_yuzde\": {:.4},\n      \"gomulu_doc_test_siki_tam_yuzde\": {:.4}\n    }},\n    \"lemma\": {{\n      \"algoritma\": \"Averaged perceptron with domain adaptation (ALAN=1, greedy, KKM1 int16)\",\n      \"gomulu_lemma_bin_ozellik_sayisi\": {},\n      \"gomulu_lemma_bin_bayt\": {lemma_bayt},\n      \"gomulu_lemma_kkm1_bayt\": {lemma_kkm1_bayt}\n    }},\n    \"upos\": {{\n      \"algoritma\": \"Averaged perceptron with domain adaptation (ALAN=1, second-order beam-8 Viterbi, KKM1 int16)\",\n      \"gomulu_upos_bin_ozellik_sayisi\": {},\n      \"gomulu_upos_bin_bayt\": {upos_bayt},\n      \"gomulu_upos_kkm1_bayt\": {upos_kkm1_bayt}\n    }}\n  }},",
         full_abl.ham_ozellik,
         full_abl.budanmis_ozellik,
-        secim_model.agirlik.len(),
+        secim_model.header().entry_count as usize,
         gomulu_gel.kok,
         gomulu_gel.tam_uyumlu,
         gomulu_test.kok,

@@ -7,7 +7,7 @@
 use std::io::{BufWriter, Write};
 use std::time::Instant;
 
-use kokek::disambig::{Cumle, Model, ozellikler_lemma};
+use kokek::disambig::{Cumle, LEMMA_SCHEMA_HASH, ModelKind, QuantizedModel, ozellikler_lemma};
 use kokek::{Analysis, Analyzer};
 
 fn main() {
@@ -21,8 +21,14 @@ fn main() {
     let acgozlu = arac == "kokek-acgozlu";
     let ud_kok = arac == "kokek-ud-kok";
     let kokek = (arac == "kokek" || acgozlu || lemma || ud_kok).then(Analyzer::new);
-    let ud_model = (ud_kok && kip == "cumle")
-        .then(|| Model::baytlardan(include_bytes!("../../data/lemma.bin")));
+    let ud_model = (ud_kok && kip == "cumle").then(|| {
+        QuantizedModel::from_bytes(
+            include_bytes!("../../data/lemma.kkm1"),
+            ModelKind::Lemma,
+            LEMMA_SCHEMA_HASH,
+        )
+        .expect("lemma.kkm1")
+    });
     if let (Some(k), Some(m)) = (&kokek, &ud_model) {
         let isinma = vec![k.analyze("ev")];
         let mut cu = Cumle::new(&["ev"]);
