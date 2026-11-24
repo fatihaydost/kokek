@@ -525,6 +525,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kokek-cli"
+version = "0.1.0"
+dependencies = [
+ "kokek-core",
+]
+
+[[package]]
 name = "kokek-compiler"
 version = "0.1.0"
 dependencies = [

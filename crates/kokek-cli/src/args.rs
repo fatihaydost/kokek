@@ -1,0 +1,892 @@
+//! Zero-dependency manual CLI argument parser and help text for `kokek`.
+
+use std::path::PathBuf;
+
+use kokek_core::{AnalysisMode, ApostrophePolicy, Pos, PronounKind};
+
+use crate::CliError;
+
+const MAIN_HINT: &str = "Try 'kokek --help' for more information.";
+const ANALYZE_HINT: &str = "Try 'kokek analyze --help' for usage.";
+const STEM_HINT: &str = "Try 'kokek stem --help' for usage.";
+const ROOT_HINT: &str = "Try 'kokek root --help' for usage.";
+const GENERATE_HINT: &str = "Try 'kokek generate --help' for usage.";
+const ATTACH_HINT: &str = "Try 'kokek attach --help' for usage.";
+const RESTORE_HINT: &str = "Try 'kokek restore --help' for usage.";
+const SUGGEST_HINT: &str = "Try 'kokek suggest --help' for usage.";
+const INSPECT_HINT: &str = "Try 'kokek inspect --help' for usage.";
+
+/// Supported CLI output encodings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputFormat {
+    Text,
+    Tsv,
+    Json,
+}
+
+/// Parsed part-of-speech specification supporting both exact [`Pos`] and generic `"Pronoun"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParsedPos {
+    Exact(Pos),
+    AnyPronoun,
+}
+
+/// Parsed CLI command ready for execution.
+#[derive(Debug)]
+pub(crate) enum Command {
+    Help(Option<HelpTopic>),
+    Version,
+    Analyze {
+        mode: AnalysisMode,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        word_mode: bool,
+        text: Vec<String>,
+    },
+    Stem {
+        mode: AnalysisMode,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        text: Vec<String>,
+    },
+    Root {
+        mode: AnalysisMode,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        text: Vec<String>,
+    },
+    Generate {
+        root: String,
+        pos: ParsedPos,
+        morphemes: Vec<String>,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+    },
+    Attach {
+        word: String,
+        suffix: String,
+        apostrophe: ApostrophePolicy,
+        pos: Option<Pos>,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+    },
+    Restore {
+        mode: AnalysisMode,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        text: Vec<String>,
+    },
+    Suggest {
+        max: usize,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        words: Vec<String>,
+    },
+    Inspect {
+        path: PathBuf,
+        format: OutputFormat,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HelpTopic {
+    Analyze,
+    Stem,
+    Root,
+    Generate,
+    Attach,
+    Restore,
+    Suggest,
+    Inspect,
+}
+
+pub(crate) fn version_string() -> &'static str {
+    concat!("kokek ", env!("CARGO_PKG_VERSION"))
+}
+
+pub(crate) fn help_text(topic: Option<HelpTopic>) -> &'static str {
+    match topic {
+        None => "\
+kokek: zero-dependency Turkish morphological analyzer CLI
+
+USAGE:
+  kokek <SUBCOMMAND> [OPTIONS] [ARGS...]
+  kokek --help | --version
+
+SUBCOMMANDS:
+  analyze   Disambiguate text into morphological analyses (--word for all parses)
+  stem      Extract derivation-preserving search stems
+  root      Extract deep dictionary search roots
+  generate  Generate surface forms from root, POS, and morpheme tags
+  attach    Attach Turkish suffixes with smart phonology and apostrophe rules
+  restore   Restore missing Turkish diacritics in text
+  suggest   Suggest spelling corrections for Turkish words
+  inspect   Verify and summarize KKL1 lexicon or KKM1 model binary artifacts
+  help      Show help for kokek or a specific subcommand
+
+GLOBAL OPTIONS:
+  -h, --help      Print help information
+  -V, --version   Print version information
+
+COMMON OPTIONS (where applicable):
+  --mode <strict|flexible|informal>   Analysis orthographic mode (default: strict)
+  --format <text|tsv|json>            Output format (default: text; NDJSON on stdin)
+  --dict <path>                       Load custom Zemberek .dict layer (repeatable)
+
+EXIT CODES:
+  0  Success (including clean exit on BrokenPipe)
+  1  Runtime, I/O, corrupt binary, dictionary, or morphological error
+  2  Invalid CLI arguments or missing parameters
+
+Run 'kokek <SUBCOMMAND> --help' for subcommand details.",
+
+        Some(HelpTopic::Analyze) => "\
+USAGE:
+  kokek analyze [--mode strict|flexible|informal] [--format text|tsv|json] [--dict <path>] [--word] [TEXT...]
+
+DESCRIPTION:
+  Segments text into sentences and tokens and disambiguates morphological analyses.
+  With --word, lists all valid morphological candidate parses per input word.
+  Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
+
+OPTIONS:
+  -m, --mode <MODE>     strict (default), flexible, or informal
+  -f, --format <FMT>    text (default), tsv, or json (NDJSON when streaming stdin)
+  -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
+  -w, --word            Emit all morphological candidates per word instead of disambiguating
+  -h, --help            Print this help",
+
+        Some(HelpTopic::Stem) => "\
+USAGE:
+  kokek stem [--mode strict|flexible|informal] [--format text|tsv|json] [--dict <path>] [TEXT...]
+
+DESCRIPTION:
+  Extracts derivation-preserving Turkish search stems (e.g. 'gözlükler' -> 'gözlük').
+  Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
+
+OPTIONS:
+  -m, --mode <MODE>     strict (default), flexible, or informal
+  -f, --format <FMT>    text (space-separated, default), tsv (token\\tstem), or json (array / NDJSON)
+  -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help            Print this help",
+
+        Some(HelpTopic::Root) => "\
+USAGE:
+  kokek root [--mode strict|flexible|informal] [--format text|tsv|json] [--dict <path>] [TEXT...]
+
+DESCRIPTION:
+  Extracts deep dictionary search roots (e.g. 'kulaklığım' -> 'kulak').
+  Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
+
+OPTIONS:
+  -m, --mode <MODE>     strict (default), flexible, or informal
+  -f, --format <FMT>    text (space-separated, default), tsv (token\\troot), or json (array / NDJSON)
+  -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help            Print this help",
+
+        Some(HelpTopic::Generate) => "\
+USAGE:
+  kokek generate <root> <pos> [morphemes...] [--format text|json] [--dict <path>]
+
+DESCRIPTION:
+  Generates valid Turkish surface forms for <root> and <pos> with optional morpheme tags.
+  Morphemes may be passed as separate arguments or joined with ',' or '+'
+  (e.g. 'kokek generate kitap Noun A3pl P1pl Abl' or 'A3pl+P1pl+Abl').
+  Supports generic 'Pronoun' as well as specific POS tags.
+
+OPTIONS:
+  -f, --format <FMT>    text (one form per line, default) or json (string array)
+  -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help            Print this help",
+
+        Some(HelpTopic::Attach) => "\
+USAGE:
+  kokek attach <word> <suffix> [--apostrophe auto|always|never] [--pos <pos>] [--format text|json] [--dict <path>]
+
+DESCRIPTION:
+  Dynamically attaches Turkish suffixes to numerals, abbreviations, proper nouns,
+  common words, or OOV words (e.g. '1923 Loc' -> \"1923'te\", 'TBMM Dat' -> \"TBMM'ye\").
+
+OPTIONS:
+  --apostrophe <POLICY>  auto (default), always, or never
+  --pos <POS>            Optional explicit part-of-speech hint (e.g. ProperNoun, Noun)
+  -f, --format <FMT>     text (default) or json
+  -d, --dict <PATH>      Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help             Print this help",
+
+        Some(HelpTopic::Restore) => "\
+USAGE:
+  kokek restore [--mode strict|flexible|informal] [--format text|json] [--dict <path>] [TEXT...]
+
+DESCRIPTION:
+  Restores missing Turkish diacritics (ç, ğ, ı, İ, ö, ş, ü) while preserving casing,
+  punctuation, whitespace, abbreviations, and URLs. With --mode informal, also
+  normalizes colloquial elongations, verb contractions, and fused forms.
+  Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
+
+OPTIONS:
+  -m, --mode <MODE>     strict (default), flexible, or informal
+  -f, --format <FMT>    text (default) or json (NDJSON when streaming stdin)
+  -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help            Print this help",
+
+        Some(HelpTopic::Suggest) => "\
+USAGE:
+  kokek suggest [--max <N>] [--format text|tsv|json] [--dict <path>] [WORD...]
+
+DESCRIPTION:
+  Suggests Turkish spelling corrections ranked by weighted Damerau-Levenshtein distance.
+  Reads whitespace-separated words from stdin when no WORD is given or WORD is '-'.
+
+OPTIONS:
+  --max <N>             Maximum suggestions per word (default: 5)
+  -f, --format <FMT>    text (word\\tdistance, default), tsv (word\\tdistance), or json
+  -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help            Print this help",
+
+        Some(HelpTopic::Inspect) => "\
+USAGE:
+  kokek inspect <path> [--format text|json]
+
+DESCRIPTION:
+  Validates a KKL1 lexicon or KKM1 quantized model binary artifact using zero-copy
+  readers (header, layout, schema hash, and IEEE CRC-32) and prints a structured summary.
+
+OPTIONS:
+  -f, --format <FMT>    text (default) or json
+  -h, --help            Print this help",
+    }
+}
+
+pub(crate) fn parse_cli(args: &[String]) -> Result<Command, CliError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(CliError::usage("missing subcommand", MAIN_HINT));
+    };
+    let rest = &args[1..];
+    match first {
+        "-h" | "--help" => Ok(Command::Help(None)),
+        "-V" | "--version" => Ok(Command::Version),
+        "help" => parse_help(rest),
+        "analyze" => parse_analyze(rest),
+        "stem" => parse_stem_or_root(rest, false),
+        "root" => parse_stem_or_root(rest, true),
+        "generate" => parse_generate(rest),
+        "attach" => parse_attach(rest),
+        "restore" => parse_restore(rest),
+        "suggest" => parse_suggest(rest),
+        "inspect" => parse_inspect(rest),
+        other => Err(CliError::usage(
+            format!("unknown subcommand {other:?}"),
+            MAIN_HINT,
+        )),
+    }
+}
+
+fn parse_help(rest: &[String]) -> Result<Command, CliError> {
+    match rest {
+        [] => Ok(Command::Help(None)),
+        [topic] => match topic.as_str() {
+            "analyze" => Ok(Command::Help(Some(HelpTopic::Analyze))),
+            "stem" => Ok(Command::Help(Some(HelpTopic::Stem))),
+            "root" => Ok(Command::Help(Some(HelpTopic::Root))),
+            "generate" => Ok(Command::Help(Some(HelpTopic::Generate))),
+            "attach" => Ok(Command::Help(Some(HelpTopic::Attach))),
+            "restore" => Ok(Command::Help(Some(HelpTopic::Restore))),
+            "suggest" => Ok(Command::Help(Some(HelpTopic::Suggest))),
+            "inspect" => Ok(Command::Help(Some(HelpTopic::Inspect))),
+            other => Err(CliError::usage(
+                format!("unknown help topic {other:?}"),
+                MAIN_HINT,
+            )),
+        },
+        _ => Err(CliError::usage(
+            "too many arguments for 'help' (expected at most one subcommand)",
+            MAIN_HINT,
+        )),
+    }
+}
+
+/// Splits `--flag=value` into `("--flag", Some("value"))`, or `("--flag", None)`.
+fn split_flag(arg: &str) -> (&str, Option<&str>) {
+    if arg.starts_with("--")
+        && let Some((k, v)) = arg.split_once('=')
+    {
+        return (k, Some(v));
+    }
+    (arg, None)
+}
+
+/// Reads a required flag value either from `--flag=val` or from the next CLI argument.
+fn take_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    flag: &str,
+    inline: Option<&'a str>,
+    hint: &'static str,
+) -> Result<&'a str, CliError> {
+    if let Some(val) = inline {
+        return Ok(val);
+    }
+    *idx += 1;
+    args.get(*idx)
+        .map(String::as_str)
+        .ok_or_else(|| CliError::usage(format!("missing value for {flag}"), hint))
+}
+
+fn parse_mode(raw: &str, hint: &'static str) -> Result<AnalysisMode, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "strict" => Ok(AnalysisMode::Strict),
+        "flexible" => Ok(AnalysisMode::Flexible),
+        "informal" => Ok(AnalysisMode::Informal),
+        _ => Err(CliError::usage(
+            format!("invalid --mode {raw:?} (expected strict, flexible, or informal)"),
+            hint,
+        )),
+    }
+}
+
+fn parse_format(raw: &str, allow_tsv: bool, hint: &'static str) -> Result<OutputFormat, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        "tsv" if allow_tsv => Ok(OutputFormat::Tsv),
+        "tsv" => Err(CliError::usage(
+            "invalid --format \"tsv\" for this subcommand (expected text or json)",
+            hint,
+        )),
+        _ => {
+            let expected = if allow_tsv {
+                "text, tsv, or json"
+            } else {
+                "text or json"
+            };
+            Err(CliError::usage(
+                format!("invalid --format {raw:?} (expected {expected})"),
+                hint,
+            ))
+        }
+    }
+}
+
+fn parse_apostrophe(raw: &str, hint: &'static str) -> Result<ApostrophePolicy, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(ApostrophePolicy::Auto),
+        "always" => Ok(ApostrophePolicy::Always),
+        "never" => Ok(ApostrophePolicy::Never),
+        _ => Err(CliError::usage(
+            format!("invalid --apostrophe {raw:?} (expected auto, always, or never)"),
+            hint,
+        )),
+    }
+}
+
+pub(crate) fn parse_pos(raw: &str) -> Option<ParsedPos> {
+    let s = raw.trim();
+    match s {
+        "Noun" | "Isim" | "noun" => Some(ParsedPos::Exact(Pos::Noun)),
+        "ProperNoun" | "OzelIsim" | "Ozel" | "Prop" | "proper_noun" | "propernoun" => {
+            Some(ParsedPos::Exact(Pos::ProperNoun))
+        }
+        "Abbreviation" | "Kisaltma" | "Kisa" | "Abbr" | "abbreviation" => {
+            Some(ParsedPos::Exact(Pos::Abbreviation))
+        }
+        "Pronoun" | "Zamir" | "Pron" | "pronoun" => Some(ParsedPos::AnyPronoun),
+        "PersonalPronoun" | "Pronoun(Personal)" | "Zamir(Kisi)" => {
+            Some(ParsedPos::Exact(Pos::Pronoun(PronounKind::Personal)))
+        }
+        "DemonstrativePronoun" | "Pronoun(Demonstrative)" | "Zamir(Isaret)" => {
+            Some(ParsedPos::Exact(Pos::Pronoun(PronounKind::Demonstrative)))
+        }
+        "QuantifierPronoun" | "Pronoun(Quantifier)" | "Zamir(Miktar)" => {
+            Some(ParsedPos::Exact(Pos::Pronoun(PronounKind::Quantifier)))
+        }
+        "QuestionPronoun" | "Pronoun(Question)" | "Zamir(Soru)" => {
+            Some(ParsedPos::Exact(Pos::Pronoun(PronounKind::Question)))
+        }
+        "ReflexivePronoun" | "Pronoun(Reflexive)" | "Zamir(Donus)" => {
+            Some(ParsedPos::Exact(Pos::Pronoun(PronounKind::Reflexive)))
+        }
+        "OtherPronoun" | "Pronoun(Other)" | "Zamir(Diger)" => {
+            Some(ParsedPos::Exact(Pos::Pronoun(PronounKind::Other)))
+        }
+        "Verb" | "Fiil" | "verb" => Some(ParsedPos::Exact(Pos::Verb)),
+        "Adjective" | "Sifat" | "Adj" | "adjective" => Some(ParsedPos::Exact(Pos::Adjective)),
+        "Numeral" | "Sayi" | "Num" | "numeral" => Some(ParsedPos::Exact(Pos::Numeral)),
+        "Adverb" | "Zarf" | "Adv" | "adverb" => Some(ParsedPos::Exact(Pos::Adverb)),
+        "Postposition" | "Edat" | "Postp" | "postposition" => {
+            Some(ParsedPos::Exact(Pos::Postposition))
+        }
+        "Question" | "Soru" | "Ques" | "question" => Some(ParsedPos::Exact(Pos::Question)),
+        "Conjunction" | "Baglac" | "Conj" | "conjunction" => {
+            Some(ParsedPos::Exact(Pos::Conjunction))
+        }
+        "Interjection" | "Unlem" | "Interj" | "interjection" => {
+            Some(ParsedPos::Exact(Pos::Interjection))
+        }
+        "Determiner" | "Belirleyici" | "Bel" | "Det" | "determiner" => {
+            Some(ParsedPos::Exact(Pos::Determiner))
+        }
+        "Duplicator" | "Ikileme" | "Ik" | "Dup" | "duplicator" => {
+            Some(ParsedPos::Exact(Pos::Duplicator))
+        }
+        _ => None,
+    }
+}
+
+fn parse_analyze(args: &[String]) -> Result<Command, CliError> {
+    let mut mode = AnalysisMode::Strict;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut word_mode = false;
+    let mut text = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            text.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Analyze))),
+            "-m" | "--mode" => {
+                let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
+                mode = parse_mode(val, ANALYZE_HINT)?;
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
+                format = parse_format(val, true, ANALYZE_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            "-w" | "--word" => {
+                if inline.is_some() {
+                    return Err(CliError::usage(
+                        format!("{flag} does not accept a value"),
+                        ANALYZE_HINT,
+                    ));
+                }
+                word_mode = true;
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'analyze'"),
+                    ANALYZE_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Analyze {
+        mode,
+        format,
+        dicts,
+        word_mode,
+        text,
+    })
+}
+
+fn parse_stem_or_root(args: &[String], is_root: bool) -> Result<Command, CliError> {
+    let (cmd_name, topic, hint) = if is_root {
+        ("root", HelpTopic::Root, ROOT_HINT)
+    } else {
+        ("stem", HelpTopic::Stem, STEM_HINT)
+    };
+    let mut mode = AnalysisMode::Strict;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut text = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            text.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(topic))),
+            "-m" | "--mode" => {
+                let val = take_value(args, &mut i, flag, inline, hint)?;
+                mode = parse_mode(val, hint)?;
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, hint)?;
+                format = parse_format(val, true, hint)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, hint)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for '{cmd_name}'"),
+                    hint,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    if is_root {
+        Ok(Command::Root {
+            mode,
+            format,
+            dicts,
+            text,
+        })
+    } else {
+        Ok(Command::Stem {
+            mode,
+            format,
+            dicts,
+            text,
+        })
+    }
+}
+
+fn parse_generate(args: &[String]) -> Result<Command, CliError> {
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut positional = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || !arg.starts_with('-') || arg == "-" {
+            positional.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Generate))),
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, GENERATE_HINT)?;
+                format = parse_format(val, false, GENERATE_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, GENERATE_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'generate'"),
+                    GENERATE_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    let mut pos_iter = positional.into_iter();
+    let Some(root) = pos_iter.next() else {
+        return Err(CliError::usage(
+            "missing required <root> argument for 'generate'",
+            GENERATE_HINT,
+        ));
+    };
+    let Some(pos_raw) = pos_iter.next() else {
+        return Err(CliError::usage(
+            "missing required <pos> argument for 'generate'",
+            GENERATE_HINT,
+        ));
+    };
+    let pos = parse_pos(&pos_raw).ok_or_else(|| {
+        CliError::usage(
+            format!(
+                "unknown POS tag {pos_raw:?} (expected Noun, ProperNoun, Verb, Adjective, Pronoun, Numeral, Adverb, Postposition, Question, Conjunction, Interjection, Determiner, Duplicator, Abbreviation)"
+            ),
+            GENERATE_HINT,
+        )
+    })?;
+    let morphemes: Vec<String> = pos_iter.collect();
+
+    Ok(Command::Generate {
+        root,
+        pos,
+        morphemes,
+        format,
+        dicts,
+    })
+}
+
+fn parse_attach(args: &[String]) -> Result<Command, CliError> {
+    let mut apostrophe = ApostrophePolicy::Auto;
+    let mut pos: Option<Pos> = None;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut positional = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || !arg.starts_with('-') || arg == "-" {
+            positional.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Attach))),
+            "--apostrophe" => {
+                let val = take_value(args, &mut i, flag, inline, ATTACH_HINT)?;
+                apostrophe = parse_apostrophe(val, ATTACH_HINT)?;
+            }
+            "--pos" => {
+                let val = take_value(args, &mut i, flag, inline, ATTACH_HINT)?;
+                pos = Some(match parse_pos(val) {
+                    Some(ParsedPos::Exact(p)) => p,
+                    Some(ParsedPos::AnyPronoun) => Pos::Pronoun(PronounKind::Personal),
+                    None => {
+                        return Err(CliError::usage(
+                            format!("unknown --pos value {val:?}"),
+                            ATTACH_HINT,
+                        ));
+                    }
+                });
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, ATTACH_HINT)?;
+                format = parse_format(val, false, ATTACH_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, ATTACH_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'attach'"),
+                    ATTACH_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    let mut pos_iter = positional.into_iter();
+    let Some(word) = pos_iter.next() else {
+        return Err(CliError::usage(
+            "missing required <word> argument for 'attach'",
+            ATTACH_HINT,
+        ));
+    };
+    let Some(suffix) = pos_iter.next() else {
+        return Err(CliError::usage(
+            "missing required <suffix> argument for 'attach'",
+            ATTACH_HINT,
+        ));
+    };
+    if let Some(extra) = pos_iter.next() {
+        return Err(CliError::usage(
+            format!("unexpected extra argument {extra:?} for 'attach'"),
+            ATTACH_HINT,
+        ));
+    }
+
+    Ok(Command::Attach {
+        word,
+        suffix,
+        apostrophe,
+        pos,
+        format,
+        dicts,
+    })
+}
+
+fn parse_restore(args: &[String]) -> Result<Command, CliError> {
+    let mut mode = AnalysisMode::Strict;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut text = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            text.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Restore))),
+            "-m" | "--mode" => {
+                let val = take_value(args, &mut i, flag, inline, RESTORE_HINT)?;
+                mode = parse_mode(val, RESTORE_HINT)?;
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, RESTORE_HINT)?;
+                format = parse_format(val, false, RESTORE_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, RESTORE_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'restore'"),
+                    RESTORE_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Restore {
+        mode,
+        format,
+        dicts,
+        text,
+    })
+}
+
+fn parse_suggest(args: &[String]) -> Result<Command, CliError> {
+    let mut max = 5usize;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut words = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            words.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Suggest))),
+            "--max" => {
+                let val = take_value(args, &mut i, flag, inline, SUGGEST_HINT)?;
+                max = val.parse::<usize>().map_err(|_| {
+                    CliError::usage(
+                        format!("invalid --max value {val:?} (expected non-negative integer)"),
+                        SUGGEST_HINT,
+                    )
+                })?;
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, SUGGEST_HINT)?;
+                format = parse_format(val, true, SUGGEST_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, SUGGEST_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'suggest'"),
+                    SUGGEST_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Suggest {
+        max,
+        format,
+        dicts,
+        words,
+    })
+}
+
+fn parse_inspect(args: &[String]) -> Result<Command, CliError> {
+    let mut format = OutputFormat::Text;
+    let mut positional = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || !arg.starts_with('-') || arg == "-" {
+            positional.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Inspect))),
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, INSPECT_HINT)?;
+                format = parse_format(val, false, INSPECT_HINT)?;
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'inspect'"),
+                    INSPECT_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    let mut pos_iter = positional.into_iter();
+    let Some(path) = pos_iter.next() else {
+        return Err(CliError::usage(
+            "missing required <path> argument for 'inspect'",
+            INSPECT_HINT,
+        ));
+    };
+    if let Some(extra) = pos_iter.next() {
+        return Err(CliError::usage(
+            format!("unexpected extra argument {extra:?} for 'inspect'"),
+            INSPECT_HINT,
+        ));
+    }
+
+    Ok(Command::Inspect {
+        path: PathBuf::from(path),
+        format,
+    })
+}
