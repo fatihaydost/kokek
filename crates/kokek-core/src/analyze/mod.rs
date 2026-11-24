@@ -30,6 +30,7 @@ use crate::disambig::{Cumle, ModelSource, secim_modeli};
 use crate::error::Result;
 use crate::generate::{SuffixSpec, attach_suffix, generate_forms};
 use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon};
+use crate::normalize::Suggestion;
 use crate::tokenize::sentence_spans;
 #[cfg(feature = "ud")]
 use crate::types::UposTag;
@@ -513,6 +514,13 @@ impl Analyzer {
     /// (`finteği`), respecting [`crate::generate::ApostrophePolicy`].
     pub fn attach(&self, word: &str, spec: &SuffixSpec<'_>) -> String {
         attach_suffix(self.lexicon_view(), word, spec)
+    }
+
+    /// Returns up to `max_results` spelling suggestions for `word` using zero extra binary bytes
+    /// over `KKL1` and the static CSR morphotactic automaton (diacritic restoration + weighted
+    /// Damerau-Levenshtein with Turkish Q-keyboard proximity, max edit cost `2.0`).
+    pub fn suggest(&self, word: &str, max_results: usize) -> Vec<Suggestion> {
+        crate::normalize::suggest::suggest(self, word, max_results)
     }
 
     /// Generates rule-based UD lemma candidates for `word` (every parse root, every derivational
