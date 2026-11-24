@@ -1,17 +1,36 @@
 #!/usr/bin/env bash
-# WASM ikilisini derler; demo/ (statik vitrin) ve wasm/ (npm paketi) dizinlerini hazırlar.
+# Tam-eşlik ve slim WASM ikililerini derler; demo/ (statik vitrin) ve wasm/ (npm paketi) dizinlerini hazırlar.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 HEDEF_DIZIN="${CARGO_TARGET_DIR:-target}"
 WASM_DOSYASI="$HEDEF_DIZIN/wasm32-unknown-unknown/wasm-release/kokek_wasm.wasm"
+SLIM_MAX_BAYT=2200000
 
-cargo build -p kokek-wasm --profile wasm-release --target wasm32-unknown-unknown
+# wasm-ld'nin özel 'name' bölümünü soyarak fazladan ~64 KB hata ayıklama metnini kaldır.
+STRIP_FLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=--strip-all"
+
+# 1. Tam-eşlik WASM (6 sözlük + tam secim.kkm1)
+RUSTFLAGS="$STRIP_FLAGS" cargo build -p kokek-wasm --profile wasm-release --target wasm32-unknown-unknown
 cp "$WASM_DOSYASI" demo/kokek_wasm.wasm
 cp "$WASM_DOSYASI" wasm/kokek_wasm.wasm
+
+# 2. Slim WASM (5 doğrulanmış sözlük + |w| >= 1.30 budamalı secim_slim.kkm1)
+RUSTFLAGS="$STRIP_FLAGS" cargo build -p kokek-wasm --features slim --profile wasm-release --target wasm32-unknown-unknown
+cp "$WASM_DOSYASI" wasm/kokek_wasm_slim.wasm
+
 cp wasm/kokek.js demo/kokek.js
 cp LICENSE-MIT LICENSE-APACHE NOTICE wasm/
 
-printf 'kokek_wasm.wasm (demo/ ve wasm/): %s bayt (gzip %s)\n' \
-  "$(stat -c %s demo/kokek_wasm.wasm)" \
-  "$(gzip -9c demo/kokek_wasm.wasm | wc -c)"
+FULL_BAYT=$(stat -c %s wasm/kokek_wasm.wasm)
+FULL_GZ=$(gzip -9c wasm/kokek_wasm.wasm | wc -c)
+SLIM_BAYT=$(stat -c %s wasm/kokek_wasm_slim.wasm)
+SLIM_GZ=$(gzip -9c wasm/kokek_wasm_slim.wasm | wc -c)
+
+printf 'kokek_wasm.wasm      (demo/ ve wasm/): %s bayt (gzip -9: %s bayt)\n' "$FULL_BAYT" "$FULL_GZ"
+printf 'kokek_wasm_slim.wasm (wasm/)         : %s bayt (gzip -9: %s bayt)\n' "$SLIM_BAYT" "$SLIM_GZ"
+
+if [ "$SLIM_BAYT" -ge "$SLIM_MAX_BAYT" ]; then
+  echo "HATA: kokek_wasm_slim.wasm ($SLIM_BAYT B) >= $SLIM_MAX_BAYT B limitini aştı!" >&2
+  exit 1
+fi

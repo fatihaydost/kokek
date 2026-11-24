@@ -21,12 +21,14 @@
       "types": "./kokek.d.ts",
       "default": "./kokek.js"
     },
-    "./kokek_wasm.wasm": "./kokek_wasm.wasm"
+    "./kokek_wasm.wasm": "./kokek_wasm.wasm",
+    "./kokek_wasm_slim.wasm": "./kokek_wasm_slim.wasm"
   },
   "files": [
     "kokek.js",
     "kokek.d.ts",
     "kokek_wasm.wasm",
+    "kokek_wasm_slim.wasm",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",

@@ -288,8 +288,17 @@ mod tests {
             c.attach("İkbal", &SuffixSpec::from_morphemes(&[Dat])),
             "İkbal'e"
         );
+        #[cfg(not(feature = "slim"))]
         assert_eq!(
             c.attach("Kemal", &SuffixSpec::from_morphemes(&[Loc])),
+            "Kemal'de"
+        );
+        #[cfg(feature = "slim")]
+        assert_eq!(
+            c.attach(
+                "Kemal",
+                &SuffixSpec::from_morphemes(&[Loc]).with_pos(Pos::ProperNoun)
+            ),
             "Kemal'de"
         );
         assert_eq!(

@@ -1060,3 +1060,108 @@ fn cli_build_all_is_deterministic_across_two_runs_and_matches_data() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
+    let root = workspace_root();
+    let data_dir = root.join("data");
+    let manifest_path = data_dir.join("SLIM.sha256");
+    let manifest = fs::read_to_string(&manifest_path).expect("read data/SLIM.sha256");
+    let lines: Vec<&str> = manifest.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "data/SLIM.sha256 must list lexicon_slim.kkl1 and secim_slim.kkm1"
+    );
+
+    let expected_paths = ["data/lexicon_slim.kkl1", "data/secim_slim.kkm1"];
+    for (line, exp_rel) in lines.iter().zip(expected_paths.iter()) {
+        let mut parts = line.split_whitespace();
+        let exp_hex = parts.next().expect("sha256 hex");
+        let rel = parts.next().expect("relative path");
+        assert_eq!(rel, *exp_rel);
+        let bytes = fs::read(root.join(rel)).expect("read slim binary artifact");
+        assert_eq!(
+            hex_sha256(&sha256(&bytes)),
+            exp_hex,
+            "SHA-256 mismatch for {rel}"
+        );
+    }
+
+    let kkl_bytes = fs::read(data_dir.join("lexicon_slim.kkl1")).expect("read lexicon_slim.kkl1");
+    let kkl = Kkl1Reader::from_bytes(&kkl_bytes).expect("validate lexicon_slim.kkl1");
+    assert_eq!(kkl.header().flags, 0);
+    assert_eq!(kkl.header().root_count, 40_080);
+    assert_eq!(kkl.header().verified_root_count, 40_080);
+    assert_eq!(kkl.header().stem_count, 42_671);
+
+    let secim_bytes = fs::read(data_dir.join("secim_slim.kkm1")).expect("read secim_slim.kkm1");
+    let secim =
+        Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
+            .expect("validate secim_slim.kkm1");
+    assert_eq!(secim.header().quant_type, QuantType::I16Linear);
+    assert_eq!(secim.header().entry_count, 67_619);
+
+    // 2-run bit-exact determinism of `kokek-compiler build-slim` + `kkm1 --prune-threshold`.
+    let bin = env!("CARGO_BIN_EXE_kokek-compiler");
+    let tmp =
+        std::env::temp_dir().join(format!("kokek-compiler-build-slim-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let run1 = tmp.join("run1");
+    let run2 = tmp.join("run2");
+
+    let st1 = Command::new(bin)
+        .args(["build-slim", "--data-dir"])
+        .arg(&data_dir)
+        .arg("--output-dir")
+        .arg(&run1)
+        .args([
+            "--prune-threshold",
+            "1.30",
+            "--manifest-prefix",
+            "data",
+            "--verify-accuracy",
+        ])
+        .status()
+        .expect("run build-slim 1");
+    assert!(st1.success());
+
+    let st2 = Command::new(bin)
+        .args(["build-slim", "--data-dir"])
+        .arg(&data_dir)
+        .arg("--output-dir")
+        .arg(&run2)
+        .args(["--prune-threshold", "1.30", "--manifest-prefix", "data"])
+        .status()
+        .expect("run build-slim 2");
+    assert!(st2.success());
+
+    for name in ["lexicon_slim.kkl1", "secim_slim.kkm1", "SLIM.sha256"] {
+        let b1 = fs::read(run1.join(name)).expect("read run1 slim");
+        let b2 = fs::read(run2.join(name)).expect("read run2 slim");
+        let prod = fs::read(data_dir.join(name)).expect("read prod slim");
+        assert_eq!(b1, b2, "non-deterministic build-slim output for {name}");
+        assert_eq!(
+            b1, prod,
+            "production data/{name} differs from fresh build-slim"
+        );
+    }
+
+    let kkm_single = tmp.join("secim_pruned_single.kkm1");
+    let st3 = Command::new(bin)
+        .args(["kkm1", "--kind", "analysis", "--input"])
+        .arg(data_dir.join("secim.bin"))
+        .arg("--output")
+        .arg(&kkm_single)
+        .args(["--prune-threshold", "1.30"])
+        .status()
+        .expect("run kkm1 --prune-threshold");
+    assert!(st3.success());
+    assert_eq!(
+        fs::read(&kkm_single).expect("read single pruned kkm1"),
+        secim_bytes,
+        "kkm1 --prune-threshold 1.30 must match build-slim secim_slim.kkm1 byte-for-byte"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

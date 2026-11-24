@@ -2,8 +2,9 @@
 //!
 //! Usage:
 //!   kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]
-//!   kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>]
+//!   kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>] [--prune-threshold <f32>]
 //!   kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--manifest-prefix <prefix>] [--verify-accuracy]
+//!   kokek-compiler build-slim [--data-dir <dir>] [--output-dir <dir>] [--prune-threshold <f32>] [--manifest-prefix <prefix>] [--verify-accuracy]
 //!   kokek-compiler verify --kkl1 <file.kkl1>
 //!   kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]
 
@@ -20,10 +21,13 @@ use kokek_compiler::kkl1::{
 };
 use kokek_compiler::kkm1::{
     Kkm1ScalarReader, Kkm1UposReader, ModelKind, QuantAccuracyReport, QuantType, encode_kkm1,
-    parse_legacy_bin, verify_scalar_quant_accuracy, verify_upos_quant_accuracy,
+    parse_legacy_bin, prune_entries_by_magnitude, verify_scalar_quant_accuracy,
+    verify_upos_quant_accuracy,
 };
 
 const EXPECTED_FULL_KKL1_BYTES: usize = 1_799_760;
+const EXPECTED_SLIM_VERIFIED_ROOTS: u32 = 40_080;
+const DEFAULT_SLIM_PRUNE_THRESHOLD: f32 = 1.30;
 const ACCURACY_GROUPS: usize = 2_000;
 const ACCURACY_SCALAR_CANDIDATES: usize = 4;
 const ACCURACY_FEATURES: usize = 40;
@@ -33,8 +37,9 @@ fn usage() {
         "kokek-compiler: offline binary compiler for kokek (KKL1 / KKM1)\n\n\
          USAGE:\n  \
            kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]\n  \
-           kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>]\n  \
+           kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>] [--prune-threshold <f32>]\n  \
            kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--manifest-prefix <prefix>] [--verify-accuracy]\n  \
+           kokek-compiler build-slim [--data-dir <dir>] [--output-dir <dir>] [--prune-threshold <f32>] [--manifest-prefix <prefix>] [--verify-accuracy]\n  \
            kokek-compiler verify --kkl1 <file.kkl1>\n  \
            kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]"
     );
@@ -118,6 +123,18 @@ fn parse_quant(s: &str) -> Result<QuantType, String> {
     }
 }
 
+fn parse_prune_threshold(s: &str) -> Result<f32, String> {
+    let val: f32 = s
+        .parse()
+        .map_err(|_| format!("invalid --prune-threshold {s:?} (expected non-negative f32)"))?;
+    if !val.is_finite() || val < 0.0 {
+        return Err(format!(
+            "invalid --prune-threshold {s:?} (must be finite and >= 0.0)"
+        ));
+    }
+    Ok(val)
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
@@ -181,6 +198,7 @@ fn run() -> Result<(), String> {
             let mut quant = QuantType::I16Linear;
             let mut input: Option<PathBuf> = None;
             let mut output: Option<PathBuf> = None;
+            let mut prune_threshold: f32 = 0.0;
             let mut i = 0;
             while i < rest.len() {
                 match rest[i].as_str() {
@@ -202,6 +220,11 @@ fn run() -> Result<(), String> {
                         i += 1;
                         output = rest.get(i).map(PathBuf::from);
                     }
+                    "--prune-threshold" | "-t" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --prune-threshold")?;
+                        prune_threshold = parse_prune_threshold(val)?;
+                    }
                     flag => return Err(format!("unknown kkm1 flag: {flag}")),
                 }
                 i += 1;
@@ -210,7 +233,9 @@ fn run() -> Result<(), String> {
             let input = input.ok_or("missing --input <in.bin>")?;
             let output = output.ok_or("missing --output <out.kkm1>")?;
             let raw = fs::read(&input).map_err(|e| format!("read {}: {e}", input.display()))?;
-            let entries = parse_legacy_bin(&raw).map_err(|e| e.to_string())?;
+            let raw_entries = parse_legacy_bin(&raw).map_err(|e| e.to_string())?;
+            let entries = prune_entries_by_magnitude(&raw_entries, prune_threshold)
+                .map_err(|e| e.to_string())?;
             let schema = kind.canonical_schema_hash();
             let built = encode_kkm1(&entries, kind, quant, schema).map_err(|e| e.to_string())?;
             // Self-validate before writing.
@@ -228,12 +253,14 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("write {}: {e}", output.display()))?;
             let digest = hex_sha256(&sha256(&built.bytes));
             println!(
-                "KKM1 OK: {} kind={:?} quant={:?} bytes={} entries={} scale={:.6e} max_err={:.6e} crc32=0x{:08x} sha256={}",
+                "KKM1 OK: {} kind={:?} quant={:?} prune_tau={:.4} bytes={} entries={}/{} scale={:.6e} max_err={:.6e} crc32=0x{:08x} sha256={}",
                 output.display(),
                 kind,
                 quant,
+                prune_threshold,
                 built.bytes.len(),
                 built.header.entry_count,
+                raw_entries.len(),
                 built.header.scale,
                 built.stats.max_abs_err,
                 built.header.crc32,
@@ -384,6 +411,140 @@ fn run() -> Result<(), String> {
                 .map_err(|e| format!("write {}: {e}", manifest_path.display()))?;
             println!(
                 "MANIFEST OK: {} ({} artifacts)",
+                manifest_path.display(),
+                manifest_lines.len()
+            );
+            Ok(())
+        }
+        "build-slim" => {
+            let mut data_dir = PathBuf::from("data");
+            let mut output_dir: Option<PathBuf> = None;
+            let mut manifest_prefix: Option<String> = None;
+            let mut prune_threshold: f32 = DEFAULT_SLIM_PRUNE_THRESHOLD;
+            let mut verify_accuracy = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--data-dir" | "-d" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --data-dir")?;
+                        data_dir = PathBuf::from(val);
+                    }
+                    "--output-dir" | "-o" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --output-dir")?;
+                        output_dir = Some(PathBuf::from(val));
+                    }
+                    "--manifest-prefix" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --manifest-prefix")?;
+                        manifest_prefix = Some(val.clone());
+                    }
+                    "--prune-threshold" | "-t" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --prune-threshold")?;
+                        prune_threshold = parse_prune_threshold(val)?;
+                    }
+                    "--verify-accuracy" => verify_accuracy = true,
+                    flag => return Err(format!("unknown build-slim flag: {flag}")),
+                }
+                i += 1;
+            }
+            let out_dir = output_dir.unwrap_or_else(|| data_dir.clone());
+            fs::create_dir_all(&out_dir)
+                .map_err(|e| format!("create_dir_all {}: {e}", out_dir.display()))?;
+            let prefix = format_manifest_prefix(manifest_prefix.as_deref(), &out_dir);
+            let mut manifest_lines: Vec<String> = Vec::with_capacity(2);
+
+            // 1. Verified-only 5-dict lexicon_slim.kkl1 (flags = 0x0000, 40,080 roots).
+            let zdir = data_dir.join("zemberek");
+            let kkl_built = encode_kkl1_from_dir(
+                &zdir,
+                Kkl1Options {
+                    include_corpus_proper: false,
+                },
+            )
+            .map_err(|e| format!("compile lexicon_slim.kkl1 from {}: {e}", zdir.display()))?;
+            if kkl_built.header.flags != 0 {
+                return Err(format!(
+                    "expected slim KKL1 flags=0x0000, got 0x{:04x}",
+                    kkl_built.header.flags
+                ));
+            }
+            if kkl_built.header.root_count != EXPECTED_SLIM_VERIFIED_ROOTS
+                || kkl_built.header.verified_root_count != EXPECTED_SLIM_VERIFIED_ROOTS
+            {
+                return Err(format!(
+                    "expected slim KKL1 roots=verified={EXPECTED_SLIM_VERIFIED_ROOTS}, got roots={} verified={}",
+                    kkl_built.header.root_count, kkl_built.header.verified_root_count
+                ));
+            }
+            let kkl_reader = Kkl1Reader::from_bytes(&kkl_built.bytes).map_err(|e| e.to_string())?;
+            let kkl_out = out_dir.join("lexicon_slim.kkl1");
+            fs::write(&kkl_out, &kkl_built.bytes)
+                .map_err(|e| format!("write {}: {e}", kkl_out.display()))?;
+            let kkl_sha = hex_sha256(&sha256(&kkl_built.bytes));
+            manifest_lines.push(format!("{kkl_sha}  {prefix}lexicon_slim.kkl1"));
+            println!(
+                "KKL1 SLIM OK: {} bytes={} flags=0x{:04x} roots={} (verified={}) stems={} crc32=0x{:08x} sha256={}",
+                kkl_out.display(),
+                kkl_built.bytes.len(),
+                kkl_reader.header().flags,
+                kkl_reader.header().root_count,
+                kkl_reader.header().verified_root_count,
+                kkl_reader.header().stem_count,
+                kkl_reader.header().crc32,
+                kkl_sha,
+            );
+
+            // 2. Magnitude-pruned I16Linear secim_slim.kkm1 from data/secim.bin.
+            let src_path = data_dir.join("secim.bin");
+            let dst_path = out_dir.join("secim_slim.kkm1");
+            let raw =
+                fs::read(&src_path).map_err(|e| format!("read {}: {e}", src_path.display()))?;
+            let raw_entries = parse_legacy_bin(&raw).map_err(|e| e.to_string())?;
+            let pruned = prune_entries_by_magnitude(&raw_entries, prune_threshold)
+                .map_err(|e| e.to_string())?;
+            let schema = ModelKind::Analysis.canonical_schema_hash();
+            let built = encode_kkm1(&pruned, ModelKind::Analysis, QuantType::I16Linear, schema)
+                .map_err(|e| e.to_string())?;
+            let reader = Kkm1ScalarReader::from_bytes(&built.bytes, ModelKind::Analysis, schema)
+                .map_err(|e| e.to_string())?;
+            if verify_accuracy {
+                let rep = verify_scalar_quant_accuracy(
+                    &pruned,
+                    &reader,
+                    ACCURACY_GROUPS,
+                    ACCURACY_SCALAR_CANDIDATES,
+                    ACCURACY_FEATURES,
+                );
+                check_accuracy_report("secim_slim.kkm1", rep)?;
+            }
+            fs::write(&dst_path, &built.bytes)
+                .map_err(|e| format!("write {}: {e}", dst_path.display()))?;
+            let secim_sha = hex_sha256(&sha256(&built.bytes));
+            manifest_lines.push(format!("{secim_sha}  {prefix}secim_slim.kkm1"));
+            println!(
+                "KKM1 SLIM OK: {} prune_tau={:.4} bytes={} entries={}/{} scale={:.6e} max_err={:.6e} crc32=0x{:08x} sha256={}",
+                dst_path.display(),
+                prune_threshold,
+                built.bytes.len(),
+                built.header.entry_count,
+                raw_entries.len(),
+                built.header.scale,
+                built.stats.max_abs_err,
+                built.header.crc32,
+                secim_sha,
+            );
+
+            // 3. Deterministic SHA-256 manifest for slim profile.
+            let manifest_path = out_dir.join("SLIM.sha256");
+            let mut manifest_body = manifest_lines.join("\n");
+            manifest_body.push('\n');
+            fs::write(&manifest_path, manifest_body.as_bytes())
+                .map_err(|e| format!("write {}: {e}", manifest_path.display()))?;
+            println!(
+                "SLIM MANIFEST OK: {} ({} artifacts)",
                 manifest_path.display(),
                 manifest_lines.len()
             );

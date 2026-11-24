@@ -1287,11 +1287,19 @@ fn perf_flex(kip: &str, gurultu: &str, yol: &str, c: &Cozumleyici) {
     );
 }
 
-fn yukle_analizor(secim_yol: &str, upos_yol: Option<&str>) -> Cozumleyici {
+fn yukle_analizor_tam(
+    kkl1_yol: Option<&str>,
+    secim_yol: &str,
+    upos_yol: Option<&str>,
+) -> Cozumleyici {
     let secim_bayt = std::fs::read(secim_yol).expect("secim.kkm1 okunamadı");
     let mut b = AnalyzerBuilder::new()
         .with_analysis_model_bytes(secim_bayt)
         .expect("secim.kkm1 doğrulanamadı");
+    if let Some(ky) = kkl1_yol {
+        let kkl1_bayt = std::fs::read(ky).expect("lexicon.kkl1 okunamadı");
+        b = b.with_lexicon_bytes(kkl1_bayt);
+    }
     if let Some(uy) = upos_yol {
         let upos_bayt = std::fs::read(uy).expect("upos.kkm1 okunamadı");
         b = b
@@ -1299,6 +1307,10 @@ fn yukle_analizor(secim_yol: &str, upos_yol: Option<&str>) -> Cozumleyici {
             .expect("upos.kkm1 doğrulanamadı");
     }
     b.build().expect("Analyzer kurulamadı")
+}
+
+fn yukle_analizor(secim_yol: &str, upos_yol: Option<&str>) -> Cozumleyici {
+    yukle_analizor_tam(None, secim_yol, upos_yol)
 }
 
 fn trmor_siki_degerlendir(
@@ -2113,6 +2125,15 @@ fn j1_unit_diag(yollar: &[String]) {
                 s7[2].as_ref().map(ek_dizisi)
             ));
         }
+        let s8 = c
+            .with_mode(kokek_core::AnalysisMode::Flexible)
+            .disambiguate(&["yeni", "gozluk", "aldi", "."]);
+        if s8[1].as_ref().map(|a| a.root.as_str()) != Some("gözlük") {
+            hatalar.push(format!(
+                "yeni gozluk={:?}",
+                s8[1].as_ref().map(|a| a.segmentation())
+            ));
+        }
         for (inp, exp) in flex_testler {
             let got = c.restore_diacritics(inp);
             if got != exp {
@@ -2141,15 +2162,391 @@ fn j1_unit_diag(yollar: &[String]) {
     }
 }
 
+fn slim_dev_pareto(
+    trmor_yol: &str,
+    full_kkl1: &str,
+    full_kkm1: &str,
+    slim_kkl1: &str,
+    aday_kkm1ler: &[String],
+) {
+    let dev = trmor_oku(trmor_yol, 8);
+    let full_c = yukle_analizor_tam(Some(full_kkl1), full_kkm1, None);
+    let en_uyum = trmor_en_uyum_hazirla(&full_c, &dev);
+
+    let bozuk_50: Vec<Vec<String>> = {
+        let mut rng = Rng64::new(42);
+        dev.iter()
+            .map(|cm| cumle_boz(&cm.kelimeler, 0.50, &mut rng))
+            .collect()
+    };
+    let bozuk_100: Vec<Vec<String>> = {
+        let mut rng = Rng64::new(42);
+        dev.iter()
+            .map(|cm| cumle_boz(&cm.kelimeler, 1.0, &mut rng))
+            .collect()
+    };
+
+    let fk = |r: &TrmorSonuc| TrmorSonuc::pct(&r.kok_v);
+    let ft = |r: &TrmorSonuc| TrmorSonuc::pct(&r.tam_v);
+    let fs = |r: &TrmorSonuc| TrmorSonuc::pct(&r.siki_v);
+    let fy = |r: &TrmorSonuc| TrmorSonuc::pct(&r.yuzey_v);
+
+    let full_siki = trmor_siki_degerlendir(&full_c, &dev, &en_uyum);
+    let full_f50 = trmor_degerlendir(
+        &full_c,
+        &dev,
+        &en_uyum,
+        &bozuk_50,
+        EvalPol::Policy(FlexiblePolicy::DEFAULT),
+    );
+    let full_f100 = trmor_degerlendir(
+        &full_c,
+        &dev,
+        &en_uyum,
+        &bozuk_100,
+        EvalPol::Policy(FlexiblePolicy::DEFAULT),
+    );
+
+    println!(
+        "=== SLIM AŞAMA A — TrMor2018 <DOC> DEV PARETO (b%10==8, {} cümle, n={}) ===",
+        dev.len(),
+        full_siki.n
+    );
+    println!(
+        "FULL ({full_kkl1} + {full_kkm1}):\n  Strict 0% : kok={:.4}% | tam={:.4}% | siki={:.4}%\n  Flex  50% : kok={:.4}% | tam={:.4}% | yuz={:.4}%\n  Flex 100% : kok={:.4}% | tam={:.4}% | yuz={:.4}%",
+        fk(&full_siki),
+        ft(&full_siki),
+        fs(&full_siki),
+        fk(&full_f50),
+        ft(&full_f50),
+        fy(&full_f50),
+        fk(&full_f100),
+        ft(&full_f100),
+        fy(&full_f100),
+    );
+
+    println!(
+        "\n{:<22} | {:>9} | {:>8} | {:>8} | {:>8} | {:>8} | {:>8} | {:>8} | {:>8}",
+        "Aday",
+        "kkm1_B",
+        "S0_kok%",
+        "S0_tam%",
+        "S0_siki%",
+        "F50_kok%",
+        "F50_tam%",
+        "F100_kok%",
+        "F100_tam%"
+    );
+    for yol in aday_kkm1ler {
+        let bayt_len = std::fs::metadata(yol).map(|m| m.len()).unwrap_or(0);
+        let c = yukle_analizor_tam(Some(slim_kkl1), yol, None);
+        let r_siki = trmor_siki_degerlendir(&c, &dev, &en_uyum);
+        let r_f50 = trmor_degerlendir(
+            &c,
+            &dev,
+            &en_uyum,
+            &bozuk_50,
+            EvalPol::Policy(FlexiblePolicy::DEFAULT),
+        );
+        let r_f100 = trmor_degerlendir(
+            &c,
+            &dev,
+            &en_uyum,
+            &bozuk_100,
+            EvalPol::Policy(FlexiblePolicy::DEFAULT),
+        );
+        let ad = std::path::Path::new(yol)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(yol);
+        let (sk_b, sk_c) = esli_bc(&full_siki.kok_v, &r_siki.kok_v);
+        let (st_b, st_c) = esli_bc(&full_siki.tam_v, &r_siki.tam_v);
+        let (f5k_b, f5k_c) = esli_bc(&full_f50.kok_v, &r_f50.kok_v);
+        let (f1k_b, f1k_c) = esli_bc(&full_f100.kok_v, &r_f100.kok_v);
+        println!(
+            "{ad:<22} | {bayt_len:>9} | {:>7.4}% | {:>7.4}% | {:>7.4}% | {:>7.4}% | {:>7.4}% | {:>8.4}% | {:>8.4}%  [ΔS0k={:+.4}pp(b={sk_b},c={sk_c}), ΔS0t={:+.4}pp(b={st_b},c={st_c}), ΔF50k={:+.4}pp(b={f5k_b},c={f5k_c}), ΔF100k={:+.4}pp(b={f1k_b},c={f1k_c})]",
+            fk(&r_siki),
+            ft(&r_siki),
+            fs(&r_siki),
+            fk(&r_f50),
+            ft(&r_f50),
+            fk(&r_f100),
+            ft(&r_f100),
+            fk(&r_siki) - fk(&full_siki),
+            ft(&r_siki) - ft(&full_siki),
+            fk(&r_f50) - fk(&full_f50),
+            fk(&r_f100) - fk(&full_f100),
+        );
+    }
+}
+
+fn slim_test_trmor(
+    trmor_yol: &str,
+    full_kkl1: &str,
+    full_kkm1: &str,
+    slim_kkl1: &str,
+    slim_kkm1: &str,
+) {
+    let test = trmor_oku(trmor_yol, 9);
+    let full_c = yukle_analizor_tam(Some(full_kkl1), full_kkm1, None);
+    let slim_c = yukle_analizor_tam(Some(slim_kkl1), slim_kkm1, None);
+    let en_uyum = trmor_en_uyum_hazirla(&full_c, &test);
+
+    println!(
+        "=== SLIM AŞAMA C.1 — TrMor2018 <DOC> KİLİTLİ TEST (b%10==9, {} cümle, full vs slim) ===",
+        test.len()
+    );
+
+    let s_full = trmor_siki_degerlendir(&full_c, &test, &en_uyum);
+    let s_slim = trmor_siki_degerlendir(&slim_c, &test, &en_uyum);
+    println!("\n--- Strict 0% (n={}) ---", s_full.n);
+    for (ad, fv, sv) in [
+        ("Kök      ", &s_full.kok_v, &s_slim.kok_v),
+        ("tam_uyum ", &s_full.tam_v, &s_slim.tam_v),
+        ("tam_siki ", &s_full.siki_v, &s_slim.siki_v),
+    ] {
+        let (b, c) = esli_bc(fv, sv);
+        let fp = TrmorSonuc::pct(fv);
+        let sp = TrmorSonuc::pct(sv);
+        println!(
+            "  {ad}: Full {fp:.4}% | Slim {sp:.4}% | Δ={:+.4} pp | McNemar b={b}, c={c}, p={}",
+            sp - fp,
+            format_p(b, c)
+        );
+    }
+
+    for &(g_ad, rate) in &[("Flex 50% (tohum 42)", 0.50), ("Flex 100%", 1.0)] {
+        let mut rng = Rng64::new(42);
+        let bozuk: Vec<Vec<String>> = test
+            .iter()
+            .map(|cm| cumle_boz(&cm.kelimeler, rate, &mut rng))
+            .collect();
+        let rf = trmor_degerlendir(
+            &full_c,
+            &test,
+            &en_uyum,
+            &bozuk,
+            EvalPol::Policy(FlexiblePolicy::DEFAULT),
+        );
+        let rs = trmor_degerlendir(
+            &slim_c,
+            &test,
+            &en_uyum,
+            &bozuk,
+            EvalPol::Policy(FlexiblePolicy::DEFAULT),
+        );
+        println!("\n--- {g_ad} (n={}, boz={}) ---", rf.n, rf.bozuk_n);
+        for (ad, fv, sv) in [
+            ("Kök      ", &rf.kok_v, &rs.kok_v),
+            ("tam_uyum ", &rf.tam_v, &rs.tam_v),
+            ("tam_siki ", &rf.siki_v, &rs.siki_v),
+            ("Yüzey    ", &rf.yuzey_v, &rs.yuzey_v),
+        ] {
+            let (b, c) = esli_bc(fv, sv);
+            let fp = TrmorSonuc::pct(fv);
+            let sp = TrmorSonuc::pct(sv);
+            println!(
+                "  {ad}: Full {fp:.4}% | Slim {sp:.4}% | Δ={:+.4} pp | McNemar b={b}, c={c}, p={}",
+                sp - fp,
+                format_p(b, c)
+            );
+        }
+        if rf.bozuk_n > 0 {
+            let fby = 100.0 * rf.bozuk_yuzey as f64 / rf.bozuk_n as f64;
+            let sby = 100.0 * rs.bozuk_yuzey as f64 / rs.bozuk_n as f64;
+            println!(
+                "  BozYüzey : Full {fby:.4}% | Slim {sby:.4}% | Δ={:+.4} pp",
+                sby - fby
+            );
+        }
+    }
+}
+
+fn ud_strict_degerlendir(c: &Cozumleyici, cumleler: &[UdCumle]) -> UdEval {
+    let mut lem_v = Vec::new();
+    let mut kok_v = Vec::new();
+    let mut yuzey_v = Vec::new();
+    let mut upos_v = Vec::new();
+    for cm in cumleler {
+        let dilim: Vec<&str> = cm.kelimeler.iter().map(String::as_str).collect();
+        let okumalar = c.disambiguate_full(&dilim);
+        for (i, r) in okumalar.iter().enumerate() {
+            if !cm.altin_upos[i].is_empty() {
+                upos_v.push(u8::from(r.upos.as_str() == cm.altin_upos[i].as_str()));
+            }
+            if let Some(ref gl) = cm.altin_lemma[i] {
+                let ok_lem = r.lemma.as_ref().is_some_and(|a| dogru_kok(a, gl));
+                let ok_kok = r.analysis.as_ref().is_some_and(|a| dogru_kok(a, gl));
+                lem_v.push(u8::from(ok_lem));
+                kok_v.push(u8::from(ok_kok));
+                yuzey_v.push(1);
+            }
+        }
+    }
+    UdEval {
+        lem_v,
+        kok_v,
+        yuzey_v,
+        upos_v,
+        bozuk_n: 0,
+        bozuk_yuzey: 0,
+    }
+}
+
+fn slim_test_ud(
+    full_kkl1: &str,
+    full_kkm1: &str,
+    slim_kkl1: &str,
+    slim_kkm1: &str,
+    yollar: &[String],
+) {
+    let full_c = yukle_analizor_tam(Some(full_kkl1), full_kkm1, None);
+    let slim_c = yukle_analizor_tam(Some(slim_kkl1), slim_kkm1, None);
+    let kumeler: Vec<(String, Vec<UdCumle>)> = yollar
+        .iter()
+        .map(|y| {
+            let ad = std::path::Path::new(y)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(y)
+                .to_string();
+            (ad, ud_oku(y))
+        })
+        .collect();
+
+    println!(
+        "=== SLIM AŞAMA C.2 — UD 2.18 TEST (Full vs Slim, BOUN / IMST[OOD] / Kenet / Penn) ==="
+    );
+    for &(g_ad, rate, strict) in &[
+        ("0% Temiz (Strict)", 0.0, true),
+        ("0% Temiz (Flex)", 0.0, false),
+        ("50% Karma (Flex, tohum 42)", 0.50, false),
+    ] {
+        println!("\n==================== UD: {g_ad} ====================");
+        let mut mik_f = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut mik_s = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+
+        for (ad, cumleler) in &kumeler {
+            let (ef, es) = if strict {
+                (
+                    ud_strict_degerlendir(&full_c, cumleler),
+                    ud_strict_degerlendir(&slim_c, cumleler),
+                )
+            } else {
+                let mut rng = Rng64::new(42);
+                let bozuk: Vec<Vec<String>> = cumleler
+                    .iter()
+                    .map(|cm| cumle_boz(&cm.kelimeler, rate, &mut rng))
+                    .collect();
+                (
+                    ud_degerlendir(
+                        &full_c,
+                        cumleler,
+                        &bozuk,
+                        EvalPol::Policy(FlexiblePolicy::DEFAULT),
+                    ),
+                    ud_degerlendir(
+                        &slim_c,
+                        cumleler,
+                        &bozuk,
+                        EvalPol::Policy(FlexiblePolicy::DEFAULT),
+                    ),
+                )
+            };
+
+            mik_f.0.extend_from_slice(&ef.lem_v);
+            mik_f.1.extend_from_slice(&ef.kok_v);
+            mik_f.2.extend_from_slice(&ef.yuzey_v);
+            mik_f.3.extend_from_slice(&ef.upos_v);
+            mik_s.0.extend_from_slice(&es.lem_v);
+            mik_s.1.extend_from_slice(&es.kok_v);
+            mik_s.2.extend_from_slice(&es.yuzey_v);
+            mik_s.3.extend_from_slice(&es.upos_v);
+
+            println!(
+                "{ad:<18} (mwt={}, harf={}, boz={}):",
+                ef.upos_v.len(),
+                ef.lem_v.len(),
+                ef.bozuk_n
+            );
+            for (m_ad, fv, sv) in [
+                ("lemma", &ef.lem_v, &es.lem_v),
+                ("kok  ", &ef.kok_v, &es.kok_v),
+                ("yuzey", &ef.yuzey_v, &es.yuzey_v),
+                ("upos ", &ef.upos_v, &es.upos_v),
+            ] {
+                let (b, c) = esli_bc(fv, sv);
+                let fp = TrmorSonuc::pct(fv);
+                let sp = TrmorSonuc::pct(sv);
+                println!(
+                    "  {m_ad}: Full {fp:.3}% | Slim {sp:.3}% | Δ={:+.3}pp | b={b}, c={c}, p={}",
+                    sp - fp,
+                    format_p(b, c)
+                );
+            }
+        }
+        println!(
+            "4-KÜME MİKRO (mwt={}, harf={}):",
+            mik_f.3.len(),
+            mik_f.0.len()
+        );
+        for (m_ad, fv, sv) in [
+            ("lemma", &mik_f.0, &mik_s.0),
+            ("kok  ", &mik_f.1, &mik_s.1),
+            ("yuzey", &mik_f.2, &mik_s.2),
+            ("upos ", &mik_f.3, &mik_s.3),
+        ] {
+            let (b, c) = esli_bc(fv, sv);
+            let fp = TrmorSonuc::pct(fv);
+            let sp = TrmorSonuc::pct(sv);
+            println!(
+                "  {m_ad}: Full {fp:.3}% | Slim {sp:.3}% | Δ={:+.3}pp | b={b}, c={c}, p={}",
+                sp - fp,
+                format_p(b, c)
+            );
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "kullanım:\n  j2_olc dev-rho <trmor2018.train>\n  j2_olc dev-eval <trmor2018.train>\n  j2_olc test-trmor <trmor2018.train>\n  j2_olc test-ud <boun.conllu> [imst.conllu ...]\n  j2_olc bench <cumleler_tam.txt>\n  j2_olc perf-flex <legacy|j2> <0|50> <cumleler_tam.txt>\n  j2_olc j1-dev <trmor2018.train> <base.kkm1> <cand1.kkm1> [...]\n  j2_olc j1-test-trmor <trmor2018.train> <clean.kkm1> <j1.kkm1> <j1.bin>\n  j2_olc j1-test-ud <clean.kkm1> <old_upos.kkm1> <j1.kkm1> <new_upos.kkm1> <ud1.conllu> [...]"
+            "kullanım:\n  j2_olc dev-rho <trmor2018.train>\n  j2_olc dev-eval <trmor2018.train>\n  j2_olc test-trmor <trmor2018.train>\n  j2_olc test-ud <boun.conllu> [imst.conllu ...]\n  j2_olc bench <cumleler_tam.txt>\n  j2_olc perf-flex <legacy|j2> <0|50> <cumleler_tam.txt>\n  j2_olc j1-dev <trmor2018.train> <base.kkm1> <cand1.kkm1> [...]\n  j2_olc j1-test-trmor <trmor2018.train> <clean.kkm1> <j1.kkm1> <j1.bin>\n  j2_olc j1-test-ud <clean.kkm1> <old_upos.kkm1> <j1.kkm1> <new_upos.kkm1> <ud1.conllu> [...]\n  j2_olc slim-dev <trmor2018.train> <full.kkl1> <full.kkm1> <slim.kkl1> <cand1.kkm1> [...]\n  j2_olc slim-test-trmor <trmor2018.train> <full.kkl1> <full.kkm1> <slim.kkl1> <slim.kkm1>\n  j2_olc slim-test-ud <full.kkl1> <full.kkm1> <slim.kkl1> <slim.kkm1> <ud1.conllu> [...]"
         );
         std::process::exit(2);
     }
     match args[1].as_str() {
+        "slim-dev" => {
+            if args.len() < 7 {
+                eprintln!(
+                    "kullanım: j2_olc slim-dev <trmor2018.train> <full.kkl1> <full.kkm1> <slim.kkl1> <cand1.kkm1> [...]"
+                );
+                std::process::exit(2);
+            }
+            slim_dev_pareto(&args[2], &args[3], &args[4], &args[5], &args[6..]);
+            return;
+        }
+        "slim-test-trmor" => {
+            if args.len() < 7 {
+                eprintln!(
+                    "kullanım: j2_olc slim-test-trmor <trmor2018.train> <full.kkl1> <full.kkm1> <slim.kkl1> <slim.kkm1>"
+                );
+                std::process::exit(2);
+            }
+            slim_test_trmor(&args[2], &args[3], &args[4], &args[5], &args[6]);
+            return;
+        }
+        "slim-test-ud" => {
+            if args.len() < 7 {
+                eprintln!(
+                    "kullanım: j2_olc slim-test-ud <full.kkl1> <full.kkm1> <slim.kkl1> <slim.kkm1> <ud1.conllu> [...]"
+                );
+                std::process::exit(2);
+            }
+            slim_test_ud(&args[2], &args[3], &args[4], &args[5], &args[6..]);
+            return;
+        }
         "j1-dev" => {
             if args.len() < 5 {
                 eprintln!(

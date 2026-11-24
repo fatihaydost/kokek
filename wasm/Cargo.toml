@@ -9,5 +9,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = []
+slim = ["kokek/slim"]
+
 [dependencies]
 kokek = { path = "..", default-features = false }

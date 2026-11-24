@@ -8,336 +8,511 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Cozumleyici, { Analyzer, load, yukle } from "./kokek.js";
 
-const wasmYolu = new URL("./kokek_wasm.wasm", import.meta.url);
+const fullWasmYolu = new URL("./kokek_wasm.wasm", import.meta.url);
+const slimWasmYolu = new URL("./kokek_wasm_slim.wasm", import.meta.url);
 
-test("farklı kaynak türleriyle WASM yükleme (varsayılan, yol, Uint8Array, HTTP fetch)", async () => {
-  const varsayilan = await yukle();
-  assert.ok(varsayilan.kokSayisi >= 66769);
+const profiller = [
+  { ad: "full", yol: fullWasmYolu, varsayilanDene: true, minKok: 66769, tamKok: null, maxBayt: null },
+  { ad: "slim", yol: slimWasmYolu, varsayilanDene: false, minKok: 40080, tamKok: 40080, maxBayt: 2_200_000 },
+];
 
-  const yoldan = await Cozumleyici.yukle(wasmYolu);
-  assert.equal(yoldan.kokSayisi, varsayilan.kokSayisi);
+for (const profil of profiller) {
+  const wasmYolu = profil.yol;
+  const etiket = `[${profil.ad}]`;
 
-  const baytlardan = await yukle(fs.readFileSync(wasmYolu));
-  assert.equal(baytlardan.kokSayisi, varsayilan.kokSayisi);
-
-  const sunucu = http.createServer((_istek, yanit) => {
-    yanit.writeHead(200, { "Content-Type": "application/wasm" });
-    yanit.end(fs.readFileSync(wasmYolu));
-  });
-  await new Promise((coz) => sunucu.listen(0, "127.0.0.1", coz));
-  const { port } = sunucu.address();
-  try {
-    const agdan = await yukle(`http://127.0.0.1:${port}/kokek_wasm.wasm`);
-    assert.equal(agdan.kokSayisi, varsayilan.kokSayisi);
-    const yanittan = await yukle(fetch(`http://127.0.0.1:${port}/kokek_wasm.wasm`));
-    assert.equal(yanittan.kokSayisi, varsayilan.kokSayisi);
-  } finally {
-    sunucu.close();
-  }
-});
-
-test("cozumle, son_tur, cozumleToplu, metin, metinToplu ve kokler API doğrulaması", async () => {
-  const c = await yukle(wasmYolu);
-
-  const tek = c.cozumle("kitaplarımızdan");
-  assert.equal(tek[0].bolutleme, "kitap+lar+ımız+dan");
-  assert.equal(tek[0].kok, "kitap");
-  assert.equal(tek[0].tur, "Isim");
-  assert.equal(tek[0].son_tur, "Isim");
-
-  const onemli = c.cozumle("önemli").find((a) => a.kok === "önem");
-  assert.ok(onemli);
-  assert.equal(onemli.tur, "Isim");
-  assert.equal(onemli.son_tur, "Sifat");
-
-  const topluKelime = c.cozumleToplu(["evlerinde", "1923'te", "qwrtz"]);
-  assert.equal(topluKelime.length, 3);
-  assert.equal(topluKelime[0][0].kok, "ev");
-  assert.equal(topluKelime[1][0].kok, "1923");
-  assert.deepEqual(topluKelime[2], []);
-
-  const ozelMetin =
-    "Doğadan ilham alan bakanlık, 1923'te kuruldu.\n\"İğne\\iplik\"\tğüşöçıİ https://ornek.tr!";
-  const sonuc = c.metin(ozelMetin);
-  assert.equal(sonuc.cumleler.length, 2);
-  for (const cumle of sonuc.cumleler) {
-    assert.equal(ozelMetin.slice(cumle.bas, cumle.son), cumle.metin);
-    for (const parca of cumle.parcalar) {
-      assert.equal(ozelMetin.slice(parca.bas, parca.son), parca.metin);
-    }
-  }
-  assert.deepEqual(c.metin("").cumleler, []);
-
-  const topluMetin = c.metinToplu(["Doğadan ilham aldı.", "Ankara'ya gittik."]);
-  assert.equal(topluMetin.length, 2);
-  assert.equal(topluMetin[0].cumleler[0].parcalar[0].secim.kok, "doğa");
-
-  const girisCumle = "Doğadan ilham alan bakanlık, 1923'te kuruldu.";
-  const secimli = c.kokler(girisCumle, "secimli");
-  const tumu = c.kokler(girisCumle, "tum_kokler");
-  assert.ok(secimli.includes("doğa") && secimli.includes("1923"));
-  assert.ok(tumu.length > secimli.length && tumu.includes("bak") && tumu.includes("al"));
-  assert.deepEqual(c.kokler(girisCumle, { kip: "secimli" }), secimli);
-  assert.deepEqual(c.kokler(girisCumle, { kip: "tum_kokler" }), tumu);
-
-  assert.throws(() => c.kokler(girisCumle, "yanlis"), RangeError);
-  assert.throws(() => c.kokler(girisCumle, { kip: "yanlis" }), RangeError);
-});
-
-test("cozumleAscii, metin({ esnek: true }), kokler seçenek nesnesi ve sozlukEkle / sozlukSifirla doğrulaması", async () => {
-  const c = await yukle(wasmYolu);
-  const tabanSayi = c.kokSayisi;
-
-  const asciiAday = c.cozumleAscii("gonlumuzden");
-  assert.ok(asciiAday.some((a) => a.bolutleme === "gönül+ümüz+den" && a.kok === "gönül"));
-
-  const asciiMetin =
-    "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.";
-  const esnekSonuc = c.metin(asciiMetin, { esnek: true });
-  assert.equal(esnekSonuc.cumleler.length, 1);
-  for (const parca of esnekSonuc.cumleler[0].parcalar) {
-    assert.equal(asciiMetin.slice(parca.bas, parca.son), parca.metin);
-    if (parca.secim) {
+  test(`${etiket} farklı kaynak türleriyle WASM yükleme (yol, Uint8Array, HTTP fetch)`, async () => {
+    const hamBayt = fs.readFileSync(wasmYolu);
+    if (profil.maxBayt !== null) {
       assert.ok(
-        parca.adaylar.some((a) => a.bolutleme === parca.secim.bolutleme),
-        `${parca.metin}: secim adaylar içinde olmalı`
+        hamBayt.byteLength < profil.maxBayt,
+        `${profil.ad} WASM boyutu ${hamBayt.byteLength} B >= ${profil.maxBayt} B limitini aştı`
       );
     }
-  }
 
-  const beklenenEsnekKokler = [
-    "öğrenci",
-    "şirket",
-    "eposta",
-    "kısa",
-    "yanıt",
-    "yaz",
-    "kitap",
-    "ışık",
-    "oku",
-  ];
-  assert.deepEqual(c.kokler(asciiMetin, "secimli", { esnek: true }), beklenenEsnekKokler);
-  assert.deepEqual(c.kokler(asciiMetin, { esnek: true }), beklenenEsnekKokler);
-
-  const esnekTumKokler = c.kokler(asciiMetin, { kip: "tum_kokler", esnek: true });
-  assert.deepEqual(esnekTumKokler, c.kokler(asciiMetin, "tum_kokler", { esnek: true }));
-  assert.ok(esnekTumKokler.length > beklenenEsnekKokler.length);
-  for (const kok of beklenenEsnekKokler) {
-    assert.ok(esnekTumKokler.includes(kok), `eksik kök: ${kok}`);
-  }
-
-  assert.deepEqual(c.cozumle("Docker"), []);
-  assert.deepEqual(c.cozumle("Togg"), []);
-  assert.deepEqual(c.cozumle("Labra"), []);
-  const eklenen = c.sozlukEkle(
-    "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\nlogla [P:Verb]\nşirketdaş"
-  );
-  assert.equal(eklenen, 6);
-  assert.equal(c.kokSayisi, tabanSayi + 6);
-  assert.equal(c.sozlukEkle("Docker [P:Prop]\nTogg [P:Prop]\nfintek"), 0);
-
-  assert.ok(c.cozumle("Docker").some((a) => a.kok === "docker" && a.tur === "OzelIsim"));
-  assert.ok(c.cozumle("Togg").some((a) => a.kok === "togg" && a.tur === "OzelIsim"));
-  assert.ok(c.cozumle("Labra").some((a) => a.kok === "labra" && a.tur === "OzelIsim"));
-  assert.ok(c.cozumle("finteği").some((a) => a.bolutleme === "fintek+i"));
-  assert.ok(c.cozumle("logladık").some((a) => a.bolutleme === "logla+dı+k"));
-  assert.ok(
-    c.cozumleAscii("sirketdaslarimiz").some((a) => a.bolutleme === "şirketdaş+lar+ımız")
-  );
-
-  assert.equal(c.sozlukSifirla(), tabanSayi);
-  assert.deepEqual(c.cozumle("Labra"), []);
-  assert.deepEqual(c.cozumle("Docker"), []);
-});
-
-test("sözlük dışı (OOV) yedek arama kökleri ve esnek Türkçe yüzey bağlam onarımı", async () => {
-  const c = await yukle(wasmYolu);
-
-  // Kesmesiz OOV çekim ekleri: Zemberek cozumle() boş kalırken arama kökleri yüksek kesinlikle soyulur
-  assert.deepEqual(c.cozumle("Dockerdan"), []);
-  assert.deepEqual(c.cozumle("podcastleri"), []);
-  assert.deepEqual(c.cozumle("Toggun"), []);
-
-  const oovSonuc = c.metin("Dockerdan konteyner indirdik ve podcastleri dinledik.");
-  const oovParcalar = oovSonuc.cumleler[0].parcalar;
-  const dockerParca = oovParcalar.find((p) => p.metin === "Dockerdan");
-  const podcastParca = oovParcalar.find((p) => p.metin === "podcastleri");
-  const konteynerParca = oovParcalar.find((p) => p.metin === "konteyner");
-  assert.equal(dockerParca.secim, null);
-  assert.equal(dockerParca.yedek_kok, "docker");
-  assert.ok(dockerParca.yedek_kokler.includes("dockerdan") && dockerParca.yedek_kokler.includes("docker"));
-  assert.equal(podcastParca.secim, null);
-  assert.equal(podcastParca.yedek_kok, "podcast");
-  assert.equal(konteynerParca.yedek_kok, null);
-  assert.deepEqual(konteynerParca.yedek_kokler, []);
-
-  const oovSecimli = c.kokler("Dockerdan konteyner indirdik ve podcastleri dinledik.");
-  assert.ok(oovSecimli.includes("docker"), `beklenen 'docker': ${oovSecimli}`);
-  assert.ok(oovSecimli.includes("podcast"), `beklenen 'podcast': ${oovSecimli}`);
-
-  // İki aşamalı (tum_kokler) kipte kısa 2 harfli çekim sonekleri ("Toggun" -> ["toggun", "togg"])
-  const toggSecimli = c.kokler("Toggun bataryası");
-  assert.ok(toggSecimli.includes("toggun"), `secimli 'toggun' korumalı: ${toggSecimli}`);
-  const toggTumu = c.kokler("Toggun bataryası", { kip: "tum_kokler" });
-  assert.ok(
-    toggTumu.includes("toggun") && toggTumu.includes("togg"),
-    `tum_kokler hem 'toggun' hem 'togg' içermeli: ${toggTumu}`
-  );
-
-  // Yalın teknik kelimelerin bozulmama garantisi
-  for (const yalin of ["claude", "sqlite", "vscode", "kotlin"]) {
-    assert.deepEqual(c.kokler(yalin), [yalin], `${yalin} bozulmamalı`);
-  }
-
-  // Esnek cümlede Türkçe yüzey bağlam onarımı ("yeni gozluk aldi." -> 'gözlük')
-  const gozlukMetin = c.metin("yeni gozluk aldi.", { esnek: true });
-  const gozlukParca = gozlukMetin.cumleler[0].parcalar.find((p) => p.metin === "gozluk");
-  assert.equal(gozlukParca.secim.kok, "gözlük");
-  assert.deepEqual(c.kokler("yeni gozluk aldi.", { esnek: true }), ["yeni", "gözlük", "al"]);
-});
-
-test("kok() tek terimli arama kökü, aramaTerimleri() TF korunumu ve MiniSearch BM25 simülasyonu", async () => {
-  const c = await yukle(wasmYolu);
-
-  // Hızlı tek terim C ABI kökü (JSON ayrıştırmasız)
-  assert.equal(c.kok("kitaplarımızdan"), "kitap");
-  assert.equal(c.kok("Dockerdan"), "docker");
-  assert.equal(c.kok("claude"), "claude");
-  assert.equal(c.kok("1923'te"), "1923");
-  assert.equal(c.kok("isiktan", { esnek: true }), "ışık");
-  assert.equal(c.kok("gonlumuzden", { esnek: true }), "gönül");
-  assert.equal(c.kok("..."), null);
-  assert.equal(c.kok(""), null);
-  assert.equal(c.kok("   "), null);
-  assert.equal(c.kok("https://ornek.tr"), null);
-  assert.equal(c.kok("iletisim@ornek.tr", { esnek: true }), null);
-
-  // BM25 için terim sırası ve tekrar sıklığı (TF) korunumu; kokler() geriye uyumlu tekilleştirir
-  const tekrarliMetin = "Kitap aldı, kitabı okudu.";
-  assert.deepEqual(c.aramaTerimleri(tekrarliMetin), ["kitap", "al", "kitap", "oku"]);
-  assert.deepEqual(c.kokler(tekrarliMetin), ["kitap", "al", "oku"]);
-
-  assert.deepEqual(c.aramaTerimleri("yeni gozluk aldi.", { esnek: true }), [
-    "yeni",
-    "gözlük",
-    "al",
-  ]);
-  assert.deepEqual(
-    c.aramaTerimleri("Dockerdan 2 konteyner, Docker'dan 1 imaj https://ornek.tr..."),
-    ["docker", "2", "konteyner", "docker", "1", "imaj"]
-  );
-  assert.deepEqual(c.aramaTerimleri("..."), []);
-  assert.deepEqual(c.aramaTerimleri(""), []);
-
-  // MiniSearch tarzı tokenize + processTerm kancalarıyla uçtan uca BM25 arama simülasyonu
-  function miniAramaKur({ tokenize, processTerm }) {
-    const belgeler = new Map();
-    const belgeSikligi = new Map();
-    let toplamUzunluk = 0;
-
-    function terimleriCikar(metin, secenekler = {}) {
-      const etkinTokenize = secenekler.tokenize || tokenize || ((m) => m.split(/\s+/).filter(Boolean));
-      const etkinProcess = secenekler.processTerm !== undefined ? secenekler.processTerm : processTerm;
-      const ham = etkinTokenize(metin);
-      if (!etkinProcess) return ham;
-      const islenmis = [];
-      for (const t of ham) {
-        const sonuc = etkinProcess(t);
-        if (sonuc) islenmis.push(sonuc);
-      }
-      return islenmis;
+    const yoldan = await Cozumleyici.yukle(wasmYolu);
+    assert.ok(yoldan.kokSayisi >= profil.minKok);
+    if (profil.tamKok !== null) {
+      assert.equal(yoldan.kokSayisi, profil.tamKok);
     }
 
-    return {
-      ekleAll(liste) {
-        for (const belge of liste) {
-          const terimler = terimleriCikar(belge.icerik);
-          const tf = new Map();
-          for (const t of terimler) tf.set(t, (tf.get(t) || 0) + 1);
-          belgeler.set(belge.kimlik, { belge, tf, uzunluk: terimler.length });
-          toplamUzunluk += terimler.length;
-          for (const t of tf.keys()) belgeSikligi.set(t, (belgeSikligi.get(t) || 0) + 1);
+    if (profil.varsayilanDene) {
+      const varsayilan = await yukle();
+      assert.equal(varsayilan.kokSayisi, yoldan.kokSayisi);
+    }
+
+    const baytlardan = await yukle(hamBayt);
+    assert.equal(baytlardan.kokSayisi, yoldan.kokSayisi);
+
+    const sunucu = http.createServer((_istek, yanit) => {
+      yanit.writeHead(200, { "Content-Type": "application/wasm" });
+      yanit.end(hamBayt);
+    });
+    await new Promise((coz) => sunucu.listen(0, "127.0.0.1", coz));
+    const { port } = sunucu.address();
+    try {
+      const agdan = await yukle(`http://127.0.0.1:${port}/kokek.wasm`);
+      assert.equal(agdan.kokSayisi, yoldan.kokSayisi);
+      const yanittan = await yukle(fetch(`http://127.0.0.1:${port}/kokek.wasm`));
+      assert.equal(yanittan.kokSayisi, yoldan.kokSayisi);
+    } finally {
+      sunucu.close();
+    }
+  });
+
+  test(`${etiket} cozumle, son_tur, cozumleToplu, metin, metinToplu ve kokler API doğrulaması`, async () => {
+    const c = await yukle(wasmYolu);
+
+    const tek = c.cozumle("kitaplarımızdan");
+    assert.equal(tek[0].bolutleme, "kitap+lar+ımız+dan");
+    assert.equal(tek[0].kok, "kitap");
+    assert.equal(tek[0].tur, "Isim");
+    assert.equal(tek[0].son_tur, "Isim");
+
+    const onemli = c.cozumle("önemli").find((a) => a.kok === "önem");
+    assert.ok(onemli);
+    assert.equal(onemli.tur, "Isim");
+    assert.equal(onemli.son_tur, "Sifat");
+
+    const topluKelime = c.cozumleToplu(["evlerinde", "1923'te", "qwrtz"]);
+    assert.equal(topluKelime.length, 3);
+    assert.equal(topluKelime[0][0].kok, "ev");
+    assert.equal(topluKelime[1][0].kok, "1923");
+    assert.deepEqual(topluKelime[2], []);
+
+    const ozelMetin =
+      "Doğadan ilham alan bakanlık, 1923'te kuruldu.\n\"İğne\\iplik\"\tğüşöçıİ https://ornek.tr!";
+    const sonuc = c.metin(ozelMetin);
+    assert.equal(sonuc.cumleler.length, 2);
+    for (const cumle of sonuc.cumleler) {
+      assert.equal(ozelMetin.slice(cumle.bas, cumle.son), cumle.metin);
+      for (const parca of cumle.parcalar) {
+        assert.equal(ozelMetin.slice(parca.bas, parca.son), parca.metin);
+      }
+    }
+    assert.deepEqual(c.metin("").cumleler, []);
+
+    const topluMetin = c.metinToplu(["Doğadan ilham aldı.", "Ankara'ya gittik."]);
+    assert.equal(topluMetin.length, 2);
+    assert.equal(topluMetin[0].cumleler[0].parcalar[0].secim.kok, "doğa");
+
+    const girisCumle = "Doğadan ilham alan bakanlık, 1923'te kuruldu.";
+    const secimli = c.kokler(girisCumle, "secimli");
+    const tumu = c.kokler(girisCumle, "tum_kokler");
+    assert.ok(secimli.includes("doğa") && secimli.includes("1923"));
+    assert.ok(tumu.length > secimli.length && tumu.includes("bak") && tumu.includes("al"));
+    assert.deepEqual(c.kokler(girisCumle, { kip: "secimli" }), secimli);
+    assert.deepEqual(c.kokler(girisCumle, { kip: "tum_kokler" }), tumu);
+
+    assert.throws(() => c.kokler(girisCumle, "yanlis"), RangeError);
+    assert.throws(() => c.kokler(girisCumle, { kip: "yanlis" }), RangeError);
+  });
+
+  test(`${etiket} cozumleAscii, metin({ esnek: true }), kokler seçenek nesnesi ve sozlukEkle / sozlukSifirla doğrulaması`, async () => {
+    const c = await yukle(wasmYolu);
+    const tabanSayi = c.kokSayisi;
+
+    const asciiAday = c.cozumleAscii("gonlumuzden");
+    assert.ok(asciiAday.some((a) => a.bolutleme === "gönül+ümüz+den" && a.kok === "gönül"));
+
+    const asciiMetin =
+      "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.";
+    const esnekSonuc = c.metin(asciiMetin, { esnek: true });
+    assert.equal(esnekSonuc.cumleler.length, 1);
+    for (const parca of esnekSonuc.cumleler[0].parcalar) {
+      assert.equal(asciiMetin.slice(parca.bas, parca.son), parca.metin);
+      if (parca.secim) {
+        assert.ok(
+          parca.adaylar.some((a) => a.bolutleme === parca.secim.bolutleme),
+          `${parca.metin}: secim adaylar içinde olmalı`
+        );
+      }
+    }
+
+    const beklenenEsnekKokler = [
+      "öğrenci",
+      "şirket",
+      "eposta",
+      "kısa",
+      "yanıt",
+      "yaz",
+      "kitap",
+      "ışık",
+      "oku",
+    ];
+    assert.deepEqual(c.kokler(asciiMetin, "secimli", { esnek: true }), beklenenEsnekKokler);
+    assert.deepEqual(c.kokler(asciiMetin, { esnek: true }), beklenenEsnekKokler);
+
+    const esnekTumKokler = c.kokler(asciiMetin, { kip: "tum_kokler", esnek: true });
+    assert.deepEqual(esnekTumKokler, c.kokler(asciiMetin, "tum_kokler", { esnek: true }));
+    assert.ok(esnekTumKokler.length > beklenenEsnekKokler.length);
+    for (const kok of beklenenEsnekKokler) {
+      assert.ok(esnekTumKokler.includes(kok), `eksik kök: ${kok}`);
+    }
+
+    assert.deepEqual(c.cozumle("Docker"), []);
+    assert.deepEqual(c.cozumle("Togg"), []);
+    assert.deepEqual(c.cozumle("Labra"), []);
+    const eklenen = c.sozlukEkle(
+      "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\nlogla [P:Verb]\nşirketdaş"
+    );
+    assert.equal(eklenen, 6);
+    assert.equal(c.kokSayisi, tabanSayi + 6);
+    assert.equal(c.sozlukEkle("Docker [P:Prop]\nTogg [P:Prop]\nfintek"), 0);
+
+    assert.ok(c.cozumle("Docker").some((a) => a.kok === "docker" && a.tur === "OzelIsim"));
+    assert.ok(c.cozumle("Togg").some((a) => a.kok === "togg" && a.tur === "OzelIsim"));
+    assert.ok(c.cozumle("Labra").some((a) => a.kok === "labra" && a.tur === "OzelIsim"));
+    assert.ok(c.cozumle("finteği").some((a) => a.bolutleme === "fintek+i"));
+    assert.ok(c.cozumle("logladık").some((a) => a.bolutleme === "logla+dı+k"));
+    assert.ok(
+      c.cozumleAscii("sirketdaslarimiz").some((a) => a.bolutleme === "şirketdaş+lar+ımız")
+    );
+
+    assert.equal(c.sozlukSifirla(), tabanSayi);
+    assert.deepEqual(c.cozumle("Labra"), []);
+    assert.deepEqual(c.cozumle("Docker"), []);
+  });
+
+  test(`${etiket} sözlük dışı (OOV) yedek arama kökleri ve esnek Türkçe yüzey bağlam onarımı`, async () => {
+    const c = await yukle(wasmYolu);
+
+    assert.deepEqual(c.cozumle("Dockerdan"), []);
+    assert.deepEqual(c.cozumle("podcastleri"), []);
+    assert.deepEqual(c.cozumle("Toggun"), []);
+
+    const oovSonuc = c.metin("Dockerdan konteyner indirdik ve podcastleri dinledik.");
+    const oovParcalar = oovSonuc.cumleler[0].parcalar;
+    const dockerParca = oovParcalar.find((p) => p.metin === "Dockerdan");
+    const podcastParca = oovParcalar.find((p) => p.metin === "podcastleri");
+    const konteynerParca = oovParcalar.find((p) => p.metin === "konteyner");
+    assert.equal(dockerParca.secim, null);
+    assert.equal(dockerParca.yedek_kok, "docker");
+    assert.ok(dockerParca.yedek_kokler.includes("dockerdan") && dockerParca.yedek_kokler.includes("docker"));
+    assert.equal(podcastParca.secim, null);
+    assert.equal(podcastParca.yedek_kok, "podcast");
+    assert.equal(konteynerParca.yedek_kok, null);
+    assert.deepEqual(konteynerParca.yedek_kokler, []);
+
+    const oovSecimli = c.kokler("Dockerdan konteyner indirdik ve podcastleri dinledik.");
+    assert.ok(oovSecimli.includes("docker"), `beklenen 'docker': ${oovSecimli}`);
+    assert.ok(oovSecimli.includes("podcast"), `beklenen 'podcast': ${oovSecimli}`);
+
+    const toggSecimli = c.kokler("Toggun bataryası");
+    assert.ok(toggSecimli.includes("toggun"), `secimli 'toggun' korumalı: ${toggSecimli}`);
+    const toggTumu = c.kokler("Toggun bataryası", { kip: "tum_kokler" });
+    assert.ok(
+      toggTumu.includes("toggun") && toggTumu.includes("togg"),
+      `tum_kokler hem 'toggun' hem 'togg' içermeli: ${toggTumu}`
+    );
+
+    for (const yalin of ["claude", "sqlite", "vscode", "kotlin"]) {
+      assert.deepEqual(c.kokler(yalin), [yalin], `${yalin} bozulmamalı`);
+    }
+
+    const gozlukMetin = c.metin("yeni gozluk aldi.", { esnek: true });
+    const gozlukParca = gozlukMetin.cumleler[0].parcalar.find((p) => p.metin === "gozluk");
+    assert.equal(gozlukParca.secim.kok, "gözlük");
+    assert.deepEqual(c.kokler("yeni gozluk aldi.", { esnek: true }), ["yeni", "gözlük", "al"]);
+  });
+
+  test(`${etiket} kok() tek terimli arama kökü, aramaTerimleri() TF korunumu ve MiniSearch BM25 simülasyonu`, async () => {
+    const c = await yukle(wasmYolu);
+
+    assert.equal(c.kok("kitaplarımızdan"), "kitap");
+    assert.equal(c.kok("Dockerdan"), "docker");
+    assert.equal(c.kok("claude"), "claude");
+    assert.equal(c.kok("1923'te"), "1923");
+    assert.equal(c.kok("isiktan", { esnek: true }), "ışık");
+    assert.equal(c.kok("gonlumuzden", { esnek: true }), "gönül");
+    assert.equal(c.kok("..."), null);
+    assert.equal(c.kok(""), null);
+    assert.equal(c.kok("   "), null);
+    assert.equal(c.kok("https://ornek.tr"), null);
+    assert.equal(c.kok("iletisim@ornek.tr", { esnek: true }), null);
+
+    const tekrarliMetin = "Kitap aldı, kitabı okudu.";
+    assert.deepEqual(c.aramaTerimleri(tekrarliMetin), ["kitap", "al", "kitap", "oku"]);
+    assert.deepEqual(c.kokler(tekrarliMetin), ["kitap", "al", "oku"]);
+
+    assert.deepEqual(c.aramaTerimleri("yeni gozluk aldi.", { esnek: true }), [
+      "yeni",
+      "gözlük",
+      "al",
+    ]);
+    assert.deepEqual(
+      c.aramaTerimleri("Dockerdan 2 konteyner, Docker'dan 1 imaj https://ornek.tr..."),
+      ["docker", "2", "konteyner", "docker", "1", "imaj"]
+    );
+    assert.deepEqual(c.aramaTerimleri("..."), []);
+    assert.deepEqual(c.aramaTerimleri(""), []);
+
+    function miniAramaKur({ tokenize, processTerm }) {
+      const belgeler = new Map();
+      const belgeSikligi = new Map();
+      let toplamUzunluk = 0;
+
+      function terimleriCikar(metin, secenekler = {}) {
+        const etkinTokenize = secenekler.tokenize || tokenize || ((m) => m.split(/\s+/).filter(Boolean));
+        const etkinProcess = secenekler.processTerm !== undefined ? secenekler.processTerm : processTerm;
+        const ham = etkinTokenize(metin);
+        if (!etkinProcess) return ham;
+        const islenmis = [];
+        for (const t of ham) {
+          const sonuc = etkinProcess(t);
+          if (sonuc) islenmis.push(sonuc);
         }
-      },
-      ara(sorgu, aramaSecenekleri = {}) {
-        const sorguTerimleri = terimleriCikar(sorgu, aramaSecenekleri);
-        if (sorguTerimleri.length === 0) return [];
-        const n = belgeler.size;
-        const ortUzunluk = toplamUzunluk / Math.max(1, n);
-        const k1 = 1.2;
-        const b = 0.75;
-        const sonuclar = [];
-        for (const [kimlik, kayit] of belgeler.entries()) {
-          let puan = 0;
-          for (const t of sorguTerimleri) {
-            const f = kayit.tf.get(t) || 0;
-            if (f === 0) continue;
-            const df = belgeSikligi.get(t) || 0;
-            const idf = Math.log(1 + (n - df + 0.5) / (df + 0.5));
-            puan += (idf * f * (k1 + 1)) / (f + k1 * (1 - b + (b * kayit.uzunluk) / ortUzunluk));
+        return islenmis;
+      }
+
+      return {
+        ekleAll(liste) {
+          for (const belge of liste) {
+            const terimler = terimleriCikar(belge.icerik);
+            const tf = new Map();
+            for (const t of terimler) tf.set(t, (tf.get(t) || 0) + 1);
+            belgeler.set(belge.kimlik, { belge, tf, uzunluk: terimler.length });
+            toplamUzunluk += terimler.length;
+            for (const t of tf.keys()) belgeSikligi.set(t, (belgeSikligi.get(t) || 0) + 1);
           }
-          if (puan > 0) sonuclar.push({ kimlik, puan });
-        }
-        return sonuclar.sort((a, d) => d.puan - a.puan);
-      },
-    };
-  }
+        },
+        ara(sorgu, aramaSecenekleri = {}) {
+          const sorguTerimleri = terimleriCikar(sorgu, aramaSecenekleri);
+          if (sorguTerimleri.length === 0) return [];
+          const n = belgeler.size;
+          const ortUzunluk = toplamUzunluk / Math.max(1, n);
+          const k1 = 1.2;
+          const b = 0.75;
+          const sonuclar = [];
+          for (const [kimlik, kayit] of belgeler.entries()) {
+            let puan = 0;
+            for (const t of sorguTerimleri) {
+              const f = kayit.tf.get(t) || 0;
+              if (f === 0) continue;
+              const df = belgeSikligi.get(t) || 0;
+              const idf = Math.log(1 + (n - df + 0.5) / (df + 0.5));
+              puan += (idf * f * (k1 + 1)) / (f + k1 * (1 - b + (b * kayit.uzunluk) / ortUzunluk));
+            }
+            if (puan > 0) sonuclar.push({ kimlik, puan });
+          }
+          return sonuclar.sort((a, d) => d.puan - a.puan);
+        },
+      };
+    }
 
-  const ornekBelgeler = [
-    { kimlik: 1, icerik: "Kitap aldı, kitabı okudu ve kitapları rafa dizdi." },
-    { kimlik: 2, icerik: "Kitap kulübünde çay içildi ve uzun sohbet edildi." },
-    { kimlik: 3, icerik: "Yeni gözlüklerini masanın üstüne bıraktı." },
-    { kimlik: 4, icerik: "Dockerdan konteyner imajı indirdik, ışıkları kapattık." },
-  ];
+    const ornekBelgeler = [
+      { kimlik: 1, icerik: "Kitap aldı, kitabı okudu ve kitapları rafa dizdi." },
+      { kimlik: 2, icerik: "Kitap kulübünde çay içildi ve uzun sohbet edildi." },
+      { kimlik: 3, icerik: "Yeni gözlüklerini masanın üstüne bıraktı." },
+      { kimlik: 4, icerik: "Dockerdan konteyner imajı indirdik, ışıkları kapattık." },
+    ];
 
-  // 1) Bağlamsal tokenize kancası (aramaTerimleri)
-  const baglamsalMotor = miniAramaKur({
-    tokenize: (metin) => c.aramaTerimleri(metin),
+    const baglamsalMotor = miniAramaKur({
+      tokenize: (metin) => c.aramaTerimleri(metin),
+    });
+    baglamsalMotor.ekleAll(ornekBelgeler);
+
+    const kitapSonuc = baglamsalMotor.ara("kitaplarimizdan", {
+      tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+    });
+    assert.equal(kitapSonuc.length, 2);
+    assert.equal(kitapSonuc[0].kimlik, 1, "TF korunduğu için 3 kez 'kitap' geçen belge üstte olmalı");
+    assert.ok(kitapSonuc[0].puan > kitapSonuc[1].puan);
+
+    const gozlukSonuc = baglamsalMotor.ara("yeni gozluk", {
+      tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+    });
+    assert.equal(gozlukSonuc[0].kimlik, 3);
+
+    const dockerSonuc = baglamsalMotor.ara("docker isiktan", {
+      tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+    });
+    assert.equal(dockerSonuc[0].kimlik, 4);
+
+    assert.deepEqual(
+      baglamsalMotor.ara("...", { tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }) }),
+      []
+    );
+
+    const tekTerimMotor = miniAramaKur({
+      processTerm: (terim) => c.kok(terim),
+    });
+    tekTerimMotor.ekleAll(ornekBelgeler);
+
+    const tekTerimKitap = tekTerimMotor.ara("kitaplarimizdan", {
+      processTerm: (terim) => c.kok(terim, { esnek: true }),
+    });
+    assert.equal(tekTerimKitap[0].kimlik, 1);
+    assert.ok(tekTerimKitap[0].puan > tekTerimKitap[1].puan);
+
+    const tekTerimIsik = tekTerimMotor.ara("isiktan ...", {
+      processTerm: (terim) => c.kok(terim, { esnek: true }),
+    });
+    assert.equal(tekTerimIsik.length, 1);
+    assert.equal(tekTerimIsik[0].kimlik, 4);
   });
-  baglamsalMotor.ekleAll(ornekBelgeler);
 
-  const kitapSonuc = baglamsalMotor.ara("kitaplarimizdan", {
-    tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+  test(`${etiket} İngilizce birincil API (Analyzer, load, stem, searchStems) ve yapım-koruyan gövde (govde)`, async () => {
+    assert.equal(Analyzer, Cozumleyici);
+    assert.equal(load, yukle);
+
+    const analyzer = await load(wasmYolu, { dictionary: "Labra [P:Prop]\nlogla [P:Verb]" });
+    const tabanSayi = analyzer.resetDictionary();
+    assert.equal(analyzer.rootCount, tabanSayi);
+    assert.equal(analyzer.addDictionary("Labra [P:Prop]"), 1);
+    assert.equal(analyzer.rootCount, tabanSayi + 1);
+    assert.equal(analyzer.resetDictionary(), tabanSayi);
+
+    const adaylar = analyzer.analyze("kulaklığım");
+    const kulaklik = adaylar.find((a) => a.root === "kulak" && a.morphemes.some((m) => m.id === "P1sg"));
+    assert.ok(kulaklik);
+    assert.equal(kulaklik.stem, "kulaklık");
+    assert.equal(kulaklik.govde, "kulaklık");
+    assert.equal(kulaklik.pos, "Noun");
+    assert.equal(kulaklik.derivedPos, "Noun");
+    assert.equal(kulaklik.tur, "Isim");
+    assert.equal(kulaklik.son_tur, "Isim");
+    assert.equal(kulaklik.segmentation, "kulak+lığ+ım");
+    assert.equal(kulaklik.morphemes[0].surface, "lığ");
+    const rawKulaklik = JSON.parse(JSON.stringify(kulaklik));
+    assert.equal(rawKulaklik.stem, "kulaklık");
+    assert.equal(rawKulaklik.pos, "Noun");
+    assert.equal(rawKulaklik.derivedPos, "Noun");
+    assert.equal(rawKulaklik.govde, undefined);
+    assert.equal(kulaklik.udFeats.Case, "Nom");
+    assert.equal(kulaklik.udFeats["Person[psor]"], "1");
+    assert.ok(kulaklik.udFeatsStr.includes("Person[psor]=1"));
+
+    assert.equal(analyzer.root("başkanlıktan"), "başkan");
+    assert.equal(analyzer.stem("başkanlıktan"), "başkanlık");
+    assert.equal(analyzer.govde("başkanlıktan"), "başkanlık");
+    assert.equal(analyzer.stem("okuyucular"), "okuyucu");
+    assert.equal(analyzer.stem("önemlidir"), "önemli");
+    assert.equal(analyzer.stem("temizleşti"), "temizleş");
+    assert.equal(analyzer.stem("kitaplarımızdan"), "kitap");
+    assert.equal(analyzer.stem("baskanligin", { flexible: true }), "başkanlık");
+    assert.equal(analyzer.govde("gozlugum", { esnek: true }), "gözlük");
+    assert.equal(analyzer.stem("Turkiye'den", true), "türkiye");
+    assert.equal(analyzer.stem("Istanbul'dan", { flexible: true }), "istanbul");
+    assert.equal(analyzer.stem("..."), null);
+
+    const metinSonucu = analyzer.analyzeText("1. Dünya Savaşı sonrasında kulaklığımı başkanlıktan aldım.");
+    assert.equal(metinSonucu.sentences.length, 1);
+    const ilkToken = metinSonucu.sentences[0].tokens[0];
+    assert.equal(ilkToken.text, "1.");
+    assert.equal(ilkToken.kind, "number");
+    assert.equal(ilkToken.tur, "sayi");
+    const kulakToken = metinSonucu.sentences[0].tokens.find((t) => t.text === "kulaklığımı");
+    assert.equal(kulakToken.selection.root, "kulak");
+    assert.equal(kulakToken.selection.stem, "kulaklık");
+
+    assert.deepEqual(analyzer.searchRoots("Yeni kulaklıklar başkanlıktan geldi."), [
+      "yeni",
+      "kulak",
+      "başkan",
+      "gel",
+    ]);
+    assert.deepEqual(analyzer.searchStems("Yeni kulaklıklar başkanlıktan geldi."), [
+      "yeni",
+      "kulaklık",
+      "başkanlık",
+      "gel",
+    ]);
+    assert.deepEqual(
+      analyzer.aramaGovdeleri("yeni kulakliklar baskanliktan geldi.", { esnek: true }),
+      ["yeni", "kulaklık", "başkanlık", "gel"]
+    );
+    assert.deepEqual(
+      analyzer.stems("Yeni kulaklıklar ve kulaklığım.", { mode: "selective" }),
+      ["yeni", "kulaklık", "ve"]
+    );
+    assert.ok(
+      analyzer.govdeler("Başkanlık açıklama yaptı.", { kip: "tum_govdeler" }).includes("başkanlık")
+    );
   });
-  assert.equal(kitapSonuc.length, 2);
-  assert.equal(kitapSonuc[0].kimlik, 1, "TF korunduğu için 3 kez 'kitap' geçen belge üstte olmalı");
-  assert.ok(kitapSonuc[0].puan > kitapSonuc[1].puan);
 
-  const gozlukSonuc = baglamsalMotor.ara("yeni gozluk", {
-    tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
+  test(`${etiket} v0.3 WASM features (generate, attach, restoreDiacritics, syllabify, splitCompound, udFeats, ABI error safety)`, async () => {
+    const analyzer = await load(wasmYolu);
+
+    const kitap = analyzer.analyze("kitaplarımızdan")[0];
+    assert.deepEqual(kitap.udFeats, {
+      Case: "Abl",
+      Number: "Plur",
+      "Number[psor]": "Plur",
+      Person: "3",
+      "Person[psor]": "1",
+    });
+    assert.equal(
+      kitap.udFeatsStr,
+      "Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1"
+    );
+    const onemli = analyzer.analyze("önemli").find((a) => a.root === "önem");
+    assert.equal(onemli.pos, "Noun");
+    assert.equal(onemli.derivedPos, "Adjective");
+    assert.deepEqual(onemli.udFeats, {});
+    assert.equal(onemli.udFeatsStr, "_");
+
+    assert.deepEqual(analyzer.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]), [
+      "kitaplarımızdan",
+    ]);
+    assert.deepEqual(analyzer.generate("git", "Verb", ["Prog1", "A1sg"]), ["gidiyorum"]);
+    assert.deepEqual(analyzer.generate("ben", "Pronoun", ["Dat"]), ["bana"]);
+    assert.deepEqual(analyzer.uret("oku", "Fiil", ["Fut", "A1sg"]), ["okuyacağım"]);
+    assert.throws(() => analyzer.generate("olmayankokxyz", "Noun", ["Loc"]), /unknown root/i);
+    assert.throws(() => analyzer.generate("kitap", "Noun", ["Prog1"]), /invalid morpheme sequence/i);
+
+    assert.equal(analyzer.attach("1923", "Loc"), "1923'te");
+    assert.equal(analyzer.attach("TBMM", "Dat"), "TBMM'ye");
+    assert.equal(analyzer.attach("Tokat", "a", { pos: "ProperNoun" }), "Tokat'a");
+    assert.equal(analyzer.attach("saat", "da"), "saatte");
+    assert.equal(analyzer.attach("ev", "da", { apostrophe: "always" }), "ev'de");
+    assert.equal(analyzer.attach("Ankara", "da", { apostrophe: "never" }), "Ankarada");
+    assert.equal(analyzer.ekle("kitap", ["A3pl", "P1pl", "Abl"]), "kitaplarımızdan");
+    assert.throws(() => analyzer.attach("ev", "BogusSuffix"), /invalid morpheme/i);
+
+    assert.equal(
+      analyzer.restoreDiacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+      "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+    );
+    assert.equal(analyzer.turkcelestir("yeni gozluk aldi."), "yeni gözlük aldı.");
+    assert.equal(analyzer.diyakritikOnar(""), "");
+
+    assert.deepEqual(analyzer.syllabify("kitaplarımızdan"), [
+      "ki",
+      "tap",
+      "la",
+      "rı",
+      "mız",
+      "dan",
+    ]);
+    assert.deepEqual(analyzer.hecele("elektrik"), ["e", "lek", "trik"]);
+    assert.equal(analyzer.syllabify("tren", { strict: true }), null);
+    assert.deepEqual(analyzer.syllabify("kitap", { strict: true }), ["ki", "tap"]);
+
+    assert.deepEqual(analyzer.splitCompound("zeytinyağından"), ["zeytin", "yağ"]);
+    assert.deepEqual(analyzer.bilesikAyir("ayakkabı"), ["ayak", "kap"]);
+    assert.equal(analyzer.splitCompound("kitap"), null);
+
+    const beforeCount = analyzer.rootCount;
+    assert.throws(() => analyzer.addDictionary("[P:Prop]"), /invalid dictionary line/i);
+    assert.equal(analyzer.rootCount, beforeCount);
+
+    const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasmYolu), {});
+    const exp = instance.exports;
+    exp.kokek_init();
+    const outPtr = exp.kokek_analyze(0, 5) >>> 0;
+    const outLen = exp.kokek_result_len() >>> 0;
+    assert.equal(exp.kokek_last_error_code() >>> 0, 1);
+    const errPtr = exp.kokek_last_error_ptr() >>> 0;
+    const errLen = exp.kokek_last_error_len() >>> 0;
+    assert.ok(errLen > 0);
+    const errText = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, errPtr, errLen));
+    assert.match(errText, /null/i);
+    const fallbackJson = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, outPtr, outLen));
+    assert.equal(fallbackJson, "[]");
   });
-  assert.equal(gozlukSonuc[0].kimlik, 3);
+}
 
-  const dockerSonuc = baglamsalMotor.ara("docker isiktan", {
-    tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }),
-  });
-  assert.equal(dockerSonuc[0].kimlik, 4);
-
-  assert.deepEqual(
-    baglamsalMotor.ara("...", { tokenize: (sorgu) => c.aramaTerimleri(sorgu, { esnek: true }) }),
-    []
-  );
-
-  // 2) Tek terimli processTerm kancası (c.kok)
-  const tekTerimMotor = miniAramaKur({
-    processTerm: (terim) => c.kok(terim),
-  });
-  tekTerimMotor.ekleAll(ornekBelgeler);
-
-  const tekTerimKitap = tekTerimMotor.ara("kitaplarimizdan", {
-    processTerm: (terim) => c.kok(terim, { esnek: true }),
-  });
-  assert.equal(tekTerimKitap[0].kimlik, 1);
-  assert.ok(tekTerimKitap[0].puan > tekTerimKitap[1].puan);
-
-  const tekTerimIsik = tekTerimMotor.ara("isiktan ...", {
-    processTerm: (terim) => c.kok(terim, { esnek: true }),
-  });
-  assert.equal(tekTerimIsik.length, 1);
-  assert.equal(tekTerimIsik[0].kimlik, 4);
-});
-
-test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan çalışır", async () => {
+test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan full ve slim ile çalışır", async () => {
   const paketKoku = path.dirname(fileURLToPath(import.meta.url));
   const geciciKok = fs.mkdtempSync(path.join(os.tmpdir(), "kokek-npm-test-"));
   const arsivDizini = path.join(geciciKok, "arsiv");
@@ -357,13 +532,13 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan ç
     execFileSync("tar", ["-xzf", tgzYolu, "-C", kurulumDizini]);
     const acilanPaket = path.join(kurulumDizini, "package");
 
-    // ../demo/kokek_wasm.wasm yedek yolunun kesinlikle mevcut olmadığını doğrula
     assert.equal(fs.existsSync(path.join(kurulumDizini, "demo")), false);
 
     for (const zorunluDosya of [
       "kokek.js",
       "kokek.d.ts",
       "kokek_wasm.wasm",
+      "kokek_wasm_slim.wasm",
       "README.md",
       "LICENSE-MIT",
       "LICENSE-APACHE",
@@ -377,16 +552,31 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan ç
     }
 
     const izoleModul = await import(pathToFileURL(path.join(acilanPaket, "kokek.js")).href);
-    const c = await izoleModul.yukle();
-    assert.ok(c.kokSayisi >= 66769);
-    assert.equal(c.kok("kitaplarımızdan"), "kitap");
-    assert.deepEqual(c.aramaTerimleri("Kitap aldı, kitabı okudu."), [
+    const cFull = await izoleModul.yukle();
+    assert.ok(cFull.kokSayisi >= 66769);
+    assert.equal(cFull.kok("kitaplarımızdan"), "kitap");
+    assert.deepEqual(cFull.aramaTerimleri("Kitap aldı, kitabı okudu."), [
       "kitap",
       "al",
       "kitap",
       "oku",
     ]);
-    assert.deepEqual(c.kokler("Ogrencilerimiz kitabini okudu.", { esnek: true }), [
+    assert.deepEqual(cFull.kokler("Ogrencilerimiz kitabini okudu.", { esnek: true }), [
+      "öğrenci",
+      "kitap",
+      "oku",
+    ]);
+
+    const cSlim = await izoleModul.yukle(path.join(acilanPaket, "kokek_wasm_slim.wasm"));
+    assert.equal(cSlim.kokSayisi, 40080);
+    assert.equal(cSlim.kok("kitaplarımızdan"), "kitap");
+    assert.deepEqual(cSlim.aramaTerimleri("Kitap aldı, kitabı okudu."), [
+      "kitap",
+      "al",
+      "kitap",
+      "oku",
+    ]);
+    assert.deepEqual(cSlim.kokler("Ogrencilerimiz kitabini okudu.", { esnek: true }), [
       "öğrenci",
       "kitap",
       "oku",
@@ -394,172 +584,4 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan ç
   } finally {
     fs.rmSync(geciciKok, { recursive: true, force: true });
   }
-});
-
-test("İngilizce birincil API (Analyzer, load, stem, searchStems) ve yapım-koruyan gövde (govde)", async () => {
-  assert.equal(Analyzer, Cozumleyici);
-  assert.equal(load, yukle);
-
-  const analyzer = await load(wasmYolu, { dictionary: "Labra [P:Prop]\nlogla [P:Verb]" });
-  const tabanSayi = analyzer.resetDictionary();
-  assert.equal(analyzer.rootCount, tabanSayi);
-  assert.equal(analyzer.addDictionary("Labra [P:Prop]"), 1);
-  assert.equal(analyzer.rootCount, tabanSayi + 1);
-  assert.equal(analyzer.resetDictionary(), tabanSayi);
-
-  const adaylar = analyzer.analyze("kulaklığım");
-  const kulaklik = adaylar.find((a) => a.root === "kulak" && a.morphemes.some((m) => m.id === "P1sg"));
-  assert.ok(kulaklik);
-  assert.equal(kulaklik.stem, "kulaklık");
-  assert.equal(kulaklik.govde, "kulaklık");
-  assert.equal(kulaklik.pos, "Noun");
-  assert.equal(kulaklik.derivedPos, "Noun");
-  assert.equal(kulaklik.tur, "Isim");
-  assert.equal(kulaklik.son_tur, "Isim");
-  assert.equal(kulaklik.segmentation, "kulak+lığ+ım");
-  assert.equal(kulaklik.morphemes[0].surface, "lığ");
-  const rawKulaklik = JSON.parse(JSON.stringify(kulaklik));
-  assert.equal(rawKulaklik.stem, "kulaklık");
-  assert.equal(rawKulaklik.pos, "Noun");
-  assert.equal(rawKulaklik.derivedPos, "Noun");
-  assert.equal(rawKulaklik.govde, undefined);
-  assert.equal(kulaklik.udFeats.Case, "Nom");
-  assert.equal(kulaklik.udFeats["Person[psor]"], "1");
-  assert.ok(kulaklik.udFeatsStr.includes("Person[psor]=1"));
-
-  assert.equal(analyzer.root("başkanlıktan"), "başkan");
-  assert.equal(analyzer.stem("başkanlıktan"), "başkanlık");
-  assert.equal(analyzer.govde("başkanlıktan"), "başkanlık");
-  assert.equal(analyzer.stem("okuyucular"), "okuyucu");
-  assert.equal(analyzer.stem("önemlidir"), "önemli");
-  assert.equal(analyzer.stem("temizleşti"), "temizleş");
-  assert.equal(analyzer.stem("kitaplarımızdan"), "kitap");
-  assert.equal(analyzer.stem("baskanligin", { flexible: true }), "başkanlık");
-  assert.equal(analyzer.govde("gozlugum", { esnek: true }), "gözlük");
-  assert.equal(analyzer.stem("Turkiye'den", true), "türkiye");
-  assert.equal(analyzer.stem("Istanbul'dan", { flexible: true }), "istanbul");
-  assert.equal(analyzer.stem("..."), null);
-
-  const metinSonucu = analyzer.analyzeText("1. Dünya Savaşı sonrasında kulaklığımı başkanlıktan aldım.");
-  assert.equal(metinSonucu.sentences.length, 1);
-  const ilkToken = metinSonucu.sentences[0].tokens[0];
-  assert.equal(ilkToken.text, "1.");
-  assert.equal(ilkToken.kind, "number");
-  assert.equal(ilkToken.tur, "sayi");
-  const kulakToken = metinSonucu.sentences[0].tokens.find((t) => t.text === "kulaklığımı");
-  assert.equal(kulakToken.selection.root, "kulak");
-  assert.equal(kulakToken.selection.stem, "kulaklık");
-
-  assert.deepEqual(analyzer.searchRoots("Yeni kulaklıklar başkanlıktan geldi."), [
-    "yeni",
-    "kulak",
-    "başkan",
-    "gel",
-  ]);
-  assert.deepEqual(analyzer.searchStems("Yeni kulaklıklar başkanlıktan geldi."), [
-    "yeni",
-    "kulaklık",
-    "başkanlık",
-    "gel",
-  ]);
-  assert.deepEqual(
-    analyzer.aramaGovdeleri("yeni kulakliklar baskanliktan geldi.", { esnek: true }),
-    ["yeni", "kulaklık", "başkanlık", "gel"]
-  );
-  assert.deepEqual(
-    analyzer.stems("Yeni kulaklıklar ve kulaklığım.", { mode: "selective" }),
-    ["yeni", "kulaklık", "ve"]
-  );
-  assert.ok(
-    analyzer.govdeler("Başkanlık açıklama yaptı.", { kip: "tum_govdeler" }).includes("başkanlık")
-  );
-});
-
-test("v0.3 WASM features (generate, attach, restoreDiacritics, syllabify, splitCompound, udFeats, ABI error safety)", async () => {
-  const analyzer = await load(wasmYolu);
-
-  // UD v2 morphological features
-  const kitap = analyzer.analyze("kitaplarımızdan")[0];
-  assert.deepEqual(kitap.udFeats, {
-    Case: "Abl",
-    Number: "Plur",
-    "Number[psor]": "Plur",
-    Person: "3",
-    "Person[psor]": "1",
-  });
-  assert.equal(
-    kitap.udFeatsStr,
-    "Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1"
-  );
-  const onemli = analyzer.analyze("önemli").find((a) => a.root === "önem");
-  assert.equal(onemli.pos, "Noun");
-  assert.equal(onemli.derivedPos, "Adjective");
-  assert.deepEqual(onemli.udFeats, {});
-  assert.equal(onemli.udFeatsStr, "_");
-
-  // generate & uret
-  assert.deepEqual(analyzer.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]), [
-    "kitaplarımızdan",
-  ]);
-  assert.deepEqual(analyzer.generate("git", "Verb", ["Prog1", "A1sg"]), ["gidiyorum"]);
-  assert.deepEqual(analyzer.generate("ben", "Pronoun", ["Dat"]), ["bana"]);
-  assert.deepEqual(analyzer.uret("oku", "Fiil", ["Fut", "A1sg"]), ["okuyacağım"]);
-  assert.throws(() => analyzer.generate("olmayankokxyz", "Noun", ["Loc"]), /unknown root/i);
-  assert.throws(() => analyzer.generate("kitap", "Noun", ["Prog1"]), /invalid morpheme sequence/i);
-
-  // attach & ekle
-  assert.equal(analyzer.attach("1923", "Loc"), "1923'te");
-  assert.equal(analyzer.attach("TBMM", "Dat"), "TBMM'ye");
-  assert.equal(analyzer.attach("Tokat", "a", { pos: "ProperNoun" }), "Tokat'a");
-  assert.equal(analyzer.attach("saat", "da"), "saatte");
-  assert.equal(analyzer.attach("ev", "da", { apostrophe: "always" }), "ev'de");
-  assert.equal(analyzer.attach("Ankara", "da", { apostrophe: "never" }), "Ankarada");
-  assert.equal(analyzer.ekle("kitap", ["A3pl", "P1pl", "Abl"]), "kitaplarımızdan");
-  assert.throws(() => analyzer.attach("ev", "BogusSuffix"), /invalid morpheme/i);
-
-  // restoreDiacritics / diyakritikOnar / turkcelestir
-  assert.equal(
-    analyzer.restoreDiacritics("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
-    "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
-  );
-  assert.equal(analyzer.turkcelestir("yeni gozluk aldi."), "yeni gözlük aldı.");
-  assert.equal(analyzer.diyakritikOnar(""), "");
-
-  // syllabify & hecele
-  assert.deepEqual(analyzer.syllabify("kitaplarımızdan"), [
-    "ki",
-    "tap",
-    "la",
-    "rı",
-    "mız",
-    "dan",
-  ]);
-  assert.deepEqual(analyzer.hecele("elektrik"), ["e", "lek", "trik"]);
-  assert.equal(analyzer.syllabify("tren", { strict: true }), null);
-  assert.deepEqual(analyzer.syllabify("kitap", { strict: true }), ["ki", "tap"]);
-
-  // splitCompound & bilesikAyir
-  assert.deepEqual(analyzer.splitCompound("zeytinyağından"), ["zeytin", "yağ"]);
-  assert.deepEqual(analyzer.bilesikAyir("ayakkabı"), ["ayak", "kap"]);
-  assert.equal(analyzer.splitCompound("kitap"), null);
-
-  // Strict addDictionary error handling does not corrupt rootCount
-  const beforeCount = analyzer.rootCount;
-  assert.throws(() => analyzer.addDictionary("[P:Prop]"), /invalid dictionary line/i);
-  assert.equal(analyzer.rootCount, beforeCount);
-
-  // Raw C ABI null-pointer safety check (passing ptr=0, len=5 must never trap or UB)
-  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasmYolu), {});
-  const exp = instance.exports;
-  exp.kokek_init();
-  const outPtr = exp.kokek_analyze(0, 5) >>> 0;
-  const outLen = exp.kokek_result_len() >>> 0;
-  assert.equal(exp.kokek_last_error_code() >>> 0, 1);
-  const errPtr = exp.kokek_last_error_ptr() >>> 0;
-  const errLen = exp.kokek_last_error_len() >>> 0;
-  assert.ok(errLen > 0);
-  const errText = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, errPtr, errLen));
-  assert.match(errText, /null/i);
-  const fallbackJson = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, outPtr, outLen));
-  assert.equal(fallbackJson, "[]");
 });
