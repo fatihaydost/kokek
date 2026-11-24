@@ -299,6 +299,30 @@ impl OverlayLexicon {
         }
     }
 
+    /// Visits every `(surface, StemHitRef)` in this overlay (used by `Analyzer::suggest`).
+    pub(crate) fn for_each_all_stems<'a>(
+        &'a self,
+        mut visitor: impl FnMut(&'a str, StemHitRef<'a>),
+    ) {
+        for (surface, recs) in &self.stems {
+            for r in recs {
+                if let Some(k) = self.roots.get(r.root_idx) {
+                    visitor(
+                        surface.as_str(),
+                        StemHitRef {
+                            yuzey: surface.as_str(),
+                            unlu_ister: r.unlu_ister,
+                            degisik_zamir: r.degisik_zamir,
+                            bilesik_govde: r.bilesik_govde,
+                            fiil: r.fiil,
+                            kok: KokRef::from_kok(k, true),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     /// Visits every surface stem string in this overlay whose ASCII fold equals `ascii_stem`.
     #[inline]
     pub fn for_each_ascii_target_stem<'a>(

@@ -1,6 +1,8 @@
 //! Surface restoration and diacritic normalization helpers (seam for S5/S8).
 
 pub mod informal;
+pub mod suggest;
+pub use suggest::Suggestion;
 
 use std::borrow::Cow;
 

@@ -31,6 +31,7 @@ pub use disambig::{QuantizedModel, QuantizedUposModel};
 pub use error::{KokekError, Result};
 pub use generate::{ApostrophePolicy, SuffixSpec};
 pub use lexicon::{CompiledLexicon, OverlayLexicon};
+pub use normalize::Suggestion;
 pub use phonology::{syllabify, syllabify_strict};
 pub use tokenize::{ByteCharCursor, sentence_spans, sentences, tokenize};
 pub use types::{Pos, PronounKind, Span, SpanKind, UposTag};

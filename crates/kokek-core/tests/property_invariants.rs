@@ -320,6 +320,23 @@ proptest! {
             assert_eq!(parts.len(), 2);
             assert!(parts.iter().all(|p| !p.is_empty()));
         }
+
+        let suggestions = c.suggest(&s, 5);
+        assert!(suggestions.len() <= 5);
+        for item in &suggestions {
+            assert!(item.distance.is_finite());
+            assert!(item.distance >= 0.0);
+        }
+        for win in suggestions.windows(2) {
+            assert!(win[0].distance <= win[1].distance);
+        }
+        for (i, item) in suggestions.iter().enumerate() {
+            assert!(
+                !suggestions[i + 1..].iter().any(|o| o.word == item.word),
+                "duplicate suggestion {:?} in {suggestions:?}",
+                item.word
+            );
+        }
     }
 
     #[test]
@@ -352,6 +369,23 @@ proptest! {
         assert_eq!(syllabify(&s).concat(), s);
         let _ = c.attach(&s, &SuffixSpec::from_morphemes(&[A3pl, P1pl, Abl]));
         let _ = c.split_compound(&s);
+
+        let suggestions = c.suggest(&s, 5);
+        assert!(suggestions.len() <= 5);
+        for item in &suggestions {
+            assert!(item.distance.is_finite());
+            assert!(item.distance >= 0.0);
+        }
+        for win in suggestions.windows(2) {
+            assert!(win[0].distance <= win[1].distance);
+        }
+        for (i, item) in suggestions.iter().enumerate() {
+            assert!(
+                !suggestions[i + 1..].iter().any(|o| o.word == item.word),
+                "duplicate suggestion {:?} in {suggestions:?}",
+                item.word
+            );
+        }
     }
 
     #[test]
