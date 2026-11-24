@@ -119,7 +119,7 @@ if [ "$KIP" = "compile" ]; then
 fi
 
 # Tarifi bozabilecek ortam değişkenlerini temizle
-unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA
+unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR
 
 U=veri/ud
 EGITIM="$U/BOUN-train.conllu,$U/BOUN-dev.conllu,$U/Kenet-train.conllu,$U/Kenet-dev.conllu,$U/Penn-train.conllu,$U/Penn-dev.conllu"

@@ -36,10 +36,12 @@ pub const DEFAULT_UPOS_NUM_TAGS: u8 = 17;
 /// Maximum posting pairs representable in the 21-bit posting offset (`2^21 - 1`).
 pub const MAX_UPOS_POSTINGS: usize = 0x001F_FFFF;
 
-/// Canonical `schema_hash` for `secim.kkm1` (`model_kind = 1`, Analysis).
-pub const ANALYSIS_SCHEMA_HASH: u64 = fnv1a_64(
-    b"kokek:kkm1:analysis:v1|fx=517cc1b727220a95|pos=1..19|tpl=1..21,51..59,63..69,90..94",
-);
+use super::features::FeatureSchema;
+
+pub use super::features::ANALYSIS_SCHEMA_HASH_V2;
+
+/// Canonical `schema_hash` for `secim.kkm1` (`model_kind = 1`, Analysis, `FeatureSchema::V3Pruned`).
+pub const ANALYSIS_SCHEMA_HASH: u64 = FeatureSchema::V3Pruned.schema_hash();
 
 /// Canonical `schema_hash` for `lemma.kkm1` (`model_kind = 2`, Lemma).
 pub const LEMMA_SCHEMA_HASH: u64 =
@@ -1302,10 +1304,10 @@ mod tests {
         let secim =
             Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
                 .expect("validate secim.kkm1");
-        assert_eq!(secim.header().entry_count, 164_452);
+        assert_eq!(secim.header().entry_count, 154_523);
         assert_eq!(secim.header().quant_type, QuantType::I16Linear);
 
-        // Schema mismatch and model kind mismatch rejected with typed KokekError.
+        // Schema mismatch (including legacy V2Full schema hash with valid CRC-32) and model kind mismatch rejected.
         assert!(matches!(
             Kkm1ScalarReader::from_bytes(
                 &secim_bytes,
@@ -1313,6 +1315,18 @@ mod tests {
                 ANALYSIS_SCHEMA_HASH ^ 1
             ),
             Err(KokekError::SchemaMismatch { model: "secim", .. })
+        ));
+        let mut legacy_v2 = secim_bytes.clone();
+        legacy_v2[8..16].copy_from_slice(&ANALYSIS_SCHEMA_HASH_V2.to_le_bytes());
+        let v2_crc = crc32_update(crc32_update(0, &legacy_v2[0..28]), &legacy_v2[32..]);
+        legacy_v2[28..32].copy_from_slice(&v2_crc.to_le_bytes());
+        assert!(matches!(
+            Kkm1ScalarReader::from_bytes(&legacy_v2, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH),
+            Err(KokekError::SchemaMismatch {
+                model: "secim",
+                expected,
+                found,
+            }) if expected == ANALYSIS_SCHEMA_HASH && found == ANALYSIS_SCHEMA_HASH_V2
         ));
         assert!(matches!(
             Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH),

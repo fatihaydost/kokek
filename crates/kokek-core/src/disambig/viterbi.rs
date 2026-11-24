@@ -28,7 +28,6 @@ struct FastAdayOzeti {
     st: u64,
     cek: u64,
     ek_say: u64,
-    son_yapim: u64,
     tamlayan: u64,
 }
 
@@ -43,14 +42,10 @@ impl FastAdayOzeti {
         let mut cogul = 0u64;
         let mut iyelik = 0u64;
         let mut onceki = Zero;
-        let mut son_yapim = EKSIZ;
         for e in &a.morphemes {
             let id = e.id;
             let h_id = id.fx_hash();
             dizi = (dizi.rotate_left(5) ^ h_id).wrapping_mul(CARPAN);
-            if id.is_derivational() {
-                son_yapim = h_id;
-            }
             match id {
                 Become | Acquire | Caus | Pass | Able | Unable | EverSince | Repeat | Almost
                 | Hastily | Stay | Start => {
@@ -147,7 +142,6 @@ impl FastAdayOzeti {
             st,
             cek,
             ek_say,
-            son_yapim,
             tamlayan,
         }
     }
@@ -302,15 +296,10 @@ fn geri_coz_duz(
     }
 }
 
-/// Önceki kelimeden bağımsız (tekli) `ozellikler` puanı.
-#[inline]
-fn tekli_skor<S: ScoreTable>(
-    model: &S,
-    kb: &KonumBaglami,
-    w: u64,
-    w3: u64,
-    a: &FastAdayOzeti,
-) -> f32 {
+/// `FeatureSchema::V3Pruned` tekli (`onceki`'den bağımsız) özellik anahtarları:
+/// `h(1..=18, 51, 52, 55, 56)` + koşullu `h(63, 64)` (`22` veya `24` anahtar).
+#[inline(always)]
+fn tekli_anahtarlar(kb: &KonumBaglami, w: u64, w3: u64, a: &FastAdayOzeti) -> ([u64; 24], usize) {
     let (t, r, son, dizi, st, cek) = (a.t, a.r, a.son, a.dizi, a.st, a.cek);
     let mut keys = [
         h(1, &[t]),
@@ -335,57 +324,62 @@ fn tekli_skor<S: ScoreTable>(
         h(52, &[kb.buyuk, kb.ilk, st, cek, son]),
         h(55, &[kb.p2, st, cek, son]),
         h(56, &[kb.n2, st, cek, son]),
-        h(58, &[kb.yuklem_mi, st, son]),
-        h(68, &[kb.sag_ipucu, st, cek, son]),
-        h(69, &[kb.sag_ipucu, t, a.son_yapim]),
         0,
         0,
     ];
     let (cogul, iyelik) = (cek >> 4, cek & 15);
     let len = if iyelik != 0 && kb.tam != 0 {
-        keys[25] = h(63, &[kb.tam, iyelik]);
-        keys[26] = h(64, &[kb.tam, cogul, iyelik]);
-        27
+        keys[22] = h(63, &[kb.tam, iyelik]);
+        keys[23] = h(64, &[kb.tam, cogul, iyelik]);
+        24
     } else {
-        25
+        22
     };
+    (keys, len)
+}
+
+/// Önceki kelimeden bağımsız (tekli) `ozellikler` (`FeatureSchema::V3Pruned`) puanı.
+#[inline]
+fn tekli_skor<S: ScoreTable>(
+    model: &S,
+    kb: &KonumBaglami,
+    w: u64,
+    w3: u64,
+    a: &FastAdayOzeti,
+) -> f32 {
+    let (keys, len) = tekli_anahtarlar(kb, w, w3, a);
     model.score_slice(&keys[..len])
 }
 
-/// Yalnız `ptam` (`0 | 1 | 2`) ve mevcut adaya bağlı geçiş özelliklerinin toplamı (m > 1 iken önbelleklenir).
+/// Yalnız `ptam` (`0 | 1 | 2`) ve mevcut adaya bağlı `FeatureSchema::V3Pruned` geçiş özelliği (`h(53)`).
+#[inline(always)]
+fn gecis_ptam_anahtar(a: &FastAdayOzeti, ptam: u64) -> u64 {
+    h(53, &[ptam, a.st, a.cek, a.son])
+}
+
+/// Yalnız `ptam` (`0 | 1 | 2`) ve mevcut adaya bağlı geçiş özelliğinin birikimi (`m > 1` iken önbelleklenir).
 #[inline]
-fn gecis_ptam_acc<S: ScoreTable>(
-    model: &S,
-    kb: &KonumBaglami,
-    a: &FastAdayOzeti,
-    ptam: u64,
-) -> S::Acc {
-    let (son, st, cek) = (a.son, a.st, a.cek);
-    let mut keys = [
-        h(53, &[ptam, st, cek, son]),
-        h(54, &[kb.sonraki_fiil, ptam, st, cek, son]),
-        h(59, &[kb.ykisi, kb.yetken, ptam, cek, son]),
-        0,
-        0,
-        0,
-        0,
-    ];
-    let mut len = 3usize;
-    let iyelik = cek & 15;
-    if iyelik != 0 {
-        keys[len] = h(94, &[kb.tam, kb.oz, kb.ykisi, ptam, iyelik]);
-        len += 1;
-        if kb.oz != 0 {
-            keys[len] = h(65, &[kb.oz, ptam, iyelik]);
-            keys[len + 1] = h(66, &[kb.oz, kb.ykisi, ptam, iyelik]);
-            len += 2;
-        }
-        if kb.ykisi != 0 {
-            keys[len] = h(67, &[kb.ykisi, ptam, iyelik]);
-            len += 1;
-        }
-    }
-    model.acc_add_slice(model.acc_zero(), &keys[..len])
+fn gecis_ptam_acc<S: ScoreTable>(model: &S, a: &FastAdayOzeti, ptam: u64) -> S::Acc {
+    model.acc_add(model.acc_zero(), gecis_ptam_anahtar(a, ptam))
+}
+
+/// Önceki adayın `(t, son, r, st, cek)` alanlarına bağlı 8 geçiş özelliği (`h(19..=21, 57, 90..=93)`).
+#[inline(always)]
+fn gecis_cift_anahtarlar(a: &FastAdayOzeti, onceki: Option<&FastAdayOzeti>) -> [u64; 8] {
+    let (pt, pson, pr, pst, pcek) = onceki.map_or((BAS, BAS, BAS, BAS, BAS), |o| {
+        (o.t, o.son, o.r, o.st, o.cek)
+    });
+    let (t, r, son, st, cek) = (a.t, a.r, a.son, a.st, a.cek);
+    [
+        h(19, &[pt, t]),
+        h(20, &[pt, pson, t, son]),
+        h(21, &[pr, r]),
+        h(57, &[pst, pson, pcek, st, cek, son]),
+        h(90, &[pst, st]),
+        h(91, &[pson, st]),
+        h(92, &[pst, cek, son]),
+        h(93, &[pson, cek]),
+    ]
 }
 
 /// Önceki adayın `(t, son, r, st, cek)` alanlarına bağlı 8 geçiş özelliğini `base` üstüne ekler.
@@ -396,33 +390,15 @@ fn gecis_cift_skor<S: ScoreTable>(
     onceki: Option<&FastAdayOzeti>,
     base: S::Acc,
 ) -> f32 {
-    let (pt, pson, pr, pst, pcek) = onceki.map_or((BAS, BAS, BAS, BAS, BAS), |o| {
-        (o.t, o.son, o.r, o.st, o.cek)
-    });
-    let (t, r, son, st, cek) = (a.t, a.r, a.son, a.st, a.cek);
-    let keys = [
-        h(19, &[pt, t]),
-        h(20, &[pt, pson, t, son]),
-        h(21, &[pr, r]),
-        h(57, &[pst, pson, pcek, st, cek, son]),
-        h(90, &[pst, st]),
-        h(91, &[pson, st]),
-        h(92, &[pst, cek, son]),
-        h(93, &[pson, cek]),
-    ];
+    let keys = gecis_cift_anahtarlar(a, onceki);
     model.acc_finish(model.acc_add_slice(base, &keys))
 }
 
-/// Yalnız önceki adaya (`onceki`) bağlı `ozellikler` geçiş puanı.
+/// Yalnız önceki adaya (`onceki`) bağlı `ozellikler` (`FeatureSchema::V3Pruned`) geçiş puanı.
 #[inline]
-fn gecis_skor<S: ScoreTable>(
-    model: &S,
-    kb: &KonumBaglami,
-    a: &FastAdayOzeti,
-    onceki: Option<&FastAdayOzeti>,
-) -> f32 {
+fn gecis_skor<S: ScoreTable>(model: &S, a: &FastAdayOzeti, onceki: Option<&FastAdayOzeti>) -> f32 {
     let ptam = onceki.map_or(0, |o| o.tamlayan);
-    let base = gecis_ptam_acc(model, kb, a, ptam);
+    let base = gecis_ptam_acc(model, a, ptam);
     gecis_cift_skor(model, a, onceki, base)
 }
 
@@ -443,7 +419,6 @@ fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
             .map(|a| (!a.as_ref().is_empty()).then_some(0))
             .collect();
     }
-    c.baglam_kur_slice(adaylar);
 
     let mut secim = vec![None; n];
     let toplam_aday: usize = adaylar.iter().map(|a| a.as_ref().len()).sum();
@@ -512,7 +487,7 @@ fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
                 dp_simdi.push(
                     tekli_skor(model, &kb, w, w3, a_oz)
                         + aday_ek(j)
-                        + gecis_skor(model, &kb, a_oz, None),
+                        + gecis_skor(model, a_oz, None),
                 );
             }
         } else if m == 1 {
@@ -528,7 +503,7 @@ fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
                     taban
                         + tekli_skor(model, &kb, w, w3, a_oz)
                         + aday_ek(j)
-                        + gecis_skor(model, &kb, a_oz, Some(p_oz)),
+                        + gecis_skor(model, a_oz, Some(p_oz)),
                 );
             }
         } else if k_say == 1 {
@@ -540,7 +515,7 @@ fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
                 let o = &oz_onceki[p];
                 let ptam_idx = o.tamlayan as usize;
                 let base = *ptam_cache[ptam_idx]
-                    .get_or_insert_with(|| gecis_ptam_acc(model, &kb, a_oz, o.tamlayan));
+                    .get_or_insert_with(|| gecis_ptam_acc(model, a_oz, o.tamlayan));
                 let s = p_skor + gecis_cift_skor(model, a_oz, Some(o), base);
                 if s > en_s {
                     en_s = s;
@@ -561,7 +536,7 @@ fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
                     let o = &oz_onceki[p];
                     let ptam_idx = o.tamlayan as usize;
                     let base = *ptam_cache[ptam_idx]
-                        .get_or_insert_with(|| gecis_ptam_acc(model, &kb, a_oz, o.tamlayan));
+                        .get_or_insert_with(|| gecis_ptam_acc(model, a_oz, o.tamlayan));
                     let s = p_skor + gecis_cift_skor(model, a_oz, Some(o), base);
                     if s > en_s {
                         en_s = s;
@@ -724,9 +699,6 @@ impl Model {
 
     /// Karşılaştırma ve ablasyon için soldan sağa açgözlü (greedy) seçim.
     pub fn sec_acgozlu(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
-        if adaylar.iter().any(|a| a.len() > 1) {
-            c.baglam_kur(adaylar);
-        }
         self.sec_acgozlu_ile(c, adaylar, ozellikler)
     }
 
@@ -801,9 +773,6 @@ impl QuantizedModel {
         c: &Cumle,
         adaylar: &[A],
     ) -> Vec<Option<usize>> {
-        if adaylar.iter().any(|a| a.as_ref().len() > 1) {
-            c.baglam_kur_slice(adaylar);
-        }
         let reader = self.as_reader();
         match reader.header().quant_type {
             QuantType::I16Linear => match reader.radix_index() {
@@ -852,9 +821,6 @@ impl QuantizedModel {
 
     /// Karşılaştırma ve ablasyon için soldan sağa açgözlü (greedy) seçim.
     pub fn sec_acgozlu(&self, c: &Cumle, adaylar: &[Vec<Analysis>]) -> Vec<Option<usize>> {
-        if adaylar.iter().any(|a| a.len() > 1) {
-            c.baglam_kur(adaylar);
-        }
         self.sec_acgozlu_ile(c, adaylar, ozellikler)
     }
 
@@ -1364,9 +1330,10 @@ impl QuantizedUposModel {
 
 #[cfg(test)]
 mod tests {
-    use super::FastAdayOzeti;
+    use super::{FastAdayOzeti, gecis_cift_anahtarlar, gecis_ptam_anahtar, tekli_anahtarlar};
     use crate::Analyzer;
-    use crate::disambig::features::SecimAdayOzeti;
+    use crate::disambig::context::{Cumle, KonumBaglami};
+    use crate::disambig::features::{FeatureSchema, SecimAdayOzeti, ozellikler};
 
     #[test]
     fn fast_aday_ozeti_matches_secim_aday_ozeti_bit_for_bit() {
@@ -1403,7 +1370,6 @@ mod tests {
                         fast.st,
                         fast.cek,
                         fast.ek_say,
-                        fast.son_yapim,
                         fast.tamlayan
                     ),
                     (
@@ -1414,7 +1380,6 @@ mod tests {
                         orig.st,
                         orig.cek,
                         orig.ek_say,
-                        orig.son_yapim,
                         orig.tamlayan
                     ),
                     "FastAdayOzeti mismatch for {w}: {a:?}"
@@ -1423,5 +1388,109 @@ mod tests {
             }
         }
         assert!(checked > 25);
+    }
+
+    #[test]
+    fn v3_pruned_viterbi_hot_path_matches_features_bit_for_bit() {
+        let c = Analyzer::new();
+        let cumleler: &[&[&str]] = &[
+            &["Benim", "kitabımı", "aldın", "mı", "?"],
+            &["Senin", "kitaplarını", "okudum", "."],
+            &["Onun", "evine", "gitti", "."],
+            &["Bizim", "okulumuzun", "bahçesinde", "bekledik", "."],
+            &["Sizin", "sözleriniz", "çok", "önemli", "."],
+            &["Onların", "kararları", "yarın", "açıklanacak", "."],
+            &["Ali", "kitabını", "aldı", "."],
+            &["Sen", "Ali'nin", "kitabını", "aldın", "."],
+            &["Gelen", "adam", "gelecek", "hafta", "gidecek", "."],
+            &["Yüzü", "güldü", ",", "kazı", "başladı", "."],
+            &[
+                "Bilinmeyenxyz",
+                "kelimesinden",
+                "sonra",
+                "evine",
+                "gittin",
+                ".",
+            ],
+        ];
+
+        let mut pairs_checked = 0usize;
+        let mut h63_64_hit = 0usize;
+        let mut feat_buf = Vec::new();
+        let mut hot_buf = Vec::new();
+
+        for kelimeler in cumleler {
+            let adaylar: Vec<Vec<_>> = kelimeler.iter().map(|w| c.analyze(w)).collect();
+            let cu = Cumle::new(kelimeler);
+            for (i, ad) in adaylar.iter().enumerate() {
+                let kb = KonumBaglami::cikar(&cu, i);
+                let prev_list: Vec<Option<&crate::Analysis>> =
+                    if i == 0 || adaylar[i - 1].is_empty() {
+                        vec![None]
+                    } else {
+                        std::iter::once(None)
+                            .chain(adaylar[i - 1].iter().map(Some))
+                            .collect()
+                    };
+                for a in ad {
+                    let a_oz = FastAdayOzeti::cikar(a);
+                    for &onceki in &prev_list {
+                        let p_oz = onceki.map(FastAdayOzeti::cikar);
+                        let ptam = p_oz.as_ref().map_or(0, |o| o.tamlayan);
+
+                        ozellikler(&cu, i, a, onceki, &mut feat_buf);
+                        let mut via_enum = Vec::new();
+                        FeatureSchema::V3Pruned.extract(&cu, i, a, onceki, &mut via_enum);
+                        assert_eq!(feat_buf, via_enum);
+
+                        hot_buf.clear();
+                        let (tekli, tlen) = tekli_anahtarlar(&kb, kb.w, kb.w3, &a_oz);
+                        if tlen == 24 {
+                            h63_64_hit += 1;
+                        }
+                        hot_buf.extend_from_slice(&tekli[..tlen]);
+                        hot_buf.push(gecis_ptam_anahtar(&a_oz, ptam));
+                        hot_buf.extend_from_slice(&gecis_cift_anahtarlar(&a_oz, p_oz.as_ref()));
+
+                        feat_buf.sort_unstable();
+                        hot_buf.sort_unstable();
+                        assert_eq!(
+                            hot_buf, feat_buf,
+                            "viterbi hot-path != features::ozellikler at {kelimeler:?} i={i} a={a:?} onceki={onceki:?}"
+                        );
+                        pairs_checked += 1;
+                    }
+                }
+            }
+            assert!(
+                cu.baglam.get().is_none(),
+                "V3Pruned feature extraction must not populate AdayBaglami"
+            );
+        }
+        assert!(pairs_checked > 200);
+        assert!(
+            h63_64_hit > 0,
+            "test corpus must exercise h(63, 64) genitive-possessive path"
+        );
+    }
+
+    #[test]
+    fn v3_pruned_viterbi_skips_candidate_context_prepass() {
+        let c = Analyzer::new();
+        let m = crate::disambig::secim_modeli();
+        let kelimeler = &["Senin", "kitabını", "okudum", "."];
+        let adaylar: Vec<Vec<_>> = kelimeler.iter().map(|w| c.analyze(w)).collect();
+        let cu = Cumle::new(kelimeler);
+        assert!(cu.baglam.get().is_none());
+        let _ = m.sec_viterbi(&cu, &adaylar);
+        assert!(
+            cu.baglam.get().is_none(),
+            "V3Pruned sec_viterbi must skip AdayBaglami pre-pass"
+        );
+        let _ = m.sec_acgozlu(&cu, &adaylar);
+        assert!(
+            cu.baglam.get().is_none(),
+            "V3Pruned sec_acgozlu must skip AdayBaglami pre-pass"
+        );
     }
 }

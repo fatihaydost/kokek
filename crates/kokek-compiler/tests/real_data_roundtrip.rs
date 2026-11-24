@@ -22,7 +22,8 @@ use kokek_compiler::dict_parser::{
     VSTEM_NONE, VSTEM_NOUN_DROP, VSTEM_ROOT, parse_abbreviations,
 };
 use kokek_compiler::hash::{
-    ANALYSIS_SCHEMA_HASH, LEMMA_SCHEMA_HASH, UPOS_SCHEMA_HASH, hex_sha256, sha256,
+    ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2, LEMMA_SCHEMA_HASH, UPOS_SCHEMA_HASH, hex_sha256,
+    sha256,
 };
 use kokek_compiler::kkl1::{
     FLAG_INCLUDES_CORPUS_PROPER, KKL1_HEADER_SIZE, KKL1_MAGIC, KKL1_VERSION, Kkl1Options,
@@ -508,14 +509,23 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
     }
 
     // 1. Scalar models: secim.bin -> secim.kkm1, lemma.bin -> lemma.kkm1.
+    assert_eq!(
+        ANALYSIS_SCHEMA_HASH,
+        kokek_core::disambig::ANALYSIS_SCHEMA_HASH
+    );
+    assert_eq!(
+        ANALYSIS_SCHEMA_HASH_V2,
+        kokek_core::disambig::ANALYSIS_SCHEMA_HASH_V2
+    );
+    assert_ne!(ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2);
     for (filename, kind, schema, exp_entries, exp_raw_i16, max_err_bound) in [
         (
             "secim.bin",
             ModelKind::Analysis,
             ANALYSIS_SCHEMA_HASH,
-            164_452u32,
-            1_450_824usize,
-            4.54e-4f64,
+            154_523u32,
+            1_371_392usize,
+            4.0e-4f64,
         ),
         (
             "lemma.bin",
@@ -697,10 +707,25 @@ fn kkm1_readers_reject_drift_corruption_and_layout_violations() {
         })
     ));
 
-    // Wrong schema hash -> SchemaMismatch.
+    // Wrong schema hash (including legacy V2Full schema hash) -> SchemaMismatch.
     assert!(matches!(
         Kkm1ScalarReader::from_bytes(&built.bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH ^ 1),
         Err(CompilerError::SchemaMismatch { model: "secim", .. })
+    ));
+    let built_v2 = encode_kkm1(
+        &sample,
+        ModelKind::Analysis,
+        QuantType::I16Linear,
+        ANALYSIS_SCHEMA_HASH_V2,
+    )
+    .expect("encode legacy v2 sample");
+    assert!(matches!(
+        Kkm1ScalarReader::from_bytes(&built_v2.bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH),
+        Err(CompilerError::SchemaMismatch {
+            model: "secim",
+            expected,
+            found,
+        }) if expected == ANALYSIS_SCHEMA_HASH && found == ANALYSIS_SCHEMA_HASH_V2
     ));
 
     // Corrupt CRC-32.
@@ -803,7 +828,7 @@ fn cli_compiles_and_verifies_in_temp_dir_without_touching_data() {
     assert!(st6.success());
 
     assert_eq!(fs::metadata(&kkl1_out).expect("meta").len(), 1_799_760);
-    assert_eq!(fs::metadata(&secim_out).expect("meta").len(), 1_450_824);
+    assert_eq!(fs::metadata(&secim_out).expect("meta").len(), 1_371_392);
     assert_eq!(fs::metadata(&upos_out).expect("meta").len(), 1_624_192);
 
     let _ = fs::remove_dir_all(&tmp);
@@ -945,12 +970,12 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     assert_eq!(kkl.header().verified_root_count, 40_080);
 
     let secim_bytes = fs::read(root.join("data/secim.kkm1")).expect("read secim.kkm1");
-    assert_eq!(secim_bytes.len(), 1_450_824);
+    assert_eq!(secim_bytes.len(), 1_371_392);
     let secim =
         Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
             .expect("validate secim.kkm1");
     assert_eq!(secim.header().quant_type, QuantType::I16Linear);
-    assert_eq!(secim.header().entry_count, 164_452);
+    assert_eq!(secim.header().entry_count, 154_523);
 
     let lemma_bytes = fs::read(root.join("data/lemma.kkm1")).expect("read lemma.kkm1");
     assert_eq!(lemma_bytes.len(), 1_074_296);
