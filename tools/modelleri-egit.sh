@@ -15,8 +15,8 @@
 #   2) lemma.bin   : kokek-train --features train --bin egit ud kipi, ALAN=1 ESIK=2, 10 tur;
 #                    eğitim = BOUN, Kenet, Penn (ağaç bankası alfabetik, her birinde train sonra dev);
 #                    geliştirme = üçünün dev bölümü. UD_Turkish-IMST kesinlikle yasaktır.
-#   3) upos.bin    : kokek-train --features train --bin egit_upos, ALAN=1 ESIK=3, 8 tur; aynı eğitim/geliştirme
-#                    dosyaları (yeni secim.kkm1 kokek-core içine yeniden derlenmiş hâlde).
+#   3) upos.bin    : kokek-train --features train --bin egit_upos, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur;
+#                    aynı eğitim/geliştirme dosyaları (yeni secim.kkm1 kokek-core içine yeniden derlenmiş hâlde).
 #   4) KKL1/KKM1   : kokek-compiler build-all --data-dir data --output-dir data --verify-accuracy
 #                    ile lexicon.kkl1, secim.kkm1, lemma.kkm1, upos.kkm1 ve data/BINARY.sha256 üretilir.
 #   5) Denetim     : data/MODELLER.sha256 (varsa; ilk kayıt için MODELLER_SHA_YAZ=1),
@@ -119,7 +119,7 @@ if [ "$KIP" = "compile" ]; then
 fi
 
 # Tarifi bozabilecek ortam değişkenlerini temizle
-unset ESIK BOLME VITERBI ALAN UD HATA CIKTI
+unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA
 
 U=veri/ud
 EGITIM="$U/BOUN-train.conllu,$U/BOUN-dev.conllu,$U/Kenet-train.conllu,$U/Kenet-dev.conllu,$U/Penn-train.conllu,$U/Penn-dev.conllu"
@@ -149,8 +149,8 @@ cargo run --release -p kokek-compiler -- kkm1 --kind analysis --input data/secim
 echo "== 2/4 lemma.bin (UD BOUN/Kenet/Penn train+dev, ALAN=1 ESIK=2, 10 tur; IMST hariç)" >&2
 ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features train --bin egit -- ud "$EGITIM" "$GELISTIRME" 10
 
-echo "== 3/4 upos.bin (yeni secim.kkm1 gömülü derlenmiş hâlde, ALAN=1 ESIK=3, 8 tur; IMST hariç)" >&2
-ALAN=1 ESIK=3 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 8
+echo "== 3/4 upos.bin (yeni secim.kkm1 gömülü derlenmiş hâlde, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur; IMST hariç)" >&2
+MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 10
 
 if [ "${MODELLER_SHA_YAZ:-0}" = 1 ]; then
     sha256sum data/secim.bin data/lemma.bin data/upos.bin > data/MODELLER.sha256
