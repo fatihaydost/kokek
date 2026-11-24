@@ -23,7 +23,8 @@ pub mod ud;
 
 // Core English primary re-exports.
 pub use analyze::{
-    AnalysisMode, Analyzer, AnalyzerBuilder, CacheConfig, Token, fallback_root, fallback_roots,
+    AnalysisMode, Analyzer, AnalyzerBuilder, CacheConfig, FlexiblePolicy, Token, fallback_root,
+    fallback_roots,
 };
 pub use automaton::{Analysis, Morpheme, MorphemeId};
 pub use disambig::{QuantizedModel, QuantizedUposModel};

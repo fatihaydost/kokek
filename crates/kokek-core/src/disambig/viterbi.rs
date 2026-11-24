@@ -338,6 +338,33 @@ fn tekli_anahtarlar(kb: &KonumBaglami, w: u64, w3: u64, a: &FastAdayOzeti) -> ([
     (keys, len)
 }
 
+/// `V3Pruned` tekli (`onceki`'den bağımsız) aday puanlarının azamisini döner (`FlexiblePolicy` kapısı için).
+fn max_tekli_skor_ic<S: ScoreTable>(
+    model: &S,
+    c: &Cumle,
+    i: usize,
+    adaylar: &[Analysis],
+    aday_w_w3: Option<&[(u64, u64)]>,
+) -> f32 {
+    if adaylar.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    let kb = KonumBaglami::cikar(c, i);
+    let mut en = f32::NEG_INFINITY;
+    for (j, a) in adaylar.iter().enumerate() {
+        let (w, w3) = aday_w_w3
+            .and_then(|v| v.get(j))
+            .copied()
+            .unwrap_or((kb.w, kb.w3));
+        let a_oz = FastAdayOzeti::cikar(a);
+        let s = tekli_skor(model, &kb, w, w3, &a_oz);
+        if s > en {
+            en = s;
+        }
+    }
+    en
+}
+
 /// Önceki kelimeden bağımsız (tekli) `ozellikler` (`FeatureSchema::V3Pruned`) puanı.
 #[inline]
 fn tekli_skor<S: ScoreTable>(
@@ -754,6 +781,34 @@ impl QuantizedModel {
         aday_ek_puan: Option<&[Vec<f32>]>,
     ) -> Vec<Option<usize>> {
         self.sec_viterbi_dispatch(c, adaylar, Some(aday_w_w3), aday_ek_puan)
+    }
+
+    /// Konum `i` için `V3Pruned` tekli (`onceki`'den bağımsız) en yüksek aday puanını döner.
+    #[inline]
+    pub(crate) fn max_tekli_skor(
+        &self,
+        c: &Cumle,
+        i: usize,
+        adaylar: &[Analysis],
+        aday_w_w3: Option<&[(u64, u64)]>,
+    ) -> f32 {
+        let reader = self.as_reader();
+        match reader.header().quant_type {
+            QuantType::I16Linear => match reader.radix_index() {
+                Some(index) => {
+                    let tbl = Kkm1I16 {
+                        index,
+                        scale: reader.header().scale,
+                    };
+                    max_tekli_skor_ic(&tbl, c, i, adaylar, aday_w_w3)
+                }
+                None => max_tekli_skor_ic(&EmptyTable, c, i, adaylar, aday_w_w3),
+            },
+            QuantType::F32 => {
+                let tbl = Kkm1F32(reader);
+                max_tekli_skor_ic(&tbl, c, i, adaylar, aday_w_w3)
+            }
+        }
     }
 
     /// `ozellikler` için tekli/geçiş ayrışımlı hızlı Exact Viterbi dizi çözümlemesi (`&[A]` genel).

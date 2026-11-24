@@ -14,6 +14,7 @@ pub use crate::automaton::{Analysis, Morpheme};
 pub use builder::AnalyzerBuilder;
 pub use cache::CacheConfig;
 pub use fallback::{fallback_root, fallback_roots};
+pub use flexible::FlexiblePolicy;
 
 #[cfg(feature = "ud")]
 use std::borrow::Cow;
@@ -38,7 +39,6 @@ use crate::ud::Reading;
 use crate::ud::lemma_adaylari;
 
 use cache::{CacheHandle, CacheKey};
-use flexible::DELTA_ASCII;
 use policy::{AsciiPolicy, ExactPolicy};
 use search::{AZAMI_KELIME_BAYT, analyze_uncached};
 
@@ -238,6 +238,19 @@ impl Analyzer {
             .lookup_or_compute(key, word, || analyze_uncached::<ExactPolicy>(lex, word))
     }
 
+    /// Diacritic-tolerant ASCII-folded analysis returning shared `Arc<Vec<Analysis>>`
+    /// (avoids deep-cloning cached candidate lists during flexible mixed-noise checks).
+    #[inline]
+    pub(crate) fn analyze_ascii_shared(&self, word: &str) -> Arc<Vec<Analysis>> {
+        if word.len() > AZAMI_KELIME_BAYT {
+            return Arc::new(Vec::new());
+        }
+        let lex = self.lexicon_view();
+        let key = self.cache_key(AnalysisMode::Flexible);
+        self.cache
+            .lookup_or_compute_arc(key, word, || analyze_uncached::<AsciiPolicy>(lex, word))
+    }
+
     /// Diacritic-tolerant ASCII-folded analysis ignoring `self.mode`.
     pub(crate) fn analyze_ascii(&self, word: &str) -> Vec<Analysis> {
         if word.len() > AZAMI_KELIME_BAYT {
@@ -283,7 +296,7 @@ impl Analyzer {
 
     /// Two-pass surface-restoring flexible Viterbi sentence disambiguation.
     pub(crate) fn disambiguate_flexible(&self, words: &[&str]) -> Vec<Option<Analysis>> {
-        let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words, DELTA_ASCII);
+        let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words);
         adaylar
             .into_iter()
             .zip(secilen)
@@ -327,7 +340,7 @@ impl Analyzer {
         flexible: bool,
     ) -> Vec<(Option<usize>, Vec<Analysis>)> {
         if flexible {
-            let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words, DELTA_ASCII);
+            let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words);
             secilen.into_iter().zip(adaylar).collect()
         } else {
             let adaylar: Vec<Vec<Analysis>> =
@@ -537,7 +550,7 @@ impl Analyzer {
     #[cfg(feature = "ud")]
     pub(crate) fn disambiguate_full_flexible(&self, words: &[&str]) -> Vec<Reading> {
         let lex = self.lexicon_view();
-        let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(words, DELTA_ASCII);
+        let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(words);
         let uyumlu_adaylar: Vec<Vec<Analysis>> = (0..words.len())
             .map(|i| {
                 if !ascii_onarildi[i] {
