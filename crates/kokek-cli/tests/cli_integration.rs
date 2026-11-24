@@ -1,0 +1,1140 @@
+//! End-to-end integration tests exercising the compiled `kokek` binary across all 8 subcommands,
+//! all 3 analysis modes (`strict`, `flexible`, `informal`), all 3 formats (`text`, `tsv`, `json`),
+//! `stdin` streaming, `BrokenPipe` handling, `--dict` custom overlays, corrupt `KKL1`/`KKM1`
+//! artifact detection, and UNIX exit codes (`0`, `1`, `2`).
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn kokek_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_kokek")
+}
+
+fn data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+}
+
+fn run_cli(args: &[&str]) -> Output {
+    Command::new(kokek_bin())
+        .args(args)
+        .output()
+        .expect("spawn kokek binary")
+}
+
+fn run_cli_stdin(args: &[&str], stdin_data: &str) -> Output {
+    let mut child = Command::new(kokek_bin())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kokek binary with piped stdin");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_data.as_bytes())
+            .expect("write stdin bytes");
+    }
+    child.wait_with_output().expect("wait for kokek binary")
+}
+
+fn stdout_str(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).expect("stdout must be valid UTF-8")
+}
+
+fn stderr_str(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).expect("stderr must be valid UTF-8")
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl TempFileGuard {
+    fn new(name: &str, bytes: &[u8]) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "kokek_cli_test_{}_{}_{}",
+            std::process::id(),
+            id,
+            name
+        ));
+        fs::write(&path, bytes).expect("write temp test file");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal zero-dependency RFC 8259 JSON parser/validator for test assertions.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq)]
+enum JsonVal {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Str(String),
+    Array(Vec<JsonVal>),
+    Object(Vec<(String, JsonVal)>),
+}
+
+impl JsonVal {
+    fn as_obj_get(&self, key: &str) -> Option<&JsonVal> {
+        let Self::Object(entries) = self else {
+            return None;
+        };
+        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[JsonVal]> {
+        match self {
+            Self::Array(arr) => Some(arr.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn as_num(&self) -> Option<f64> {
+        match self {
+            Self::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn parse(input: &'a str) -> Result<JsonVal, String> {
+        let mut p = Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        };
+        p.skip_ws();
+        let val = p.parse_value()?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            return Err(format!("trailing bytes at offset {}: {:?}", p.pos, input));
+        }
+        Ok(val)
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_value(&mut self) -> Result<JsonVal, String> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'n') => self.parse_lit(b"null", JsonVal::Null),
+            Some(b't') => self.parse_lit(b"true", JsonVal::Bool(true)),
+            Some(b'f') => self.parse_lit(b"false", JsonVal::Bool(false)),
+            Some(b'"') => self.parse_string().map(JsonVal::Str),
+            Some(b'[') => self.parse_array(),
+            Some(b'{') => self.parse_object(),
+            Some(b'-' | b'0'..=b'9') => self.parse_number(),
+            other => Err(format!("unexpected byte {other:?} at offset {}", self.pos)),
+        }
+    }
+
+    fn parse_lit(&mut self, lit: &[u8], val: JsonVal) -> Result<JsonVal, String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(val)
+        } else {
+            Err(format!("expected literal at offset {}", self.pos))
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err(format!("expected '\"' at offset {}", self.pos));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b < 0x20 {
+                return Err(format!("unescaped control byte 0x{b:02x} at {}", self.pos));
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| "unexpected EOF in string escape".to_string())?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{08}'),
+                    b'f' => out.push('\u{0c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let hex = std::str::from_utf8(
+                            self.bytes
+                                .get(self.pos..self.pos + 4)
+                                .ok_or_else(|| "truncated \\u escape".to_string())?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let code = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+                        let ch =
+                            char::from_u32(code).ok_or_else(|| format!("invalid char {code}"))?;
+                        out.push(ch);
+                        self.pos += 4;
+                    }
+                    other => return Err(format!("invalid escape \\{}", other as char)),
+                }
+            } else {
+                let tail = std::str::from_utf8(&self.bytes[self.pos..])
+                    .map_err(|e| format!("invalid UTF-8: {e}"))?;
+                let ch = tail.chars().next().ok_or_else(|| "eof".to_string())?;
+                out.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        Err("unterminated JSON string".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<JsonVal, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(format!("invalid number at offset {}", self.pos)),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!("expected digit after '.' at {}", self.pos));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(format!("expected exponent digit at {}", self.pos));
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
+        let n = s
+            .parse::<f64>()
+            .map_err(|e| format!("bad float {s:?}: {e}"))?;
+        Ok(JsonVal::Number(n))
+    }
+
+    fn parse_array(&mut self) -> Result<JsonVal, String> {
+        self.pos += 1; // '['
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonVal::Array(items));
+        }
+        loop {
+            items.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(JsonVal::Array(items));
+                }
+                other => return Err(format!("expected ',' or ']' in array, got {other:?}")),
+            }
+        }
+    }
+
+    fn parse_object(&mut self) -> Result<JsonVal, String> {
+        self.pos += 1; // '{'
+        self.skip_ws();
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonVal::Object(entries));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at offset {}", self.pos));
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            entries.push((key, val));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(JsonVal::Object(entries));
+                }
+                other => return Err(format!("expected ',' or '}}' in object, got {other:?}")),
+            }
+        }
+    }
+}
+
+fn parse_json(s: &str) -> JsonVal {
+    JsonParser::parse(s).unwrap_or_else(|e| panic!("invalid JSON: {e}\nraw: {s}"))
+}
+
+// ---------------------------------------------------------------------------
+// Global flags, help, version, and exit codes (0 / 1 / 2).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn global_help_version_and_usage_exit_codes() {
+    let help = run_cli(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    let help_out = stdout_str(&help);
+    for cmd in [
+        "analyze", "stem", "root", "generate", "attach", "restore", "suggest", "inspect",
+    ] {
+        assert!(help_out.contains(cmd), "help missing {cmd}: {help_out}");
+    }
+
+    let short_help = run_cli(&["-h"]);
+    assert_eq!(short_help.status.code(), Some(0));
+    assert_eq!(stdout_str(&short_help), help_out);
+
+    let sub_help = run_cli(&["analyze", "--help"]);
+    assert_eq!(sub_help.status.code(), Some(0));
+    assert!(stdout_str(&sub_help).contains("kokek analyze"));
+
+    let help_topic = run_cli(&["help", "inspect"]);
+    assert_eq!(help_topic.status.code(), Some(0));
+    assert!(stdout_str(&help_topic).contains("KKL1"));
+
+    let ver = run_cli(&["--version"]);
+    assert_eq!(ver.status.code(), Some(0));
+    assert_eq!(stdout_str(&ver).trim(), "kokek 0.1.0");
+
+    let short_ver = run_cli(&["-V"]);
+    assert_eq!(short_ver.status.code(), Some(0));
+    assert_eq!(stdout_str(&short_ver).trim(), "kokek 0.1.0");
+
+    // Exit code 2 for CLI argument / usage errors.
+    for bad_args in [
+        &[][..],
+        &["unknown-subcmd"][..],
+        &["analyze", "--format", "xml", "kitap"][..],
+        &["analyze", "--mode", "turbo", "kitap"][..],
+        &["analyze", "--bogus-flag", "kitap"][..],
+        &["stem", "--format"][..],
+        &["generate", "kitap"][..],
+        &["generate", "kitap", "BogusPos", "Loc"][..],
+        &["generate", "kitap", "Noun", "--format", "tsv"][..],
+        &["attach", "1923"][..],
+        &["attach", "1923", "Loc", "--apostrophe", "maybe"][..],
+        &["attach", "1923", "Loc", "--pos", "BogusPos"][..],
+        &["restore", "--format", "tsv", "gozluk"][..],
+        &["suggest", "--max", "notanumber", "ktap"][..],
+        &["inspect"][..],
+        &["inspect", "a.kkl1", "--format", "tsv"][..],
+    ] {
+        let out = run_cli(bad_args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {bad_args:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+        assert!(
+            stderr_str(&out).contains("error:"),
+            "expected stderr message for {bad_args:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. analyze (all 3 modes, all 3 formats, --word, stdin NDJSON, ud fields).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn analyze_contextual_modes_and_formats() {
+    // Text format (strict)
+    let out = run_cli(&["analyze", "Ali kitabını aldı."]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
+    let txt = stdout_str(&out);
+    assert!(txt.contains("kitabını\tkitap+ı+nı\t[Noun]"), "{txt}");
+    assert!(txt.contains("aldı\tal+dı\t[Verb]"), "{txt}");
+
+    // TSV format (strict): 7 columns without ud, 9 columns with ud
+    let tsv = run_cli(&["analyze", "--format", "tsv", "Önemli kitaplarımızdan aldı."]);
+    assert_eq!(tsv.status.code(), Some(0));
+    let tsv_out = stdout_str(&tsv);
+    let rows: Vec<Vec<&str>> = tsv_out.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 4, "expected 4 tokens including '.': {tsv_out}");
+    #[cfg(not(feature = "ud"))]
+    let expected_cols = 7usize;
+    #[cfg(feature = "ud")]
+    let expected_cols = 9usize;
+    for row in &rows {
+        assert_eq!(row.len(), expected_cols, "bad TSV row: {row:?}");
+    }
+    assert_eq!(rows[0][0], "Önemli");
+    assert_eq!(rows[0][1], "önem");
+    assert_eq!(rows[0][2], "önemli");
+    assert_eq!(rows[0][3], "Noun");
+    assert_eq!(rows[0][4], "Adjective");
+    assert_eq!(rows[1][0], "kitaplarımızdan");
+    assert_eq!(rows[1][1], "kitap");
+    assert_eq!(rows[1][5], "kitap+lar+ımız+dan");
+    assert!(rows[1][6].contains("Case=Abl"), "{:?}", rows[1]);
+    #[cfg(feature = "ud")]
+    {
+        assert_eq!(rows[0][8], "ADJ");
+        assert_eq!(rows[1][8], "NOUN");
+        assert_eq!(rows[2][8], "VERB");
+        assert_eq!(rows[3][8], "PUNCT");
+    }
+
+    // JSON format (flexible mode)
+    let flex_json = run_cli(&[
+        "analyze",
+        "--mode",
+        "flexible",
+        "--format",
+        "json",
+        "Yeni urun cok begenildi.",
+    ]);
+    assert_eq!(flex_json.status.code(), Some(0));
+    let doc = parse_json(&stdout_str(&flex_json));
+    let sentences = doc
+        .as_obj_get("sentences")
+        .and_then(JsonVal::as_array)
+        .expect("sentences array");
+    assert_eq!(sentences.len(), 1);
+    let tokens = sentences[0]
+        .as_obj_get("tokens")
+        .and_then(JsonVal::as_array)
+        .expect("tokens array");
+    assert_eq!(
+        tokens[1].as_obj_get("text").and_then(JsonVal::as_str),
+        Some("urun")
+    );
+    assert_eq!(
+        tokens[1]
+            .as_obj_get("analysis")
+            .and_then(|a| a.as_obj_get("root"))
+            .and_then(JsonVal::as_str),
+        Some("ürün")
+    );
+    assert_eq!(
+        tokens[2]
+            .as_obj_get("analysis")
+            .and_then(|a| a.as_obj_get("root"))
+            .and_then(JsonVal::as_str),
+        Some("çok")
+    );
+    #[cfg(feature = "ud")]
+    {
+        assert!(
+            tokens[1]
+                .as_obj_get("upos")
+                .and_then(JsonVal::as_str)
+                .is_some()
+        );
+        assert!(tokens[1].as_obj_get("lemma").is_some());
+    }
+
+    // Informal mode
+    let inf_tsv = run_cli(&[
+        "analyze",
+        "--mode",
+        "informal",
+        "--format",
+        "tsv",
+        "geliyom çokkk güzel",
+    ]);
+    assert_eq!(inf_tsv.status.code(), Some(0));
+    let inf_out = stdout_str(&inf_tsv);
+    assert!(inf_out.contains("geliyom\tgel\tgel\tVerb"), "{inf_out}");
+    assert!(inf_out.contains("çokkk\tçok\tçok"), "{inf_out}");
+
+    // --word mode (all parses) in text, tsv, and json
+    let word_json = run_cli(&["analyze", "--word", "--format", "json", "kitabı"]);
+    assert_eq!(word_json.status.code(), Some(0));
+    let wdoc = parse_json(&stdout_str(&word_json));
+    assert_eq!(
+        wdoc.as_obj_get("word").and_then(JsonVal::as_str),
+        Some("kitabı")
+    );
+    let parses = wdoc
+        .as_obj_get("analyses")
+        .and_then(JsonVal::as_array)
+        .expect("analyses array");
+    assert!(parses.len() >= 2, "expected Acc and P3sg parses for kitabı");
+
+    let word_tsv = run_cli(&["analyze", "--word", "--format", "tsv", "kitaplarımızdan"]);
+    assert_eq!(word_tsv.status.code(), Some(0));
+    assert!(
+        stdout_str(&word_tsv)
+            .contains("kitaplarımızdan\tkitap\tkitap\tNoun\tNoun\tkitap+lar+ımız+dan")
+    );
+
+    // Stdin streaming NDJSON (explicit '-' and omitted positional args)
+    let piped = run_cli_stdin(
+        &["analyze", "--format", "json", "-"],
+        "Ali eve gitti.\nYeni gözlük aldı.\n",
+    );
+    assert_eq!(piped.status.code(), Some(0));
+    let ndjson = stdout_str(&piped);
+    let lines: Vec<&str> = ndjson.lines().collect();
+    assert_eq!(lines.len(), 2, "expected 2 NDJSON lines: {ndjson}");
+    for line in lines {
+        let parsed = parse_json(line);
+        assert!(parsed.as_obj_get("sentences").is_some());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2 & 3. stem & root (all 3 modes, all 3 formats, stdin streaming).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stem_and_root_all_modes_formats_and_stdin() {
+    // stem vs root distinction on derivational words
+    let stem_txt = run_cli(&["stem", "Yeni gözlükler ve kulaklığım önemlidir."]);
+    assert_eq!(stem_txt.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&stem_txt).trim(),
+        "yeni gözlük ve kulaklık önemli"
+    );
+
+    let root_txt = run_cli(&["root", "Yeni gözlükler ve kulaklığım önemlidir."]);
+    assert_eq!(root_txt.status.code(), Some(0));
+    assert_eq!(stdout_str(&root_txt).trim(), "yeni gözlük ve kulak önem");
+
+    // TSV format (derivational stem vs deep root distinction)
+    let stem_tsv = run_cli(&["stem", "--format", "tsv", "kulaklığım önemlidir."]);
+    assert_eq!(stem_tsv.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&stem_tsv),
+        "kulaklığım\tkulaklık\nönemlidir\tönemli\n"
+    );
+
+    let root_tsv = run_cli(&["root", "--format", "tsv", "kulaklığım önemlidir."]);
+    assert_eq!(root_tsv.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&root_tsv),
+        "kulaklığım\tkulak\nönemlidir\tönem\n"
+    );
+
+    // JSON format + flexible mode
+    let stem_flex = run_cli(&[
+        "stem",
+        "--mode",
+        "flexible",
+        "--format",
+        "json",
+        "gozlugum bakanligin",
+    ]);
+    assert_eq!(stem_flex.status.code(), Some(0));
+    let arr = parse_json(&stdout_str(&stem_flex));
+    let items: Vec<&str> = arr
+        .as_array()
+        .expect("json array")
+        .iter()
+        .filter_map(JsonVal::as_str)
+        .collect();
+    assert_eq!(items, vec!["gözlük", "bakanlık"]);
+
+    // Informal mode
+    let root_inf = run_cli(&[
+        "root",
+        "--mode",
+        "informal",
+        "--format",
+        "json",
+        "geliyom herşey",
+    ]);
+    assert_eq!(root_inf.status.code(), Some(0));
+    let inf_arr = parse_json(&stdout_str(&root_inf));
+    let inf_items: Vec<&str> = inf_arr
+        .as_array()
+        .expect("json array")
+        .iter()
+        .filter_map(JsonVal::as_str)
+        .collect();
+    assert_eq!(inf_items, vec!["gel", "her", "şey"]);
+
+    // Stdin streaming (omitted positional args)
+    let piped = run_cli_stdin(&["stem"], "gözlükler\nkitaplarımızdan\n");
+    assert_eq!(piped.status.code(), Some(0));
+    assert_eq!(stdout_str(&piped), "gözlük\nkitap\n");
+}
+
+// ---------------------------------------------------------------------------
+// 4. generate (space / '+' / ',' morphemes, Pronoun, JSON, error exit code 1).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn generate_forms_pronoun_and_errors() {
+    let g1 = run_cli(&["generate", "kitap", "Noun", "A3pl", "P1pl", "Abl"]);
+    assert_eq!(g1.status.code(), Some(0));
+    assert_eq!(stdout_str(&g1).trim(), "kitaplarımızdan");
+
+    let g2 = run_cli(&["generate", "kitap", "Noun", "A3pl+P1pl+Abl"]);
+    assert_eq!(g2.status.code(), Some(0));
+    assert_eq!(stdout_str(&g2).trim(), "kitaplarımızdan");
+
+    let g3 = run_cli(&["generate", "git", "Verb", "Prog1,A1sg", "--format", "json"]);
+    assert_eq!(g3.status.code(), Some(0));
+    let arr = parse_json(&stdout_str(&g3));
+    let items: Vec<&str> = arr
+        .as_array()
+        .expect("json array")
+        .iter()
+        .filter_map(JsonVal::as_str)
+        .collect();
+    assert_eq!(items, vec!["gidiyorum"]);
+
+    // Generic Pronoun support
+    let g_pron = run_cli(&["generate", "ben", "Pronoun", "Dat"]);
+    assert_eq!(g_pron.status.code(), Some(0));
+    assert_eq!(stdout_str(&g_pron).trim(), "bana");
+
+    // Unknown root -> exit code 1
+    let bad_root = run_cli(&["generate", "olmayankokxyz", "Noun", "Loc"]);
+    assert_eq!(bad_root.status.code(), Some(1));
+    assert!(stderr_str(&bad_root).contains("error:"));
+
+    // Invalid morpheme sequence -> exit code 1
+    let bad_seq = run_cli(&["generate", "kitap", "Noun", "Prog1"]);
+    assert_eq!(bad_seq.status.code(), Some(1));
+    assert!(stderr_str(&bad_seq).contains("Prog1"));
+}
+
+// ---------------------------------------------------------------------------
+// 5. attach (numerals, abbreviations, apostrophe policy, --pos, json, error).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn attach_suffixes_policies_and_errors() {
+    let a1 = run_cli(&["attach", "1923", "Loc"]);
+    assert_eq!(a1.status.code(), Some(0));
+    assert_eq!(stdout_str(&a1).trim(), "1923'te");
+
+    let a2 = run_cli(&["attach", "TBMM", "Dat"]);
+    assert_eq!(a2.status.code(), Some(0));
+    assert_eq!(stdout_str(&a2).trim(), "TBMM'ye");
+
+    let a3 = run_cli(&["attach", "Ankara", "da", "--apostrophe", "never"]);
+    assert_eq!(a3.status.code(), Some(0));
+    assert_eq!(stdout_str(&a3).trim(), "Ankarada");
+
+    let a4 = run_cli(&["attach", "ev", "da", "--apostrophe", "always"]);
+    assert_eq!(a4.status.code(), Some(0));
+    assert_eq!(stdout_str(&a4).trim(), "ev'de");
+
+    let a5 = run_cli(&[
+        "attach",
+        "Van",
+        "Dat",
+        "--pos",
+        "ProperNoun",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(a5.status.code(), Some(0));
+    let doc = parse_json(&stdout_str(&a5));
+    assert_eq!(
+        doc.as_obj_get("word").and_then(JsonVal::as_str),
+        Some("Van")
+    );
+    assert_eq!(
+        doc.as_obj_get("result").and_then(JsonVal::as_str),
+        Some("Van'a")
+    );
+
+    // Unknown suffix spec -> exit code 1
+    let bad = run_cli(&["attach", "ev", "bilinmeyen_ek"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(stderr_str(&bad).contains("error:"));
+}
+
+// ---------------------------------------------------------------------------
+// 6. restore (positional, JSON, stdin streaming, informal mode).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn restore_diacritics_positional_json_and_stdin() {
+    let r1 = run_cli(&[
+        "restore",
+        "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi.",
+    ]);
+    assert_eq!(r1.status.code(), Some(0));
+    assert_eq!(
+        stdout_str(&r1).trim(),
+        "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+    );
+
+    let r_json = run_cli(&["restore", "--format", "json", "Yeni urun cok begenildi."]);
+    assert_eq!(r_json.status.code(), Some(0));
+    let doc = parse_json(&stdout_str(&r_json));
+    assert_eq!(
+        doc.as_obj_get("restored").and_then(JsonVal::as_str),
+        Some("Yeni ürün çok beğenildi.")
+    );
+
+    let r_stdin = run_cli_stdin(&["restore"], "Turkiye'den\nyeni gozluk aldi.\n");
+    assert_eq!(r_stdin.status.code(), Some(0));
+    assert_eq!(stdout_str(&r_stdin), "Türkiye'den\nyeni gözlük aldı.\n");
+}
+
+// ---------------------------------------------------------------------------
+// 7. suggest (--max, text, tsv, json, stdin streaming).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn suggest_spellings_formats_max_and_stdin() {
+    let s_json = run_cli(&["suggest", "--max", "3", "--format", "json", "kitpa"]);
+    assert_eq!(s_json.status.code(), Some(0));
+    let arr = parse_json(&stdout_str(&s_json));
+    let items = arr.as_array().expect("json array");
+    assert!(!items.is_empty() && items.len() <= 3);
+    assert_eq!(
+        items[0].as_obj_get("word").and_then(JsonVal::as_str),
+        Some("kitap"),
+        "expected 'kitap' as top suggestion for 'kitpa': {items:?}"
+    );
+    for item in items {
+        let dist = item
+            .as_obj_get("distance")
+            .and_then(JsonVal::as_num)
+            .expect("numeric distance");
+        assert!((0.0..=2.0).contains(&dist));
+    }
+
+    let s_tsv = run_cli(&["suggest", "--max", "2", "--format", "tsv", "gozluk"]);
+    assert_eq!(s_tsv.status.code(), Some(0));
+    let tsv_out = stdout_str(&s_tsv);
+    let rows: Vec<Vec<&str>> = tsv_out.lines().map(|l| l.split('\t').collect()).collect();
+    assert!(!rows.is_empty() && rows.len() <= 2);
+    assert_eq!(rows[0].len(), 2);
+    assert_eq!(rows[0][0], "gözlük");
+
+    let s_stdin = run_cli_stdin(
+        &["suggest", "--max", "1", "--format", "json"],
+        "gozluk\nkitap\n",
+    );
+    assert_eq!(s_stdin.status.code(), Some(0));
+    let stdin_out = stdout_str(&s_stdin);
+    let lines: Vec<&str> = stdin_out.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let first = parse_json(lines[0]);
+    assert_eq!(
+        first.as_array().expect("arr")[0]
+            .as_obj_get("word")
+            .and_then(JsonVal::as_str),
+        Some("gözlük")
+    );
+    let second = parse_json(lines[1]);
+    assert_eq!(
+        second.as_array().expect("arr")[0]
+            .as_obj_get("word")
+            .and_then(JsonVal::as_str),
+        Some("kitap")
+    );
+    assert_eq!(
+        second.as_array().expect("arr")[0]
+            .as_obj_get("distance")
+            .and_then(JsonVal::as_num),
+        Some(0.0)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 8. inspect (valid KKL1 full/slim, valid KKM1 secim/secim_slim/lemma/upos, corrupt errors).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn inspect_valid_kkl1_and_kkm1_artifacts() {
+    let dd = data_dir();
+
+    // KKL1 full lexicon
+    let kkl_full = run_cli(&[
+        "inspect",
+        dd.join("lexicon.kkl1").to_str().expect("utf8 path"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        kkl_full.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&kkl_full)
+    );
+    let doc = parse_json(&stdout_str(&kkl_full));
+    assert_eq!(
+        doc.as_obj_get("format").and_then(JsonVal::as_str),
+        Some("KKL1")
+    );
+    assert_eq!(
+        doc.as_obj_get("crc32_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        doc.as_obj_get("includes_corpus_proper")
+            .and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert!(
+        doc.as_obj_get("root_count")
+            .and_then(JsonVal::as_num)
+            .expect("roots")
+            > 40_000.0
+    );
+
+    // KKL1 slim lexicon (text format)
+    let kkl_slim = run_cli(&[
+        "inspect",
+        dd.join("lexicon_slim.kkl1").to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(
+        kkl_slim.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&kkl_slim)
+    );
+    let slim_txt = stdout_str(&kkl_slim);
+    assert!(slim_txt.contains("format: KKL1"), "{slim_txt}");
+    assert!(slim_txt.contains("0x0000"), "{slim_txt}");
+    assert!(slim_txt.contains("(ok)"), "{slim_txt}");
+
+    // KKM1 analysis (full)
+    let secim = run_cli(&[
+        "inspect",
+        dd.join("secim.kkm1").to_str().expect("utf8 path"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        secim.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&secim)
+    );
+    let sdoc = parse_json(&stdout_str(&secim));
+    assert_eq!(
+        sdoc.as_obj_get("format").and_then(JsonVal::as_str),
+        Some("KKM1")
+    );
+    assert_eq!(
+        sdoc.as_obj_get("model_kind").and_then(JsonVal::as_str),
+        Some("analysis")
+    );
+    assert_eq!(
+        sdoc.as_obj_get("crc32_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        sdoc.as_obj_get("schema_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert!(
+        sdoc.as_obj_get("entry_count")
+            .and_then(JsonVal::as_num)
+            .expect("entries")
+            > 0.0
+    );
+
+    // KKM1 analysis (slim) — intentionally checks entry_count > 0, header, and CRC32 (not fixed count)
+    let secim_slim = run_cli(&[
+        "inspect",
+        dd.join("secim_slim.kkm1").to_str().expect("utf8 path"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        secim_slim.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&secim_slim)
+    );
+    let ssdoc = parse_json(&stdout_str(&secim_slim));
+    assert_eq!(
+        ssdoc.as_obj_get("format").and_then(JsonVal::as_str),
+        Some("KKM1")
+    );
+    assert_eq!(
+        ssdoc.as_obj_get("model_kind").and_then(JsonVal::as_str),
+        Some("analysis")
+    );
+    assert_eq!(
+        ssdoc.as_obj_get("version").and_then(JsonVal::as_num),
+        Some(1.0)
+    );
+    assert_eq!(
+        ssdoc.as_obj_get("crc32_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        ssdoc.as_obj_get("schema_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert!(
+        ssdoc
+            .as_obj_get("entry_count")
+            .and_then(JsonVal::as_num)
+            .expect("entries")
+            > 0.0
+    );
+
+    // KKM1 lemma
+    let lemma = run_cli(&[
+        "inspect",
+        dd.join("lemma.kkm1").to_str().expect("utf8 path"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(
+        lemma.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&lemma)
+    );
+    let ldoc = parse_json(&stdout_str(&lemma));
+    assert_eq!(
+        ldoc.as_obj_get("model_kind").and_then(JsonVal::as_str),
+        Some("lemma")
+    );
+    assert_eq!(
+        ldoc.as_obj_get("crc32_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert!(
+        ldoc.as_obj_get("entry_count")
+            .and_then(JsonVal::as_num)
+            .expect("entries")
+            > 0.0
+    );
+
+    // KKM1 upos
+    let upos = run_cli(&[
+        "inspect",
+        dd.join("upos.kkm1").to_str().expect("utf8 path"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(upos.status.code(), Some(0), "stderr: {}", stderr_str(&upos));
+    let udoc = parse_json(&stdout_str(&upos));
+    assert_eq!(
+        udoc.as_obj_get("model_kind").and_then(JsonVal::as_str),
+        Some("upos")
+    );
+    assert_eq!(
+        udoc.as_obj_get("num_tags").and_then(JsonVal::as_num),
+        Some(17.0)
+    );
+    assert!(
+        udoc.as_obj_get("posting_count")
+            .and_then(JsonVal::as_num)
+            .expect("postings")
+            > 0.0
+    );
+}
+
+#[test]
+fn inspect_rejects_corrupt_truncated_bad_magic_and_missing_files() {
+    let dd = data_dir();
+
+    // Missing file -> exit 1
+    let missing = run_cli(&["inspect", "/nonexistent/path/to/missing.kkl1"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr_str(&missing).contains("I/O error"));
+
+    // Invalid magic -> exit 1
+    let bad_magic = TempFileGuard::new("bad_magic.bin", b"NOPE1234567890");
+    let out = run_cli(&["inspect", bad_magic.path().to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("invalid binary magic"));
+
+    // Truncated KKL1 -> exit 1
+    let trunc_kkl = TempFileGuard::new("trunc.kkl1", b"KKL1\x01\x00\x01\x00");
+    let out = run_cli(&["inspect", trunc_kkl.path().to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_str(&out).contains("truncated KKL1"));
+
+    // Corrupt CRC-32 in KKM1 -> exit 1
+    let mut corrupt_kkm = fs::read(dd.join("secim_slim.kkm1")).expect("read secim_slim.kkm1");
+    let last = corrupt_kkm.len() - 1;
+    corrupt_kkm[last] ^= 0xFF;
+    let corrupt_file = TempFileGuard::new("corrupt.kkm1", &corrupt_kkm);
+    let out = run_cli(&["inspect", corrupt_file.path().to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr_str(&out).contains("corrupt KKM1 checksum"),
+        "unexpected stderr: {}",
+        stderr_str(&out)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Custom --dict overlay (single, repeatable, and malformed dictionary error).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn custom_dict_overlay_and_error_handling() {
+    let dict1 = TempFileGuard::new("d1.dict", b"Labra [P:Prop]\n");
+    let dict2 = TempFileGuard::new(
+        "d2.dict",
+        b"\xc3\xa7\xc3\xb6r\xc3\xa7ilok [P:Noun; A:Voicing]\n",
+    );
+
+    let out = run_cli(&[
+        "analyze",
+        "--word",
+        "--format",
+        "json",
+        "--dict",
+        dict1.path().to_str().expect("utf8"),
+        "Labra'dan",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
+    let doc = parse_json(&stdout_str(&out));
+    let parses = doc
+        .as_obj_get("analyses")
+        .and_then(JsonVal::as_array)
+        .expect("analyses");
+    assert!(
+        parses.iter().any(|p| {
+            p.as_obj_get("root").and_then(JsonVal::as_str) == Some("labra")
+                && p.as_obj_get("pos").and_then(JsonVal::as_str) == Some("ProperNoun")
+        }),
+        "expected Labra ProperNoun parse: {parses:?}"
+    );
+
+    // Repeatable --dict with generate
+    let generated = run_cli(&[
+        "generate",
+        "çörçilok",
+        "Noun",
+        "Acc",
+        "--dict",
+        dict1.path().to_str().expect("utf8"),
+        "--dict",
+        dict2.path().to_str().expect("utf8"),
+    ]);
+    assert_eq!(
+        generated.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&generated)
+    );
+    assert_eq!(stdout_str(&generated).trim(), "çörçiloğu");
+
+    // Malformed .dict -> exit code 1
+    let bad_dict = TempFileGuard::new("bad.dict", b"[P:Prop]\n");
+    let bad_out = run_cli(&[
+        "stem",
+        "--dict",
+        bad_dict.path().to_str().expect("utf8"),
+        "kitaplar",
+    ]);
+    assert_eq!(bad_out.status.code(), Some(1));
+    assert!(stderr_str(&bad_out).contains("invalid dictionary"));
+}
+
+// ---------------------------------------------------------------------------
+// BrokenPipe handling (exits cleanly with code 0 and zero panic on stderr).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn broken_pipe_exits_cleanly_without_panic() {
+    let mut child = Command::new(kokek_bin())
+        .args(["stem"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kokek stem");
+
+    // Immediately close stdout to induce EPIPE as soon as kokek flushes output.
+    drop(child.stdout.take());
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = "kitaplarımızdan gözlükler kulaklığım önemlidir\n".repeat(4_000);
+        // Ignore BrokenPipe on writing stdin if child already exited cleanly.
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+
+    let out = child.wait_with_output().expect("wait child");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "BrokenPipe must exit 0, got {:?}; stderr={}",
+        out.status.code(),
+        stderr_str(&out)
+    );
+    assert!(
+        stderr_str(&out).is_empty(),
+        "BrokenPipe must not print panic/errors to stderr: {}",
+        stderr_str(&out)
+    );
+}

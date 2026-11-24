@@ -50,6 +50,7 @@ members = [
     "crates/kokek-core",
     "crates/kokek-compiler",
     "crates/kokek-train",
+    "crates/kokek-cli",
     "tantivy",
     "wasm",
 ]
