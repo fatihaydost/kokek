@@ -1100,7 +1100,7 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
             .expect("validate secim_slim.kkm1");
     assert_eq!(secim.header().quant_type, QuantType::I16Linear);
-    assert_eq!(secim.header().entry_count, 67_619);
+    assert_eq!(secim.header().entry_count, 61_557);
 
     // 2-run bit-exact determinism of `kokek-compiler build-slim` + `kkm1 --prune-threshold`.
     let bin = env!("CARGO_BIN_EXE_kokek-compiler");
@@ -1117,7 +1117,7 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         .arg(&run1)
         .args([
             "--prune-threshold",
-            "1.30",
+            "1.45",
             "--manifest-prefix",
             "data",
             "--verify-accuracy",
@@ -1131,7 +1131,7 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         .arg(&data_dir)
         .arg("--output-dir")
         .arg(&run2)
-        .args(["--prune-threshold", "1.30", "--manifest-prefix", "data"])
+        .args(["--prune-threshold", "1.45", "--manifest-prefix", "data"])
         .status()
         .expect("run build-slim 2");
     assert!(st2.success());
@@ -1153,14 +1153,14 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         .arg(data_dir.join("secim.bin"))
         .arg("--output")
         .arg(&kkm_single)
-        .args(["--prune-threshold", "1.30"])
+        .args(["--prune-threshold", "1.45"])
         .status()
         .expect("run kkm1 --prune-threshold");
     assert!(st3.success());
     assert_eq!(
         fs::read(&kkm_single).expect("read single pruned kkm1"),
         secim_bytes,
-        "kkm1 --prune-threshold 1.30 must match build-slim secim_slim.kkm1 byte-for-byte"
+        "kkm1 --prune-threshold 1.45 must match build-slim secim_slim.kkm1 byte-for-byte"
     );
 
     let _ = fs::remove_dir_all(&tmp);

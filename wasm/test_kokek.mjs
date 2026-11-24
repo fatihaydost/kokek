@@ -211,8 +211,15 @@ for (const profil of profiller) {
 
     const gozlukMetin = c.metin("yeni gozluk aldi.", { esnek: true });
     const gozlukParca = gozlukMetin.cumleler[0].parcalar.find((p) => p.metin === "gozluk");
-    assert.equal(gozlukParca.secim.kok, "gözlük");
-    assert.deepEqual(c.kokler("yeni gozluk aldi.", { esnek: true }), ["yeni", "gözlük", "al"]);
+    const beklenenGozlukKok = profil.ad === "slim" ? "göz" : "gözlük";
+    assert.equal(gozlukParca.secim.govde, "gözlük");
+    assert.equal(gozlukParca.secim.kok, beklenenGozlukKok);
+    assert.deepEqual(c.kokler("yeni gozluk aldi.", { esnek: true }), [
+      "yeni",
+      beklenenGozlukKok,
+      "al",
+    ]);
+    assert.deepEqual(c.stems("yeni gozluk aldi.", { flexible: true }), ["yeni", "gözlük", "al"]);
   });
 
   test(`${etiket} kok() tek terimli arama kökü, aramaTerimleri() TF korunumu ve MiniSearch BM25 simülasyonu`, async () => {
@@ -234,7 +241,13 @@ for (const profil of profiller) {
     assert.deepEqual(c.aramaTerimleri(tekrarliMetin), ["kitap", "al", "kitap", "oku"]);
     assert.deepEqual(c.kokler(tekrarliMetin), ["kitap", "al", "oku"]);
 
+    const beklenenGozlukKok = profil.ad === "slim" ? "göz" : "gözlük";
     assert.deepEqual(c.aramaTerimleri("yeni gozluk aldi.", { esnek: true }), [
+      "yeni",
+      beklenenGozlukKok,
+      "al",
+    ]);
+    assert.deepEqual(c.searchStems("yeni gozluk aldi.", { flexible: true }), [
       "yeni",
       "gözlük",
       "al",
@@ -510,6 +523,228 @@ for (const profil of profiller) {
     const fallbackJson = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, outPtr, outLen));
     assert.equal(fallbackJson, "[]");
   });
+
+  test(`${etiket} Informal kipi (analyze, analyzeInformal, analyzeText, root, stem, search*, roots, stems ve seçenek doğrulaması)`, async () => {
+    const analyzer = await load(wasmYolu);
+
+    // Tekil kelime çözümleme ve katı/esnek yalıtımı
+    assert.deepEqual(analyzer.analyze("yapcam"), []);
+    assert.deepEqual(analyzer.analyze("geliyom", { mode: "flexible" }), []);
+    assert.ok(!analyzer.analyze("gidicem").some((a) => a.root === "git" && a.pos === "Verb"));
+    assert.ok(!analyzer.analyze("slm").some((a) => a.root === "selam"));
+    assert.ok(analyzer.analyze("gidicem", { mode: "informal" }).some((a) => a.root === "git" && a.pos === "Verb"));
+    assert.ok(analyzer.cozumle("geliyom", { gunluk: true }).some((a) => a.root === "gel" && a.pos === "Verb"));
+    assert.ok(analyzer.analyzeInformal("çooook").some((a) => a.root === "çok"));
+    assert.ok(analyzer.cozumleGunluk("herşey").some((a) => a.root === "şey"));
+    assert.ok(analyzer.analyze("slm", { informal: true }).some((a) => a.root === "selam"));
+    assert.ok(analyzer.analyze("gidicem", { analysisMode: "informal" }).some((a) => a.root === "git"));
+
+    // Resmi eşsesli koruması ve sosyal medya korunan belirteçleri
+    assert.ok(analyzer.analyzeInformal("kitap").some((a) => a.root === "kitap" && a.pos === "Noun"));
+    assert.ok(analyzer.analyzeInformal("giderim").some((a) => a.root === "git" && a.pos === "Verb"));
+    assert.deepEqual(analyzer.analyzeInformal("#gidicem"), []);
+    assert.deepEqual(analyzer.analyzeInformal("@kullanici"), []);
+    assert.equal(analyzer.root("#gidicem", { mode: "informal" }), null);
+    assert.equal(analyzer.stem("@kullanici", { mode: "informal" }), null);
+
+    // Tek terimli root/stem + Türkçe takma adları
+    assert.equal(analyzer.root("gidicem", { mode: "informal" }), "git");
+    assert.equal(analyzer.kok("geliyom", { gunluk: true }), "gel");
+    assert.equal(analyzer.stem("çooook", { informal: true }), "çok");
+    assert.equal(analyzer.govde("slm", { analysisMode: "informal" }), "selam");
+    assert.equal(analyzer.root("kitap", { mode: "informal" }), "kitap");
+    assert.equal(analyzer.stem("giderim", { mode: "informal" }), "git");
+
+    // Toplu kelime & metin çözümleme
+    const batch = analyzer.analyzeBatch(["gidicem", "geliyom", "#gidicem"], { mode: "informal" });
+    assert.equal(batch.length, 3);
+    assert.ok(batch[0].some((a) => a.root === "git"));
+    assert.ok(batch[1].some((a) => a.root === "gel"));
+    assert.deepEqual(batch[2], []);
+
+    const sosyalMetin = "Slm herşey çooook güzel gidicem #gidicem @kullanici!";
+    const metinSonuc = analyzer.analyzeText(sosyalMetin, { mode: "informal" });
+    assert.equal(metinSonuc.sentences.length, 1);
+    const parcalar = Object.fromEntries(metinSonuc.sentences[0].tokens.map((t) => [t.text, t]));
+    for (const tok of metinSonuc.sentences[0].tokens) {
+      assert.equal(sosyalMetin.slice(tok.start, tok.end), tok.text);
+    }
+    assert.equal(parcalar["Slm"].selection.root, "selam");
+    assert.equal(parcalar["herşey"].selection.root, "şey");
+    assert.equal(parcalar["çooook"].selection.root, "çok");
+    assert.equal(parcalar["gidicem"].selection.root, "git");
+    assert.equal(parcalar["#gidicem"].kind, "address");
+    assert.equal(parcalar["#gidicem"].selection, null);
+    assert.equal(parcalar["@kullanici"].kind, "address");
+    assert.equal(parcalar["@kullanici"].selection, null);
+
+    const metinToplu = analyzer.analyzeTextBatch(["Slm geliyom.", "Çooook güzel!"], { informal: true });
+    assert.equal(metinToplu[0].sentences[0].tokens[1].selection.root, "gel");
+    assert.equal(metinToplu[1].sentences[0].tokens[0].selection.root, "çok");
+
+    // searchRoots / searchStems / roots / stems (mevcut mode="selective"|"all_roots"|"all_stems" kırılmadan)
+    assert.deepEqual(analyzer.searchRoots("Slm geliyom çooook!", { mode: "informal" }), [
+      "selam",
+      "gel",
+      "çok",
+    ]);
+    assert.deepEqual(analyzer.searchStems("Slm geliyom çooook!", { gunluk: true }), [
+      "selam",
+      "gel",
+      "çok",
+    ]);
+    assert.deepEqual(
+      analyzer.roots("Slm geliyom geliyom!", { mode: "selective", analysisMode: "informal" }),
+      ["selam", "gel"]
+    );
+    assert.deepEqual(analyzer.kokler("Slm geliyom!", { kip: "secimli", gunluk: true }), [
+      "selam",
+      "gel",
+    ]);
+    assert.deepEqual(analyzer.roots("Slm geliyom!", "selective", { mode: "informal" }), [
+      "selam",
+      "gel",
+    ]);
+    assert.ok(
+      analyzer
+        .roots("Slm gidicem!", { mode: "all_roots", informal: true })
+        .includes("git")
+    );
+    assert.deepEqual(
+      analyzer.stems("Slm geliyom!", { mode: "selective", analysisMode: "informal" }),
+      ["selam", "gel"]
+    );
+    assert.ok(
+      analyzer
+        .stems("Slm gidicem!", { mode: "all_stems", informal: true })
+        .includes("git")
+    );
+
+    // Çelişkili ve geçersiz seçenekler RangeError atmalı
+    for (const kotuSecenek of [
+      { mode: "bogus" },
+      { analysisMode: "bogus" },
+      { flexible: true, mode: "strict" },
+      { flexible: true, mode: "informal" },
+      { flexible: false, mode: "flexible" },
+      { informal: true, mode: "strict" },
+      { informal: true, mode: "flexible" },
+      { informal: false, mode: "informal" },
+      { flexible: true, informal: true },
+      { esnek: true, gunluk: true },
+      { flexible: true, esnek: false },
+      { informal: true, gunluk: false },
+      { mode: "strict", analysisMode: "informal" },
+    ]) {
+      assert.throws(() => analyzer.analyze("kitap", kotuSecenek), RangeError);
+      assert.throws(() => analyzer.analyzeText("kitap", kotuSecenek), RangeError);
+      assert.throws(() => analyzer.root("kitap", kotuSecenek), RangeError);
+      assert.throws(() => analyzer.stem("kitap", kotuSecenek), RangeError);
+    }
+    assert.throws(
+      () => analyzer.roots("kitap", { mode: "selective", analysisMode: "bogus" }),
+      RangeError
+    );
+    assert.throws(
+      () => analyzer.roots("kitap", { mode: "selective", flexible: true, informal: true }),
+      RangeError
+    );
+    assert.throws(
+      () => analyzer.stems("kitap", { mode: "all_stems", analysisMode: "bogus" }),
+      RangeError
+    );
+  });
+
+  test(`${etiket} suggest() / oner() yazım önerisi, özel sözlük ve kokek_suggest ABI hata güvenliği`, async () => {
+    const analyzer = await load(wasmYolu);
+
+    // Geçerli kelime hızlı yolu (distance === 0) ve Türkçe non-enumerable getter'lar
+    const gecerli = analyzer.suggest("kitap");
+    assert.equal(gecerli.length, 1);
+    assert.equal(gecerli[0].word, "kitap");
+    assert.equal(gecerli[0].distance, 0);
+    assert.equal(gecerli[0].kelime, "kitap");
+    assert.equal(gecerli[0].mesafe, 0);
+    const hamJson = JSON.parse(JSON.stringify(gecerli[0]));
+    assert.deepEqual(hamJson, { word: "kitap", distance: 0 });
+    assert.equal(hamJson.kelime, undefined);
+    assert.equal(hamJson.mesafe, undefined);
+
+    // Yazım hatası kategorileri
+    const ktiap = analyzer.suggest("ktiap");
+    assert.equal(ktiap[0].word, "kitap");
+    assert.ok(ktiap[0].distance > 0 && ktiap[0].distance <= 1.0);
+
+    const gozlugum = analyzer.oner("gozlugum");
+    assert.equal(gozlugum[0].kelime, "gözlüğüm");
+    assert.ok(gozlugum[0].mesafe > 0 && gozlugum[0].mesafe <= 0.75);
+
+    assert.equal(analyzer.suggest("türkiyr")[0].word, "türkiye");
+    assert.equal(analyzer.suggest("Kitablar")[0].word, "Kitaplar");
+    const ank = analyzer.suggest("Ankra'dan", 5);
+    assert.ok(
+      ank.slice(0, 2).some((s) => s.word === "Ankara'dan"),
+      `Ankra'dan ilk-2 içinde Ankara'dan olmalı: ${JSON.stringify(ank)}`
+    );
+    assert.equal(analyzer.suggest("1923'ta")[0].word, "1923'te");
+
+    // Sınır ve özel sözlük durumları
+    assert.deepEqual(analyzer.suggest("ktiap", 0), []);
+    assert.deepEqual(analyzer.oner("kitap", 0), []);
+    assert.ok(analyzer.suggest("ktiap", 2).length <= 2);
+    assert.deepEqual(analyzer.suggest(""), []);
+    assert.deepEqual(analyzer.suggest("..."), []);
+    assert.throws(() => analyzer.suggest("ktiap", -1), RangeError);
+    assert.throws(() => analyzer.suggest("ktiap", 1.5), RangeError);
+    assert.throws(() => analyzer.suggest("ktiap", NaN), RangeError);
+
+    analyzer.addDictionary("Togg [P:Prop]\nfintek");
+    try {
+      assert.equal(analyzer.suggest("Togg")[0].distance, 0);
+      assert.equal(analyzer.suggest("Toggg")[0].word, "Togg");
+      assert.equal(analyzer.suggest("fintke")[0].word, "fintek");
+      assert.equal(analyzer.suggest("finteklrden")[0].word, "finteklerden");
+    } finally {
+      analyzer.resetDictionary();
+    }
+
+    // Ham C ABI `kokek_suggest` + `kokek_*_informal` hata güvenliği (null ptr + geçersiz max_results)
+    const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasmYolu), {});
+    const exp = instance.exports;
+    exp.kokek_init();
+
+    for (const [fnName, expectedFallback] of [
+      ["kokek_analyze_informal", "[]"],
+      ["kokek_analyze_text_informal", '{"sentences":[]}'],
+      ["kokek_root_informal", ""],
+      ["kokek_stem_informal", ""],
+      ["kokek_suggest", "[]"],
+    ]) {
+      const nullPtr = exp[fnName](0, 5) >>> 0;
+      const nullLen = exp.kokek_result_len() >>> 0;
+      assert.equal(exp.kokek_last_error_code() >>> 0, 1, `${fnName} null ptr -> ERR_NULL_POINTER`);
+      assert.equal(
+        new TextDecoder().decode(new Uint8Array(exp.memory.buffer, nullPtr, nullLen)),
+        expectedFallback
+      );
+    }
+
+    const badPayload = new TextEncoder().encode("ktiap\0notanumber");
+    const inPtr = exp.kokek_alloc(badPayload.length) >>> 0;
+    new Uint8Array(exp.memory.buffer, inPtr, badPayload.length).set(badPayload);
+    const badOutPtr = exp.kokek_suggest(inPtr, badPayload.length) >>> 0;
+    const badOutLen = exp.kokek_result_len() >>> 0;
+    exp.kokek_free(inPtr, badPayload.length);
+    assert.equal(exp.kokek_last_error_code() >>> 0, 4);
+    assert.equal(
+      new TextDecoder().decode(new Uint8Array(exp.memory.buffer, badOutPtr, badOutLen)),
+      "[]"
+    );
+    const errPtr = exp.kokek_last_error_ptr() >>> 0;
+    const errLen = exp.kokek_last_error_len() >>> 0;
+    const errMsg = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, errPtr, errLen));
+    assert.match(errMsg, /max_results/i);
+  });
 }
 
 test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan full ve slim ile çalışır", async () => {
@@ -566,6 +801,8 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan fu
       "kitap",
       "oku",
     ]);
+    assert.equal(cFull.root("gidicem", { mode: "informal" }), "git");
+    assert.equal(cFull.suggest("ktiap")[0].word, "kitap");
 
     const cSlim = await izoleModul.yukle(path.join(acilanPaket, "kokek_wasm_slim.wasm"));
     assert.equal(cSlim.kokSayisi, 40080);
@@ -581,6 +818,8 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan fu
       "kitap",
       "oku",
     ]);
+    assert.equal(cSlim.root("gidicem", { mode: "informal" }), "git");
+    assert.equal(cSlim.suggest("ktiap")[0].word, "kitap");
   } finally {
     fs.rmSync(geciciKok, { recursive: true, force: true });
   }

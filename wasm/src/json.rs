@@ -3,14 +3,62 @@
 //! Emits canonical English JSON keys and enum literals (`"Noun"`, `"word"`, `"number"`,
 //! `"punctuation"`, `"address"`) matching `docs/specs/core-engine.md` §5.1 and ADR 0004.
 
-use std::fmt::Write as _;
-
 use kokek::{
-    Analysis, AnalysisMode, Analyzer, ByteCharCursor, Span, SpanKind, fallback_root,
+    Analysis, AnalysisMode, Analyzer, ByteCharCursor, Span, SpanKind, Suggestion, fallback_root,
     fallback_roots, sentence_spans,
 };
 
+#[inline(never)]
+pub(crate) fn push_usize(out: &mut String, mut n: usize) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    for &b in &buf[i..] {
+        out.push(b as char);
+    }
+}
+
+fn push_hex4(out: &mut String, v: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push(HEX[((v >> 12) & 0x0f) as usize] as char);
+    out.push(HEX[((v >> 8) & 0x0f) as usize] as char);
+    out.push(HEX[((v >> 4) & 0x0f) as usize] as char);
+    out.push(HEX[(v & 0x0f) as usize] as char);
+}
+
+#[inline(never)]
+fn push_distance(out: &mut String, raw: f32) {
+    if !raw.is_finite() || raw <= 0.0 {
+        out.push('0');
+        return;
+    }
+    let scaled = (f64::from(raw) * 10_000.0 + 0.5) as u64;
+    let int_part = (scaled / 10_000) as usize;
+    let mut frac = (scaled % 10_000) as u32;
+    push_usize(out, int_part);
+    if frac == 0 {
+        return;
+    }
+    out.push('.');
+    let mut div = 1_000u32;
+    while frac > 0 && div > 0 {
+        let digit = (frac / div) as u8;
+        out.push((b'0' + digit) as char);
+        frac %= div;
+        div /= 10;
+    }
+}
+
 /// Escapes `s` as a JSON string literal (`"`, `\`, `\n`, `\r`, `\t`, `\b`, `\f`, `< 0x20`).
+#[inline(never)]
 pub(crate) fn escape_json(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -23,7 +71,8 @@ pub(crate) fn escape_json(out: &mut String, s: &str) {
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
             c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+                out.push_str("\\u");
+                push_hex4(out, c as u32);
             }
             c => out.push(c),
         }
@@ -146,18 +195,38 @@ pub(crate) fn optional_str_slice_json(items: Option<&[&str]>) -> String {
     }
 }
 
+/// Serializes a slice of spelling [`Suggestion`] values into a JSON array.
+///
+/// Guarantees valid JSON numbers by clamping any non-finite or `-0.0` distance to `0`.
+pub(crate) fn suggestions_json(suggestions: &[Suggestion]) -> String {
+    let mut out = String::with_capacity(suggestions.len().saturating_mul(40) + 2);
+    out.push('[');
+    for (idx, s) in suggestions.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"word\":");
+        escape_json(&mut out, &s.word);
+        out.push_str(",\"distance\":");
+        push_distance(&mut out, s.distance);
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
 type PositionedToken<'a> = (Span<'a>, usize, usize, Option<usize>, Vec<Analysis>);
 
 /// Tokenizes and disambiguates `text` into sentences and tokens with character offsets,
 /// contextual selections, full candidate lists, and OOV fallback roots.
-pub(crate) fn text_analysis_json(analyzer: &Analyzer, text: &str, flexible: bool) -> String {
+pub(crate) fn text_analysis_json(analyzer: &Analyzer, text: &str, mode: AnalysisMode) -> String {
     let sentence_list = sentence_spans(text);
     let mut cursor = ByteCharCursor::new(text);
     let mut out = String::with_capacity(text.len().saturating_mul(8) + 32);
     out.push_str("{\"sentences\":[");
 
-    let flex_analyzer = flexible.then(|| analyzer.with_mode(AnalysisMode::Flexible));
-    let active = flex_analyzer.as_ref().unwrap_or(analyzer);
+    let mode_analyzer = (mode != analyzer.mode()).then(|| analyzer.with_mode(mode));
+    let active = mode_analyzer.as_ref().unwrap_or(analyzer);
 
     for (si, (sentence, spans)) in sentence_list.into_iter().enumerate() {
         if si > 0 {
@@ -180,10 +249,11 @@ pub(crate) fn text_analysis_json(analyzer: &Analyzer, text: &str, flexible: bool
 
         out.push_str("{\"text\":");
         escape_json(&mut out, sentence);
-        let _ = write!(
-            out,
-            ",\"start\":{sent_start},\"end\":{sent_end},\"tokens\":["
-        );
+        out.push_str(",\"start\":");
+        push_usize(&mut out, sent_start);
+        out.push_str(",\"end\":");
+        push_usize(&mut out, sent_end);
+        out.push_str(",\"tokens\":[");
 
         for (ti, (span, tok_start, tok_end, selected, mut candidates)) in
             positioned.into_iter().enumerate()
@@ -203,11 +273,13 @@ pub(crate) fn text_analysis_json(analyzer: &Analyzer, text: &str, flexible: bool
 
             out.push_str("{\"text\":");
             escape_json(&mut out, span.text);
-            let _ = write!(
-                out,
-                ",\"start\":{tok_start},\"end\":{tok_end},\"kind\":\"{}\",\"selection\":",
-                span.kind.as_str()
-            );
+            out.push_str(",\"start\":");
+            push_usize(&mut out, tok_start);
+            out.push_str(",\"end\":");
+            push_usize(&mut out, tok_end);
+            out.push_str(",\"kind\":\"");
+            out.push_str(span.kind.as_str());
+            out.push_str("\",\"selection\":");
             match selection {
                 Some(a) => write_analysis(&mut out, a),
                 None => out.push_str("null"),

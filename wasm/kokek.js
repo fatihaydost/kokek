@@ -1,10 +1,11 @@
 /**
  * kokek WebAssembly ES module wrapper (zero dependencies, Browser + Node.js compatible).
- * Primary API is English (`Analyzer`, `load`, `analyze`, `analyzeText`, `root`, `stem`,
- * `searchRoots`, `searchStems`, `generate`, `attach`, `restoreDiacritics`, `syllabify`,
- * `splitCompound`); all Turkish names (`Cozumleyici`, `yukle`, `cozumle`, `metin`, `kok`,
- * `govde`, `aramaKokleri`, `aramaGovdeleri`, `aramaTerimleri`, `kokler`, `uret`, `ekle`,
- * `turkcelestir`, `hecele`, `bilesikAyir`) are 100% backward-compatible aliases.
+ * Primary API is English (`Analyzer`, `load`, `analyze`, `analyzeInformal`, `analyzeText`,
+ * `root`, `stem`, `searchRoots`, `searchStems`, `generate`, `attach`, `restoreDiacritics`,
+ * `syllabify`, `splitCompound`, `suggest`); all Turkish names (`Cozumleyici`, `yukle`,
+ * `cozumle`, `cozumleGunluk`, `metin`, `kok`, `govde`, `aramaKokleri`, `aramaGovdeleri`,
+ * `aramaTerimleri`, `kokler`, `uret`, `ekle`, `turkcelestir`, `hecele`, `bilesikAyir`,
+ * `oner`) are 100% backward-compatible aliases.
  * License: MIT OR Apache-2.0
  */
 
@@ -71,6 +72,23 @@ const SENTENCE_TR_GETTERS = {
 const TEXT_RESULT_TR_GETTERS = {
   cumleler: { get() { return this.sentences; } },
 };
+
+const SUGGESTION_TR_GETTERS = {
+  kelime: { get() { return this.word; } },
+  mesafe: { get() { return this.distance; } },
+};
+
+function decorateSuggestion(s) {
+  if (!s) return s;
+  return Object.defineProperties(s, SUGGESTION_TR_GETTERS);
+}
+
+function decorateSuggestionList(list) {
+  if (Array.isArray(list)) {
+    for (const s of list) decorateSuggestion(s);
+  }
+  return list;
+}
 
 function decorateAnalysis(a) {
   if (!a) return a;
@@ -212,9 +230,74 @@ function fallbackSearchStem(text) {
     .replace(/û/g, "u");
 }
 
-function isFlexible(options) {
-  if (typeof options === "boolean") return options;
-  return Boolean(options && (options.flexible || options.esnek));
+const VALID_ANALYSIS_MODES = new Set(["strict", "flexible", "informal"]);
+
+function resolveAnalysisMode(options, allowModeKey = true) {
+  if (options === undefined || options === null) return "strict";
+  if (typeof options === "boolean") return options ? "flexible" : "strict";
+  if (typeof options !== "object" || Array.isArray(options)) {
+    throw new RangeError(
+      `Invalid analysis options: expected boolean or options object, got ${typeof options}.`
+    );
+  }
+
+  const rawMode = allowModeKey ? options.mode : undefined;
+  const rawAnalysisMode = options.analysisMode;
+
+  if (rawMode !== undefined && !VALID_ANALYSIS_MODES.has(rawMode)) {
+    throw new RangeError(
+      `Invalid analysis mode: "${rawMode}". Expected "strict", "flexible", or "informal".`
+    );
+  }
+  if (rawAnalysisMode !== undefined && !VALID_ANALYSIS_MODES.has(rawAnalysisMode)) {
+    throw new RangeError(
+      `Invalid analysisMode: "${rawAnalysisMode}". Expected "strict", "flexible", or "informal".`
+    );
+  }
+  if (rawMode !== undefined && rawAnalysisMode !== undefined && rawMode !== rawAnalysisMode) {
+    throw new RangeError(
+      `Conflicting options: mode="${rawMode}" and analysisMode="${rawAnalysisMode}".`
+    );
+  }
+  const explicitMode = rawMode ?? rawAnalysisMode;
+
+  const hasFlex = options.flexible !== undefined;
+  const hasEsnek = options.esnek !== undefined;
+  if (hasFlex && hasEsnek && Boolean(options.flexible) !== Boolean(options.esnek)) {
+    throw new RangeError("Conflicting options: 'flexible' and 'esnek' disagree.");
+  }
+  const flexVal = hasFlex ? Boolean(options.flexible) : hasEsnek ? Boolean(options.esnek) : undefined;
+
+  const hasInf = options.informal !== undefined;
+  const hasGunluk = options.gunluk !== undefined;
+  if (hasInf && hasGunluk && Boolean(options.informal) !== Boolean(options.gunluk)) {
+    throw new RangeError("Conflicting options: 'informal' and 'gunluk' disagree.");
+  }
+  const infVal = hasInf ? Boolean(options.informal) : hasGunluk ? Boolean(options.gunluk) : undefined;
+
+  if (flexVal === true && infVal === true) {
+    throw new RangeError("Conflicting options: 'flexible' and 'informal' cannot both be true.");
+  }
+
+  if (explicitMode !== undefined) {
+    if (flexVal === true && explicitMode !== "flexible") {
+      throw new RangeError(`Conflicting options: flexible=true cannot be combined with mode="${explicitMode}".`);
+    }
+    if (flexVal === false && explicitMode === "flexible") {
+      throw new RangeError('Conflicting options: flexible=false cannot be combined with mode="flexible".');
+    }
+    if (infVal === true && explicitMode !== "informal") {
+      throw new RangeError(`Conflicting options: informal=true cannot be combined with mode="${explicitMode}".`);
+    }
+    if (infVal === false && explicitMode === "informal") {
+      throw new RangeError('Conflicting options: informal=false cannot be combined with mode="informal".');
+    }
+    return explicitMode;
+  }
+
+  if (infVal === true) return "informal";
+  if (flexVal === true) return "flexible";
+  return "strict";
 }
 
 function isStrictSyllabify(options) {
@@ -359,13 +442,16 @@ export class Analyzer {
     return this.resetDictionary();
   }
 
-  analyze(word) {
+  analyze(word, options) {
+    const mode = resolveAnalysisMode(options);
+    if (mode === "flexible") return this.analyzeAscii(word);
+    if (mode === "informal") return this.analyzeInformal(word);
     const fn = this.#exports.kokek_analyze || this.#exports.kokek_cozumle;
     return decorateAnalysisList(this.#jsonCall(fn, word));
   }
 
-  cozumle(kelime) {
-    return this.analyze(kelime);
+  cozumle(kelime, secenekler) {
+    return this.analyze(kelime, secenekler);
   }
 
   analyzeAscii(word) {
@@ -377,11 +463,21 @@ export class Analyzer {
     return this.analyzeAscii(kelime);
   }
 
+  analyzeInformal(word) {
+    return decorateAnalysisList(this.#jsonCall(this.#exports.kokek_analyze_informal, word));
+  }
+
+  cozumleGunluk(kelime) {
+    return this.analyzeInformal(kelime);
+  }
+
   analyzeBatch(words, options) {
-    const flexible = isFlexible(options);
+    const mode = resolveAnalysisMode(options);
     const out = [];
     for (const word of words) {
-      out.push(flexible ? this.analyzeAscii(word) : this.analyze(word));
+      if (mode === "informal") out.push(this.analyzeInformal(word));
+      else if (mode === "flexible") out.push(this.analyzeAscii(word));
+      else out.push(this.analyze(word));
     }
     return out;
   }
@@ -391,9 +487,13 @@ export class Analyzer {
   }
 
   analyzeText(input, options) {
-    const fn = isFlexible(options)
-      ? this.#exports.kokek_analyze_text_flexible || this.#exports.kokek_metin_esnek
-      : this.#exports.kokek_analyze_text || this.#exports.kokek_metin;
+    const mode = resolveAnalysisMode(options);
+    const fn =
+      mode === "informal"
+        ? this.#exports.kokek_analyze_text_informal
+        : mode === "flexible"
+          ? this.#exports.kokek_analyze_text_flexible || this.#exports.kokek_metin_esnek
+          : this.#exports.kokek_analyze_text || this.#exports.kokek_metin;
     return decorateTextResult(this.#jsonCall(fn, input));
   }
 
@@ -406,9 +506,11 @@ export class Analyzer {
   }
 
   analyzeTextBatch(texts, options) {
+    const mode = resolveAnalysisMode(options);
+    const modeOpt = { mode };
     const out = [];
     for (const text of texts) {
-      out.push(this.analyzeText(text, options));
+      out.push(this.analyzeText(text, modeOpt));
     }
     return out;
   }
@@ -418,9 +520,13 @@ export class Analyzer {
   }
 
   root(word, options) {
-    const fn = isFlexible(options)
-      ? this.#exports.kokek_root_flexible || this.#exports.kokek_kok_esnek || this.#exports.kok_esnek
-      : this.#exports.kokek_root || this.#exports.kokek_kok || this.#exports.kok;
+    const mode = resolveAnalysisMode(options);
+    const fn =
+      mode === "informal"
+        ? this.#exports.kokek_root_informal
+        : mode === "flexible"
+          ? this.#exports.kokek_root_flexible || this.#exports.kokek_kok_esnek || this.#exports.kok_esnek
+          : this.#exports.kokek_root || this.#exports.kokek_kok || this.#exports.kok;
     return this.#singleTermCall(fn, word);
   }
 
@@ -429,16 +535,35 @@ export class Analyzer {
   }
 
   stem(word, options) {
-    const fn = isFlexible(options)
-      ? this.#exports.kokek_stem_flexible ||
-        this.#exports.kokek_govde_esnek ||
-        this.#exports.govde_esnek
-      : this.#exports.kokek_stem || this.#exports.kokek_govde || this.#exports.govde;
+    const mode = resolveAnalysisMode(options);
+    const fn =
+      mode === "informal"
+        ? this.#exports.kokek_stem_informal
+        : mode === "flexible"
+          ? this.#exports.kokek_stem_flexible ||
+            this.#exports.kokek_govde_esnek ||
+            this.#exports.govde_esnek
+          : this.#exports.kokek_stem || this.#exports.kokek_govde || this.#exports.govde;
     return this.#singleTermCall(fn, word);
   }
 
   govde(kelime, secenekler) {
     return this.stem(kelime, secenekler);
+  }
+
+  suggest(word, maxResults = 5) {
+    const limit = maxResults === undefined || maxResults === null ? 5 : maxResults;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) {
+      throw new RangeError(
+        `Invalid maxResults: ${maxResults}. Expected a non-negative integer.`
+      );
+    }
+    const payload = `${String(word)}\0${limit}`;
+    return decorateSuggestionList(this.#jsonCall(this.#exports.kokek_suggest, payload));
+  }
+
+  oner(kelime, azami = 5) {
+    return this.suggest(kelime, azami);
   }
 
   generate(root, pos, morphemes = []) {
@@ -555,7 +680,9 @@ export class Analyzer {
   roots(input, mode = "selective", options) {
     let activeMode = mode;
     let activeOptions = options;
+    let singleObject = false;
     if (typeof mode === "object" && mode !== null && !Array.isArray(mode)) {
+      singleObject = true;
       activeOptions = mode;
       activeMode = mode.mode ?? mode.kip ?? "selective";
     }
@@ -566,7 +693,8 @@ export class Analyzer {
         `Invalid search mode: "${activeMode}". Expected "selective"/"secimli" or "all_roots"/"tum_kokler".`
       );
     }
-    const { sentences } = this.analyzeText(input, activeOptions);
+    const analysisMode = resolveAnalysisMode(activeOptions, !singleObject);
+    const { sentences } = this.analyzeText(input, { mode: analysisMode });
     const set = new Set();
     for (const sentence of sentences) {
       for (const token of sentence.tokens) {
@@ -600,7 +728,9 @@ export class Analyzer {
   stems(input, mode = "selective", options) {
     let activeMode = mode;
     let activeOptions = options;
+    let singleObject = false;
     if (typeof mode === "object" && mode !== null && !Array.isArray(mode)) {
+      singleObject = true;
       activeOptions = mode;
       activeMode = mode.mode ?? mode.kip ?? "selective";
     }
@@ -615,7 +745,8 @@ export class Analyzer {
         `Invalid stem mode: "${activeMode}". Expected "selective"/"secimli" or "all_stems"/"tum_govdeler".`
       );
     }
-    const { sentences } = this.analyzeText(input, activeOptions);
+    const analysisMode = resolveAnalysisMode(activeOptions, !singleObject);
+    const { sentences } = this.analyzeText(input, { mode: analysisMode });
     const set = new Set();
     for (const sentence of sentences) {
       for (const token of sentence.tokens) {

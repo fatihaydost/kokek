@@ -1,8 +1,8 @@
 # kokek-wasm
 
-Türkçe morfolojik çözümleyici, üretici, dinamik ekleyici, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`) ve derlenmiş WASM ikilisi (`kokek_wasm.wasm`: **3.604.793 bayt / ~3,44 MiB ham**, **`gzip -9`: 2.133.984 bayt / ~2,04 MiB**) paket içindedir.
+Türkçe morfolojik çözümleyici, üretici, dinamik ekleyici, yazım önericisi, tek geçişli bölütleyici, yapım-koruyan gövdeleyici ve kesin Viterbi belirsizlik giderici `kokek` kütüphanesinin sıfır bağımlılıklı WebAssembly ES modülü (`wasm-bindgen` kullanmaz, düz C ABI). Tarayıcıda ve Node.js (≥ 18) üzerinde dış çalışma zamanı bağımlılığı olmadan çalışır; statik tip bildirimleri (`kokek.d.ts`), tam-eşlik ikili (`kokek_wasm.wasm`: **3.638.252 bayt / ~3,47 MiB ham**, **`gzip -9`: 2.164.318 bayt / ~2,06 MiB**) ve hafif profil (`kokek_wasm_slim.wasm`: **2.192.607 bayt / ~2,09 MiB ham**, **`gzip -9`: 1.116.522 bayt / ~1,06 MiB**) paket içindedir.
 
-> **API İsimlendirme:** Birincil JS/TS ve JSON arayüzü İngilizce isimler (`Analyzer`, `load`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems`, `roots`, `stems`, `generate`, `attach`, `restoreDiacritics`, `syllabify`, `splitCompound`, `udFeats`) kullanır; tüm Türkçe metot, seçenek ve özellik erişicileri (`Cozumleyici`, `yukle`, `metin`, `kok`, `govde`, `aramaTerimleri`, `aramaGovdeleri`, `kokler`, `govdeler`, `uret`, `ekle`, `turkcelestir`, `hecele`, `bilesikAyir`, `{ esnek: true }`) **%100 geriye dönük uyumlu takma ad** olarak korunur.
+> **API İsimlendirme:** Birincil JS/TS ve JSON arayüzü İngilizce isimler (`Analyzer`, `load`, `analyze`, `analyzeInformal`, `analyzeText`, `root`, `stem`, `searchRoots`, `searchStems`, `roots`, `stems`, `generate`, `attach`, `restoreDiacritics`, `syllabify`, `splitCompound`, `suggest`, `udFeats`) kullanır; tüm Türkçe metot, seçenek ve özellik erişicileri (`Cozumleyici`, `yukle`, `cozumle`, `cozumleGunluk`, `metin`, `kok`, `govde`, `aramaTerimleri`, `aramaGovdeleri`, `kokler`, `govdeler`, `uret`, `ekle`, `turkcelestir`, `hecele`, `bilesikAyir`, `oner`, `{ esnek: true }`, `{ gunluk: true }`) **%100 geriye dönük uyumlu takma ad** olarak korunur.
 
 ## Kurulum
 
@@ -159,21 +159,22 @@ const matchedIds = index.search("gonlumuzden docker");
 | `Analyzer` / `Analyzer.load(...)` | `Cozumleyici` / `Cozumleyici.yukle(...)` | Çözümleyici sınıfı (`Cozumleyici === Analyzer`) |
 | `a.rootCount` | `a.kokSayisi` | Güncel sözlük kök sayısı |
 | `a.addDictionary(lines)` / `a.resetDictionary()` | `a.sozlukEkle(satirlar)` / `a.sozlukSifirla()` | Çalışma zamanı `.dict` sözlük yönetimi |
-| `a.analyze(w)` / `a.analyzeAscii(w)` | `a.cozumle(w)` / `a.cozumleAscii(w)` | Tek kelime morfolojik çözümleme adayları |
-| `a.analyzeBatch(words, { flexible? })` | `a.cozumleToplu(kelimeler, { esnek? })` | Toplu kelime çözümleme |
-| `a.analyzeText(text, { flexible? })` | `a.metin(metin, { esnek? })` / `a.metinCozumle(...)` | Cümle/parça bölütleme + kesin Viterbi seçimi |
-| `a.analyzeTextBatch(texts, { flexible? })` | `a.metinToplu(metinler, { esnek? })` | Toplu metin çözümleme |
-| `a.root(w, { flexible? })` | `a.kok(w, { esnek? })` | JSON ayrıştırmasız ham UTF-8 tek-terim derin kök |
-| `a.stem(w, { flexible? })` | `a.govde(w, { esnek? })` | JSON ayrıştırmasız ham UTF-8 tek-terim gövde |
-| `a.searchRoots(text, { flexible? })` / `a.searchTerms(...)` | `a.aramaKokleri(...)` / `a.aramaTerimleri(...)` | TF koruyan BM25 derin kök dizisi |
-| `a.searchStems(text, { flexible? })` | `a.aramaGovdeleri(metin, { esnek? })` | TF koruyan BM25 yapım-koruyan gövde dizisi |
-| `a.roots(text, { mode?, flexible? })` | `a.kokler(metin, { kip?, esnek? })` | Tekilleştirilmiş (`Set`) kök dizisi (`"selective"` / `"all_roots"`) |
-| `a.stems(text, { mode?, flexible? })` | `a.govdeler(metin, { kip?, esnek? })` | Tekilleştirilmiş (`Set`) gövde dizisi (`"selective"` / `"all_stems"`) |
+| `a.analyze(w, opts?)` / `a.analyzeAscii(w)` / `a.analyzeInformal(w)` | `a.cozumle(w, sec?)` / `a.cozumleAscii(w)` / `a.cozumleGunluk(w)` | Tek kelime morfolojik çözümleme adayları (`"strict"` / `"flexible"` / `"informal"`) |
+| `a.analyzeBatch(words, opts?)` | `a.cozumleToplu(kelimeler, sec?)` | Toplu kelime çözümleme |
+| `a.analyzeText(text, opts?)` | `a.metin(metin, sec?)` / `a.metinCozumle(...)` | Cümle/parça bölütleme + kesin Viterbi seçimi |
+| `a.analyzeTextBatch(texts, opts?)` | `a.metinToplu(metinler, sec?)` | Toplu metin çözümleme |
+| `a.root(w, opts?)` | `a.kok(w, sec?)` | JSON ayrıştırmasız ham UTF-8 tek-terim derin kök |
+| `a.stem(w, opts?)` | `a.govde(w, sec?)` | JSON ayrıştırmasız ham UTF-8 tek-terim gövde |
+| `a.searchRoots(text, opts?)` / `a.searchTerms(...)` | `a.aramaKokleri(...)` / `a.aramaTerimleri(...)` | TF koruyan BM25 derin kök dizisi |
+| `a.searchStems(text, opts?)` | `a.aramaGovdeleri(metin, sec?)` | TF koruyan BM25 yapım-koruyan gövde dizisi |
+| `a.roots(text, { mode?, analysisMode?, flexible?, informal? })` | `a.kokler(metin, { kip?, analysisMode?, esnek?, gunluk? })` | Tekilleştirilmiş (`Set`) kök dizisi (`"selective"` / `"all_roots"`) |
+| `a.stems(text, { mode?, analysisMode?, flexible?, informal? })` | `a.govdeler(metin, { kip?, analysisMode?, esnek?, gunluk? })` | Tekilleştirilmiş (`Set`) gövde dizisi (`"selective"` / `"all_stems"`) |
 | `a.generate(root, pos, morphemes)` | `a.uret(kok, tur, ekler)` | Çift yönlü morfolojik çekim/türetim üretimi |
 | `a.attach(word, suffix, options?)` | `a.ekle(kelime, ek, secenekler?)` | Sayı/kısaltma/özel ad/ortak sözcük dinamik ekleyici |
 | `a.restoreDiacritics(text)` | `a.turkcelestir(metin)` / `a.diyakritikOnar(metin)` | Bağlamsal Türkçe diyakritik onarımı |
 | `a.syllabify(word, { strict? })` | `a.hecele(kelime, { kati? })` | Türkçe heceleme (esnek veya Zemberek-katı) |
 | `a.splitCompound(word)` | `a.bilesikAyir(kelime)` | İki katmanlı bileşik sözcük ayrıştırma |
+| `a.suggest(word, maxResults?)` | `a.oner(kelime, azami?)` | Ağırlıklı Damerau-Levenshtein + Q-klavye Türkçe yazım önerisi |
 
 JSON çıktı nesnelerinde birincil alanlar İngilizce (`sentences`, `tokens`, `selection`, `candidates`, `fallbackRoot`, `fallbackRoots`, `segmentation`, `root`, `stem`, `dictionaryForm`, `pos`, `derivedPos`, `morphemes`, `id`, `surface`, `udFeats`, `udFeatsStr`) olup Türkçe geriye dönük özellik erişicileri (`cumleler`, `parcalar`, `secim`, `adaylar`, `yedek_kok`, `yedek_kokler`, `bolutleme`, `kok`, `govde`, `lemma`, `tur`, `son_tur`, `ekler`, `kimlik`, `yuzey`) aynı anda mevcuttur.
 

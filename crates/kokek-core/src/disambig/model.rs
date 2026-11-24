@@ -13,7 +13,7 @@ use super::kkm1::{ANALYSIS_SCHEMA_HASH, KKM1_HEADER_SIZE, ModelKind, QuantizedMo
 static EMBEDDED_SECIM_BYTES: AlignedBytes<{ include_bytes!("../../../../data/secim.kkm1").len() }> =
     AlignedBytes(*include_bytes!("../../../../data/secim.kkm1"));
 
-/// Static 8-byte aligned embedded `data/secim_slim.kkm1` magnitude-pruned image (`|w| >= 1.30`).
+/// Static 8-byte aligned embedded `data/secim_slim.kkm1` magnitude-pruned image (`|w| >= 1.45`).
 #[cfg(feature = "slim")]
 static EMBEDDED_SECIM_BYTES: AlignedBytes<
     { include_bytes!("../../../../data/secim_slim.kkm1").len() },
@@ -141,6 +141,6 @@ mod tests {
         #[cfg(not(feature = "slim"))]
         assert_eq!(model.header().entry_count, 165_529);
         #[cfg(feature = "slim")]
-        assert_eq!(model.header().entry_count, 67_619);
+        assert_eq!(model.header().entry_count, 61_557);
     }
 }

@@ -1135,12 +1135,15 @@ mod testler {
 
     #[test]
     fn custom_kkm1_analysis_model_validation_and_builder() {
+        #[cfg(not(feature = "slim"))]
         let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim.kkm1");
+        #[cfg(feature = "slim")]
+        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim_slim.kkm1");
 
         // Embedded model initializes cleanly via fallible loader.
         let embedded = crate::disambig::try_embedded_secim().unwrap();
         #[cfg(feature = "slim")]
-        assert_eq!(embedded.header().entry_count, 67_619);
+        assert_eq!(embedded.header().entry_count, 61_557);
         #[cfg(not(feature = "slim"))]
         assert_eq!(embedded.header().entry_count, 165_529);
 
@@ -1249,7 +1252,10 @@ mod testler {
     #[cfg(feature = "ud")]
     #[test]
     fn custom_kkm1_ud_models_validation_and_builder() {
+        #[cfg(not(feature = "slim"))]
         let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim.kkm1");
+        #[cfg(feature = "slim")]
+        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim_slim.kkm1");
         let lemma_bytes: &'static [u8] = include_bytes!("../../../../data/lemma.kkm1");
         let upos_bytes: &'static [u8] = include_bytes!("../../../../data/upos.kkm1");
 
