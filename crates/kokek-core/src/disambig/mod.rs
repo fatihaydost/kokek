@@ -26,7 +26,10 @@ pub use kkm1::{
 };
 pub use model::{Model, UposModel};
 #[cfg(feature = "train-hooks")]
-pub use train::{Egitici, ozellikler_ablasyon, ozellikler_j7_aday};
+pub use train::{
+    Egitici, V3AdayOzeti, ozellikler_ablasyon, ozellikler_j7_aday, v3_gecis_anahtarlar,
+    v3_tekli_anahtarlar,
+};
 pub use viterbi::UPOS_VITERBI_BEAM;
 
 pub(crate) use kkm1::ModelSource;

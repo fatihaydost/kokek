@@ -1111,7 +1111,7 @@ mod testler {
 
         // Embedded model initializes cleanly via fallible loader.
         let embedded = crate::disambig::try_embedded_secim().unwrap();
-        assert_eq!(embedded.header().entry_count, 154_523);
+        assert_eq!(embedded.header().entry_count, 165_529);
 
         // TruncatedData
         assert!(matches!(
@@ -1235,7 +1235,7 @@ mod testler {
                 .unwrap()
                 .header()
                 .entry_count,
-            111_955
+            112_055
         );
 
         // Swapped model kinds rejected with typed ModelKindMismatch.

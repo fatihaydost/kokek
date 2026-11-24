@@ -1304,7 +1304,7 @@ mod tests {
         let secim =
             Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
                 .expect("validate secim.kkm1");
-        assert_eq!(secim.header().entry_count, 154_523);
+        assert_eq!(secim.header().entry_count, 165_529);
         assert_eq!(secim.header().quant_type, QuantType::I16Linear);
 
         // Schema mismatch (including legacy V2Full schema hash with valid CRC-32) and model kind mismatch rejected.
@@ -1344,8 +1344,8 @@ mod tests {
         let upos_bytes = std::fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
         let upos =
             Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
-        assert_eq!(upos.header().entry_count, 111_955);
-        assert_eq!(upos.subheader().posting_count, 197_775);
+        assert_eq!(upos.header().entry_count, 112_055);
+        assert_eq!(upos.subheader().posting_count, 197_639);
         assert_eq!(upos.subheader().num_tags, 17);
 
         // 32-bit overflow craft on UPOS entry_count = u32::MAX with recomputed CRC-32.
