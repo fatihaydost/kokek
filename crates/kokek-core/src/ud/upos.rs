@@ -11,7 +11,10 @@ use crate::lexicon::LexiconView;
 use crate::lexicon::binutil::AlignedBytes;
 use crate::types::UposTag;
 
-pub use crate::disambig::{UPOS, UposModel, ozellikler_lemma, upos_anahtar, upos_ozellikleri};
+pub use crate::disambig::{
+    UPOS, UPOS_VITERBI_BEAM, UposModel, ozellikler_lemma, upos_anahtar, upos_ozellikleri,
+    upos_ozellikleri_emisyon, upos_ozellikleri_gecis1, upos_ozellikleri_gecis2,
+};
 
 use super::{lemma_adaylari, upos_uyumlu_sec};
 

@@ -647,16 +647,27 @@ fn sekil(w: &str) -> u64 {
     }
 }
 
-/// UPOS etiketleyici özellikleri (etiketten bağımsız; `upos_anahtar` etiketle birleştirir).
-/// `kok`: kök modelinin seçtiği çözümleme; `t1`, `t2`: soldaki iki etiket.
-pub fn upos_ozellikleri(
+/// Konum `i` için `t1`/`t2` geçiş özelliklerinde tekrar kullanılan önceden hesaplanmış özet.
+#[derive(Clone, Copy)]
+pub(super) struct UposKonumOzeti {
+    pub(super) w: u64,
+    pub(super) w3: u64,
+    pub(super) bi: u64,
+    pub(super) ilk: u64,
+    pub(super) m_st: u64,
+    pub(super) kson: u64,
+    pub(super) kst: u64,
+    pub(super) udt: u64,
+}
+
+/// Emisyon özelliklerini (`t1`, `t2`'den tamamen bağımsız) `f`'ye yazar ve geçişler için
+/// konum özetini döndürür.
+pub(super) fn upos_emisyon_ve_ozet(
     c: &Cumle,
     i: usize,
     kok: Option<&Analysis>,
-    t1: u64,
-    t2: u64,
     f: &mut Vec<u64>,
-) {
+) -> UposKonumOzeti {
     f.clear();
     let [w, w2, w3, w4] = c.parca[i];
     let bi = sekil(c.ham[i]);
@@ -733,18 +744,11 @@ pub fn upos_ozellikleri(
         h(120, &[n]),
         h(121, &[n3]),
         h(122, &[nm_st]),
-        h(123, &[t1]),
-        h(124, &[t1, t2]),
-        h(125, &[t1, w]),
-        h(126, &[t1, w3]),
-        h(127, &[t1, m_st]),
-        h(128, &[t1, kson]),
         h(129, &[m_st, nm_st]),
         h(130, &[w, n]),
         h(131, &[p, w]),
         h(132, &[kst]),
         h(133, &[kst, kson]),
-        h(134, &[t1, kst]),
         h(135, &[kst, nm_st]),
         h(136, &[kst, w3]),
         h(137, &[kst, pm_st]),
@@ -755,11 +759,9 @@ pub fn upos_ozellikleri(
         h(142, &[udt, m_sozluk, son_yapim]),
         h(143, &[fiilimsi, m_sozluk, cekim]),
         h(144, &[kst, cekim, kson]),
-        h(145, &[t1, udt]),
         h(146, &[udt, nm_ud]),
         h(147, &[pm_ud, udt]),
         h(148, &[fiilimsi, kson, nm_ud]),
-        h(149, &[t1, t2, udt]),
         h(150, &[kst, pm_hal]),
         h(151, &[udt, nm_st, nm_tamlanan]),
         h(152, &[bi, ilk, udt, m_sozluk]),
@@ -767,7 +769,6 @@ pub fn upos_ozellikleri(
         h(154, &[m_ozel, kson]),
         h(155, &[udt, nm_edilgen]),
         h(156, &[kt, kson]),
-        h(157, &[t1, bi, ilk]),
         h(158, &[bi, ilk, nbi]),
         h(159, &[kr, kst, son_yapim, cekim]),
     ]);
@@ -779,6 +780,106 @@ pub fn upos_ozellikleri(
             h(163, &[w, nm_edilgen]),
         ]);
     }
+    UposKonumOzeti {
+        w,
+        w3,
+        bi,
+        ilk,
+        m_st,
+        kson,
+        kst,
+        udt,
+    }
+}
+
+#[inline]
+fn upos_konum_ozeti(c: &Cumle, i: usize, kok: Option<&Analysis>) -> UposKonumOzeti {
+    let [w, _, w3, _] = c.parca[i];
+    let bi = sekil(c.ham[i]);
+    let m_st = c.turler[i] & 0xfffff;
+    let ilk = u64::from(i == 0);
+    let (kst, udt, kson) = kok.map_or((0, 0, 0), |a| {
+        let (_, kst, udt, _, _, _) = upos_analiz_ozeti(a);
+        (kst, udt, son_ek(a))
+    });
+    UposKonumOzeti {
+        w,
+        w3,
+        bi,
+        ilk,
+        m_st,
+        kson,
+        kst,
+        udt,
+    }
+}
+
+/// Önceden çıkarılmış konum özetiyle 8 adet 1. derece (`t1`) geçiş özelliği.
+#[inline]
+pub(super) fn upos_gecis1_dizi(oz: &UposKonumOzeti, t1: u64) -> [u64; 8] {
+    [
+        h(123, &[t1]),
+        h(125, &[t1, oz.w]),
+        h(126, &[t1, oz.w3]),
+        h(127, &[t1, oz.m_st]),
+        h(128, &[t1, oz.kson]),
+        h(134, &[t1, oz.kst]),
+        h(145, &[t1, oz.udt]),
+        h(157, &[t1, oz.bi, oz.ilk]),
+    ]
+}
+
+/// Önceden çıkarılmış konum özetiyle 2 adet 2. derece (`t1`, `t2`) geçiş özelliği.
+#[inline]
+pub(super) fn upos_gecis2_dizi(oz: &UposKonumOzeti, t1: u64, t2: u64) -> [u64; 2] {
+    [h(124, &[t1, t2]), h(149, &[t1, t2, oz.udt])]
+}
+
+/// UPOS emisyon özellikleri: `t1` ve `t2`'den tamamen bağımsız, kelime başına 1 kez hesaplanır.
+pub fn upos_ozellikleri_emisyon(c: &Cumle, i: usize, kok: Option<&Analysis>, f: &mut Vec<u64>) {
+    let _ = upos_emisyon_ve_ozet(c, i, kok, f);
+}
+
+/// UPOS 1. derece geçiş özellikleri: yalnız `t1`'e bağlı 8 öznitelik (`h(123, 125..128, 134, 145, 157)`).
+pub fn upos_ozellikleri_gecis1(
+    c: &Cumle,
+    i: usize,
+    kok: Option<&Analysis>,
+    t1: u64,
+    f: &mut Vec<u64>,
+) {
+    f.clear();
+    let oz = upos_konum_ozeti(c, i, kok);
+    f.extend(upos_gecis1_dizi(&oz, t1));
+}
+
+/// UPOS 2. derece geçiş özellikleri: `(t1, t2)`'ye bağlı 2 öznitelik (`h(124, 149)`).
+pub fn upos_ozellikleri_gecis2(
+    c: &Cumle,
+    i: usize,
+    kok: Option<&Analysis>,
+    t1: u64,
+    t2: u64,
+    f: &mut Vec<u64>,
+) {
+    f.clear();
+    let oz = upos_konum_ozeti(c, i, kok);
+    f.extend(upos_gecis2_dizi(&oz, t1, t2));
+}
+
+/// UPOS etiketleyici özellikleri (etiketten bağımsız; `upos_anahtar` etiketle birleştirir).
+/// `kok`: kök modelinin seçtiği çözümleme; `t1`, `t2`: soldaki iki etiket.
+pub fn upos_ozellikleri(
+    c: &Cumle,
+    i: usize,
+    kok: Option<&Analysis>,
+    t1: u64,
+    t2: u64,
+    f: &mut Vec<u64>,
+) {
+    let oz = upos_emisyon_ve_ozet(c, i, kok, f);
+    f.extend(upos_gecis1_dizi(&oz, t1));
+    f.extend(upos_gecis2_dizi(&oz, t1, t2));
 }
 
 /// Özellik + etiket → ağırlık anahtarı: alt 5 bit etiket, üst bitler özellik.
