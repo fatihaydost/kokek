@@ -767,6 +767,40 @@ impl Analyzer {
         self.esnek_cumle_coz_ikili(words, LEGACY_DELTA_ASCII)
     }
 
+    /// Training hook (`train-hooks`): builds the flexible candidate pool, initial Pass-1 surface,
+    /// per-candidate restored `(w, w3)` hashes, and clean-surface prior `ek_puan` for one token
+    /// during noise-augmented selector training (`egit --noise-mix`).
+    ///
+    /// - Purely ASCII foldable tokens (`w.is_ascii() && ascii_katlanabilir_mi(w)`) use
+    ///   `esnek_tam_ascii_adaylar(w, delta_ascii)` (`normal ∪ ascii` + candidate-level
+    ///   `analiz_yuzeyi` `(w, w3)` + `delta_ascii` clean-surface bias).
+    /// - Tokens already containing explicit Turkish diacritics or non-foldable ASCII use Pass-0
+    ///   `esnek_adaylar_detay_ic(w)` (keeping exact parses for valid Turkish words).
+    #[cfg(feature = "train-hooks")]
+    #[allow(clippy::type_complexity)]
+    pub fn flexible_train_candidates<'a>(
+        &self,
+        word: &'a str,
+        delta_ascii: f32,
+    ) -> (Vec<Analysis>, Cow<'a, str>, Vec<(u64, u64)>, Vec<f32>) {
+        if word.is_ascii() && ascii_katlanabilir_mi(word) {
+            let (a, y, _onar, ww3, ek) = self.esnek_tam_ascii_adaylar(word, delta_ascii);
+            (a, y, ww3, ek)
+        } else {
+            let lex = self.lexicon_view();
+            let (a, y, onar, _) = self.esnek_adaylar_detay_ic(word);
+            let ww3 = if onar {
+                a.iter()
+                    .map(|x| yuzey_w_w3(&analiz_yuzeyi(lex, word, x)))
+                    .collect()
+            } else {
+                vec![yuzey_w_w3(y.as_ref()); a.len()]
+            };
+            let ek = vec![0.0f32; a.len()];
+            (a, y, ww3, ek)
+        }
+    }
+
     /// Evaluation hook (`train-hooks` + `ud`): runs full flexible UD reading (aligned analysis +
     /// lemma + UPOS) under an explicit [`FlexiblePolicy`], returning `(readings, restored_surfaces)`.
     #[cfg(all(feature = "train-hooks", feature = "ud"))]

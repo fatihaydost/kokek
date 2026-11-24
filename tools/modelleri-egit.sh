@@ -3,10 +3,12 @@
 # ikililerini (data/lexicon.kkl1, data/{secim,lemma,upos}.kkm1, data/BINARY.sha256)
 # bugünkü kodla, dondurulmuş tek tarifle eğitir, derler ve doğrular.
 #
-# Tarif (hakem kararı karar-kapi1-model.md §3; değiştirilmez, test sonucuna bakılarak tur/eşik/tohum/sıra denenmez):
+# Tarif (hakem kararı karar-kapi1-model.md §3 + S8-J7 + S8-J1; değiştirilmez, test sonucuna bakılarak tur/eşik/tohum/sıra denenmez):
 #   0) lexicon.kkl1: data/zemberek/ üzerinden kokek-compiler kkl1 (egit/egit_upos güncel sözlüğü gömsün).
 #   1) secim.bin   : kokek-train --features train --bin egit, TrMor2018 belge bölmesi (<DOC %10: <8 eğitim,
-#                    8 geliştirme, 9 test), 8 tur, karıştırma tohumu 7, eşik 0,8, gümüş onarım yalnız eğitimde.
+#                    8 geliştirme, 9 test), 8 tur, karıştırma tohumu 7, eşik 0,8, gümüş onarım yalnız eğitimde,
+#                    V3Pruned şeması + J1 gürültü-artırımlı eğitim (--noise-mix 0.80,0.10,0.10 --noise-delta 2.0
+#                    --noise-seed 20260801 --noise-mode rotate; yalnız <DOC> eğitim katmanında).
 #                    `handtagged` alt kümesi kesinlikle yasaktır.
 #   1b) secim.kkm1 : data/secim.bin → data/secim.kkm1 (kokek-compiler kkm1 --kind analysis).
 #                    UPOS eğitimi (`egit_upos`) `Analyzer::new().disambiguate()` üzerinden gömülü
@@ -119,7 +121,7 @@ if [ "$KIP" = "compile" ]; then
 fi
 
 # Tarifi bozabilecek ortam değişkenlerini temizle
-unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR
+unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR GURULTU GURULTU_DELTA GURULTU_TOHUM GURULTU_MOD
 
 U=veri/ud
 EGITIM="$U/BOUN-train.conllu,$U/BOUN-dev.conllu,$U/Kenet-train.conllu,$U/Kenet-dev.conllu,$U/Penn-train.conllu,$U/Penn-dev.conllu"
@@ -140,8 +142,8 @@ done
 echo "== 0/4 lexicon.kkl1 (güncel data/zemberek/ sözlüğü)" >&2
 cargo run --release -p kokek-compiler -- kkl1 --input data/zemberek --output data/lexicon.kkl1
 
-echo "== 1/4 secim.bin (TrMor2018, 8 tur, tohum 7, eşik 0,8)" >&2
-CIKTI=data/secim.bin cargo run --release -p kokek-train --features train --bin egit -- veri/trmor/trmor2018.train
+echo "== 1/4 secim.bin (TrMor2018, V3Pruned + J1 0.80,0.10,0.10 rotate delta=2.0, 8 tur, tohum 7, eşik 0,8)" >&2
+CIKTI=data/secim.bin cargo run --release -p kokek-train --features train --bin egit -- veri/trmor/trmor2018.train --noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate
 
 echo "== 1b/4 secim.kkm1 ara derlemesi (egit_upos yeni gömülü secim.kkm1 ile çalışsın)" >&2
 cargo run --release -p kokek-compiler -- kkm1 --kind analysis --input data/secim.bin --output data/secim.kkm1

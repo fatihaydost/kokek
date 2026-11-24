@@ -6,6 +6,7 @@ use crate::lexicon::HizliMap;
 use super::context::Cumle;
 use super::features::{ozellikler_l3_aday, ozellikler_seviye};
 use super::model::Model;
+pub use super::viterbi::{V3AdayOzeti, v3_gecis_anahtarlar, v3_tekli_anahtarlar};
 
 /// Ortalamalı perceptron eğiticisi: w ağırlık, u adım ağırlıklı toplam; ortalama = w - u / c.
 #[derive(Default)]

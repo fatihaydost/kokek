@@ -330,6 +330,7 @@ struct TrainBeam {
 }
 
 /// 2. derece demetli Viterbi çözümleyici (isteğe bağlı `early_gold` ile erken güncelleme).
+///
 /// Döndürür: `(tahmin_onek, guncelleme_uzunlugu)`.
 #[allow(clippy::too_many_arguments)]
 fn viterbi2_egitim_coz(
@@ -628,12 +629,13 @@ fn kiyas_calistir(args: &[String]) {
 
     for yol in args[4].split(',') {
         let ornekler = oku(yol, 0, false, &c);
-        let mut cumleler: Vec<(
-            Vec<&str>,
+        type KiyasCumle<'a> = (
+            Vec<&'a str>,
             Vec<Option<Analysis>>,
             Vec<Vec<Analysis>>,
             Vec<usize>,
-        )> = Vec::with_capacity(ornekler.len());
+        );
+        let mut cumleler: Vec<KiyasCumle<'_>> = Vec::with_capacity(ornekler.len());
         let mut n = 0usize;
         for o in &ornekler {
             let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();

@@ -429,6 +429,56 @@ fn gecis_skor<S: ScoreTable>(model: &S, a: &FastAdayOzeti, onceki: Option<&FastA
     gecis_cift_skor(model, a, onceki, base)
 }
 
+/// Eğitim kancası (`train-hooks`): `FeatureSchema::V3Pruned` sıcak-yol aday özeti.
+#[cfg(feature = "train-hooks")]
+#[derive(Clone, Copy)]
+pub struct V3AdayOzeti(FastAdayOzeti);
+
+#[cfg(feature = "train-hooks")]
+impl V3AdayOzeti {
+    /// Bir `Analysis` için `V3Pruned` aday özetini çıkarır (`sec_aday_yuzeyli` ile bit-birebir).
+    #[inline]
+    pub fn cikar(a: &Analysis) -> Self {
+        Self(FastAdayOzeti::cikar(a))
+    }
+}
+
+/// Eğitim kancası (`train-hooks`): `FeatureSchema::V3Pruned` tekli anahtarlarını
+/// isteğe bağlı aday-bazlı `(w, w3)` yüzeyiyle döndürür (`sec_aday_yuzeyli` ile bit-birebir).
+#[cfg(feature = "train-hooks")]
+#[inline]
+pub fn v3_tekli_anahtarlar(
+    c: &Cumle,
+    i: usize,
+    w_w3: Option<(u64, u64)>,
+    a: &V3AdayOzeti,
+) -> ([u64; 24], usize) {
+    let kb = KonumBaglami::cikar(c, i);
+    let (w, w3) = w_w3.unwrap_or((kb.w, kb.w3));
+    tekli_anahtarlar(&kb, w, w3, &a.0)
+}
+
+/// Eğitim kancası (`train-hooks`): `FeatureSchema::V3Pruned` 9 geçiş anahtarını (`h(53)` + 8 çift)
+/// döndürür (`sec_aday_yuzeyli` ile bit-birebir).
+#[cfg(feature = "train-hooks")]
+#[inline]
+pub fn v3_gecis_anahtarlar(a: &V3AdayOzeti, onceki: Option<&V3AdayOzeti>) -> [u64; 9] {
+    let p = onceki.map(|o| &o.0);
+    let ptam = p.map_or(0, |o| o.tamlayan);
+    let cift = gecis_cift_anahtarlar(&a.0, p);
+    [
+        gecis_ptam_anahtar(&a.0, ptam),
+        cift[0],
+        cift[1],
+        cift[2],
+        cift[3],
+        cift[4],
+        cift[5],
+        cift[6],
+        cift[7],
+    ]
+}
+
 fn sec_viterbi_ic<S: ScoreTable, A: AsRef<[Analysis]>>(
     model: &S,
     c: &Cumle,
@@ -1506,6 +1556,21 @@ mod tests {
                         hot_buf.extend_from_slice(&tekli[..tlen]);
                         hot_buf.push(gecis_ptam_anahtar(&a_oz, ptam));
                         hot_buf.extend_from_slice(&gecis_cift_anahtarlar(&a_oz, p_oz.as_ref()));
+
+                        #[cfg(feature = "train-hooks")]
+                        {
+                            let oz_hook = super::V3AdayOzeti::cikar(a);
+                            let p_hook = onceki.map(super::V3AdayOzeti::cikar);
+                            let (hk_t, hk_len) = super::v3_tekli_anahtarlar(&cu, i, None, &oz_hook);
+                            let hk_g = super::v3_gecis_anahtarlar(&oz_hook, p_hook.as_ref());
+                            let mut hk_all = Vec::with_capacity(hk_len + 9);
+                            hk_all.extend_from_slice(&hk_t[..hk_len]);
+                            hk_all.extend_from_slice(&hk_g);
+                            hk_all.sort_unstable();
+                            let mut hot_sorted = hot_buf.clone();
+                            hot_sorted.sort_unstable();
+                            assert_eq!(hk_all, hot_sorted, "train-hooks v3 keys mismatch");
+                        }
 
                         feat_buf.sort_unstable();
                         hot_buf.sort_unstable();
