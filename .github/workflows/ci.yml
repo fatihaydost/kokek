@@ -42,29 +42,44 @@ jobs:
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --workspace --all-targets --features ud -- -D warnings
+          cargo clippy -p kokek-core -p kokek-cli -p kokek-wasm --all-targets --features slim -- -D warnings
           cargo clippy -p kokek-core -p kokek-train --all-targets --all-features -- -D warnings
           cargo clippy -p kokek-core -p kokek-compiler -p kokek-tantivy -p kokek-wasm --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
           cargo clippy -p kokek-core --lib --features ud -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-core -p kokek-wasm --lib --features slim -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-cli --bins -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-cli --bins --features slim -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-cli --bins --features ud -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 
       - name: Belge üretimini denetle (rustdoc)
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps
 
-      - name: kokek-core sıfır çalışma zamanı bağımlılığını doğrula
+      - name: kokek-core ve kokek-cli sıfır dış bağımlılığını doğrula
         run: |
           set -euo pipefail
-          deps="$(cargo tree -p kokek-core --edges normal --depth 1)"
-          printf '%s\n' "$deps"
-          test "$(printf '%s\n' "$deps" | wc -l)" -eq 1
+          for extra in "" "--features ud" "--features slim"; do
+            # shellcheck disable=SC2086
+            deps="$(cargo tree -p kokek-core --edges normal --depth 1 $extra)"
+            printf 'kokek-core (%s):\n%s\n' "${extra:-default}" "$deps"
+            test "$(printf '%s\n' "$deps" | wc -l)" -eq 1
+          done
+          cli_deps="$(cargo tree -p kokek-cli --edges normal --depth 1)"
+          printf 'kokek-cli:\n%s\n' "$cli_deps"
+          test "$(printf '%s\n' "$cli_deps" | wc -l)" -eq 2
+          printf '%s\n' "$cli_deps" | grep -q 'kokek-core'
 
       - name: Derlenmiş ikili varlıkları doğrula (SHA-256 ve kokek-compiler verify)
         run: |
           set -euo pipefail
           sha256sum -c data/BINARY.sha256
           sha256sum -c data/MODELLER.sha256
+          sha256sum -c data/SLIM.sha256
           cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon.kkl1
+          cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon_slim.kkl1
           cargo run --release -p kokek-compiler -- verify --kkm1 data/secim.kkm1 --kind analysis --verify-accuracy data/secim.bin
+          cargo run --release -p kokek-compiler -- verify --kkm1 data/secim_slim.kkm1 --kind analysis
           cargo run --release -p kokek-compiler -- verify --kkm1 data/lemma.kkm1 --kind lemma --verify-accuracy data/lemma.bin
           cargo run --release -p kokek-compiler -- verify --kkm1 data/upos.kkm1 --kind upos --verify-accuracy data/upos.bin
 
@@ -74,9 +89,12 @@ jobs:
       - name: Çalışma alanı testlerini çalıştır (varsayılan izin verici kip)
         run: cargo test --workspace
 
-      - name: UD ve eğitim kancası özellikleriyle testleri çalıştır
+      - name: UD, slim ve eğitim kancası özellikleriyle testleri çalıştır
         run: |
           cargo test --workspace --features ud
+          cargo test -p kokek-core --lib --features slim
+          cargo test -p kokek-wasm --lib --features slim
+          cargo test -p kokek-cli --features slim
           cargo test -p kokek-core --all-features
 
       - name: Tantivy kıyas örneğini çalıştır
@@ -113,6 +131,7 @@ jobs:
         run: |
           cargo check -p kokek-core --target wasm32-unknown-unknown
           cargo check -p kokek-core --no-default-features --target wasm32-unknown-unknown
+          cargo check -p kokek-core --no-default-features --features slim --target wasm32-unknown-unknown
 
       - name: WASM ikilisini ve paket dosyalarını derle
         run: ./tools/wasm.sh
@@ -130,6 +149,8 @@ jobs:
 
       - name: Kararlı Rust araç zincirini kur
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Python 3.12 ortamını kur
         uses: actions/setup-python@v5
@@ -150,6 +171,9 @@ jobs:
 
       - name: Python derleme ve test araçlarını yükle
         run: python -m pip install --upgrade pip maturin pytest mypy
+
+      - name: Python eklentisini statik denetimden geçir (clippy)
+        run: cargo clippy --manifest-path python/Cargo.toml --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 
       - name: Python eklentisini derle ve kur
         run: maturin develop --release --manifest-path python/Cargo.toml
