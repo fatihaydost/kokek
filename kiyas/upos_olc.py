@@ -31,7 +31,7 @@ def ikili_bul(varsayilan):
 
 ARACLAR = {
     "kokek": [ikili_bul("target/release/examples/upos_cikti"), "{girdi}"],
-    "akana-core 0.11": [ikili_bul("kiyas/target/release/akana_upos"), "{girdi}"],
+    "akana-core 0.12": [ikili_bul("kiyas/target/release/akana_upos"), "{girdi}"],
     "Zemberek 0.17.1 (Java)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/ZemberekUpos.java", "{girdi}"],
     **({"Zemberek 0.18.0 (Java)": ["java", "-Xmx2g", "-cp", f"{Z018_DIR}/*", "kiyas/ZemberekUpos.java", "{girdi}"]}
        if os.path.isdir(Z018_DIR) else {}),

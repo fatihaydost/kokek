@@ -109,10 +109,12 @@ Z018_DIR = os.path.expanduser("~/.cache/kokek-deney/zemberek-0.18.0")
 
 ARACLAR = {
     "kokek": [KIYAS_BIN, "{kip}", "kokek", "{girdi}"],
+    "kokek (önbelleksiz)": [KIYAS_BIN, "{kip}", "kokek-onbelleksiz", "{girdi}"],
     "kokek (acgozlu)": [KIYAS_BIN, "{kip}", "kokek-acgozlu", "{girdi}"],
     "kokek (lemma)": [KIYAS_BIN, "{kip}", "kokek-lemma", "{girdi}"],
     "kokek (UD zero-shot)": [KIYAS_BIN, "{kip}", "kokek-ud-kok", "{girdi}"],
-    "akana-core 0.11": [KIYAS_BIN, "{kip}", "akana", "{girdi}"],
+    "kokek (UD zero-shot, önbelleksiz)": [KIYAS_BIN, "{kip}", "kokek-ud-kok-onbelleksiz", "{girdi}"],
+    "akana-core 0.12": [KIYAS_BIN, "{kip}", "akana", "{girdi}"],
     "Zemberek 0.17.1 (Java)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/Zemberek.java", "{kip}", "{girdi}"],
     "Zemberek 0.17.1 (Önbellekli)": ["java", "-Xmx2g", "-cp", "veri/lib/*", "kiyas/Zemberek.java", "{kip}", "{girdi}", "cached"],
     **({"Zemberek 0.18.0 (Java)": ["java", "-Xmx2g", "-cp", f"{Z018_DIR}/*", "kiyas/Zemberek.java", "{kip}", "{girdi}"],
@@ -159,10 +161,12 @@ def calistir(arac, kip, girdi):
 
 ARAC_SLUG = {
     "kokek": "kokek",
+    "kokek (önbelleksiz)": "kokek_onbelleksiz",
     "kokek (acgozlu)": "kokek_acgozlu",
     "kokek (lemma)": "kokek_lemma",
     "kokek (UD zero-shot)": "kokek_ud_zeroshot",
-    "akana-core 0.11": "akana",
+    "kokek (UD zero-shot, önbelleksiz)": "kokek_ud_zeroshot_onbelleksiz",
+    "akana-core 0.12": "akana",
     "Zemberek 0.17.1 (Java)": "zemberek_017",
     "Zemberek 0.17.1 (Önbellekli)": "zemberek_017_cached",
     "Zemberek 0.18.0 (Java)": "zemberek_018",
