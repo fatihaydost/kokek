@@ -963,6 +963,7 @@ mod tests {
         // Dotted abbreviation + apostrophe + ALL CAPS casing preserved
         assert_eq!(c.restore_diacritics("I.T.U.'den"), "İ.T.Ü.'den");
         assert_eq!(c.restore_diacritics("TURKIYE'DEN"), "TÜRKİYE'DEN");
+        #[cfg(not(feature = "slim"))]
         assert_eq!(
             c.restore_diacritics("Dr. Ayse yeni gozluk aldi."),
             "Dr. Ayşe yeni gözlük aldı."

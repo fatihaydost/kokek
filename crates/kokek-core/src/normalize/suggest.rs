@@ -2769,10 +2769,13 @@ mod tests {
         assert_eq!(fintek_inf[0].word, "finteklerden", "got {fintek_inf:?}");
 
         // Tier-1 corpus-proper fallback when no verified Tier-2 suggestion exists
-        assert_eq!(a.suggest("Microsoft", 5)[0].word, "Microsoft");
-        assert_eq!(a.suggest("Microsoft", 5)[0].distance, 0.0);
-        let ms = a.suggest("Microsft", 5);
-        assert_eq!(ms[0].word, "Microsoft", "got {ms:?}");
+        #[cfg(not(feature = "slim"))]
+        {
+            assert_eq!(a.suggest("Microsoft", 5)[0].word, "Microsoft");
+            assert_eq!(a.suggest("Microsoft", 5)[0].distance, 0.0);
+            let ms = a.suggest("Microsft", 5);
+            assert_eq!(ms[0].word, "Microsoft", "got {ms:?}");
+        }
     }
 
     #[test]

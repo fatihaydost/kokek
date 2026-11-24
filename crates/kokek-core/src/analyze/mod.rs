@@ -776,11 +776,16 @@ mod testler {
             ("Corum'dan", "çorum"),
             ("Mus'tan", "muş"),
             ("Ataturk'un", "atatürk"),
-            ("Ozyigit'ten", "özyiğit"),
             ("I.T.U.'den", "itü"),
         ] {
             assert_eq!(c.kok_esnek(girdi), beklenen_kok, "{girdi} esnek kök hatası");
         }
+        #[cfg(not(feature = "slim"))]
+        assert_eq!(
+            c.kok_esnek("Ozyigit'ten"),
+            "özyiğit",
+            "Ozyigit'ten esnek kök hatası"
+        );
 
         // Hata 2: Gerçek OOV kesmeli ASCII özel isimler
         assert_eq!(c.kok_esnek("Karabayindir'dan"), "karabayindir");
@@ -980,6 +985,9 @@ mod testler {
 
         let base = Analyzer::new();
         let base_roots = base.root_count();
+        #[cfg(feature = "slim")]
+        assert_eq!(base_roots, 40_080);
+        #[cfg(not(feature = "slim"))]
         assert_eq!(base_roots, 66_770);
 
         // Clone + copy-on-write mutation does not affect original instance.
@@ -1131,6 +1139,9 @@ mod testler {
 
         // Embedded model initializes cleanly via fallible loader.
         let embedded = crate::disambig::try_embedded_secim().unwrap();
+        #[cfg(feature = "slim")]
+        assert_eq!(embedded.header().entry_count, 67_619);
+        #[cfg(not(feature = "slim"))]
         assert_eq!(embedded.header().entry_count, 165_529);
 
         // TruncatedData
