@@ -38,11 +38,59 @@ pub(crate) fn root_count() -> usize {
     lock_unpoisoned(analyzer()).root_count()
 }
 
+/// Formats a [`KokekError`] without pulling `core::fmt` / `std::io::Error` formatting machinery
+/// into the WASM binary.
+#[inline(never)]
+fn format_kokek_error(err: &KokekError) -> String {
+    let mut out = String::with_capacity(64);
+    match err {
+        KokekError::InvalidDictionaryLine { line, detail } => {
+            out.push_str("invalid dictionary line ");
+            json::push_usize(&mut out, *line);
+            out.push_str(": ");
+            out.push_str(detail);
+        }
+        KokekError::UnknownRoot { root, pos } => {
+            out.push_str("unknown root \"");
+            out.push_str(root);
+            out.push_str("\" with POS ");
+            out.push_str(pos.as_str());
+        }
+        KokekError::InvalidMorphemeSequence { state, morpheme } => {
+            out.push_str("invalid morpheme sequence at state \"");
+            out.push_str(state);
+            out.push_str("\": morpheme \"");
+            out.push_str(morpheme);
+            out.push_str("\" not accepted");
+        }
+        KokekError::InputTooLong { bytes, max_bytes } => {
+            out.push_str("input length ");
+            json::push_usize(&mut out, *bytes);
+            out.push_str(" bytes exceeds maximum allowed ");
+            json::push_usize(&mut out, *max_bytes);
+            out.push_str(" bytes");
+        }
+        _ => out.push_str("kokek engine error"),
+    }
+    out
+}
+
+#[inline(never)]
+fn err_msg(prefix: &str, value: &str, suffix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + value.len() + suffix.len() + 2);
+    out.push_str(prefix);
+    out.push('"');
+    out.push_str(value);
+    out.push('"');
+    out.push_str(suffix);
+    out
+}
+
 /// Strictly parses and layers Zemberek `.dict` lines onto the overlay lexicon.
 pub(crate) fn add_dictionary(lines: &str) -> Result<usize, String> {
     lock_unpoisoned(analyzer())
         .add_dictionary(lines)
-        .map_err(|err| err.to_string())
+        .map_err(|err| format_kokek_error(&err))
 }
 
 /// O(1) clears all custom overlay entries and returns the base root count.
@@ -52,27 +100,36 @@ pub(crate) fn reset_dictionary() -> usize {
     a.root_count()
 }
 
+/// Analyzes a single word under the given [`AnalysisMode`] and returns a JSON candidate array.
+pub(crate) fn analyze_with_mode(word: &str, mode: AnalysisMode) -> String {
+    let a = lock_unpoisoned(analyzer());
+    json::analyses_json(&a.analyze_with_mode(word, mode))
+}
+
 /// Analyzes a single word in strict mode and returns a JSON array of candidates.
 pub(crate) fn analyze(word: &str) -> String {
-    let a = lock_unpoisoned(analyzer());
-    json::analyses_json(&a.analyze(word))
+    analyze_with_mode(word, AnalysisMode::Strict)
 }
 
 /// Analyzes a single ASCII/diacritic-folded word and returns a JSON array of candidates.
 pub(crate) fn analyze_ascii(word: &str) -> String {
-    let a = lock_unpoisoned(analyzer());
-    json::analyses_json(&a.analyze_with_mode(word, AnalysisMode::Flexible))
+    analyze_with_mode(word, AnalysisMode::Flexible)
 }
 
-/// Segments and disambiguates raw text into JSON `{ "sentences": [...] }`.
-pub(crate) fn analyze_text(text: &str, flexible: bool) -> String {
+/// Analyzes a single colloquial/informal word and returns a JSON array of candidates.
+pub(crate) fn analyze_informal(word: &str) -> String {
+    analyze_with_mode(word, AnalysisMode::Informal)
+}
+
+/// Segments and disambiguates raw text under `mode` into JSON `{ "sentences": [...] }`.
+pub(crate) fn analyze_text(text: &str, mode: AnalysisMode) -> String {
     let a = lock_unpoisoned(analyzer());
-    json::text_analysis_json(&a, text, flexible)
+    json::text_analysis_json(&a, text, mode)
 }
 
 /// Extracts the single-term search root or derivation-preserving stem for the first word/number
-/// token in `input` (empty string when none exists).
-pub(crate) fn single_term(input: &str, flexible: bool, stem_mode: bool) -> String {
+/// token in `input` under `mode` (empty string when none exists).
+pub(crate) fn single_term(input: &str, mode: AnalysisMode, stem_mode: bool) -> String {
     let Some(span) = tokenize(input)
         .into_iter()
         .find(|p| matches!(p.kind, SpanKind::Word | SpanKind::Number))
@@ -80,18 +137,41 @@ pub(crate) fn single_term(input: &str, flexible: bool, stem_mode: bool) -> Strin
         return String::new();
     };
     let a = lock_unpoisoned(analyzer());
-    if flexible {
-        let flex = a.with_mode(AnalysisMode::Flexible);
-        if stem_mode {
-            flex.stem(span.text)
-        } else {
-            flex.root(span.text)
-        }
-    } else if stem_mode {
-        a.stem(span.text)
+    let mode_analyzer = (mode != a.mode()).then(|| a.with_mode(mode));
+    let active = mode_analyzer.as_ref().unwrap_or(&a);
+    if stem_mode {
+        active.stem(span.text)
     } else {
-        a.root(span.text)
+        active.root(span.text)
     }
+}
+
+/// Parses NUL-delimited `<word>[\0<max_results>]` and returns ranked spelling suggestions as JSON.
+pub(crate) fn suggest(payload: &str) -> Result<String, String> {
+    let mut parts = payload.split('\0');
+    let word = parts.next().unwrap_or("");
+    let max_results = match parts.next() {
+        None => 5usize,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                5usize
+            } else {
+                trimmed.parse::<usize>().map_err(|_| {
+                    err_msg(
+                        "invalid max_results ",
+                        raw,
+                        ": expected a non-negative integer",
+                    )
+                })?
+            }
+        }
+    };
+    if parts.next().is_some() {
+        return Err("suggest payload must be \"<word>[\\0<max_results>]\"".to_string());
+    }
+    let suggestions = lock_unpoisoned(analyzer()).suggest(word, max_results);
+    Ok(json::suggestions_json(&suggestions))
 }
 
 /// Restores missing Turkish diacritics across `text` while preserving casing and punctuation.
@@ -181,8 +261,10 @@ fn parse_apostrophe_policy(raw: &str) -> Result<ApostrophePolicy, String> {
         "" | "auto" | "Auto" | "otomatik" => Ok(ApostrophePolicy::Auto),
         "always" | "Always" | "her_zaman" => Ok(ApostrophePolicy::Always),
         "never" | "Never" | "asla" => Ok(ApostrophePolicy::Never),
-        other => Err(format!(
-            "invalid apostrophe policy {other:?}: expected \"auto\", \"always\", or \"never\""
+        other => Err(err_msg(
+            "invalid apostrophe policy ",
+            other,
+            ": expected \"auto\", \"always\", or \"never\"",
         )),
     }
 }
@@ -198,7 +280,7 @@ pub(crate) fn generate(payload: &str) -> Result<String, String> {
         .ok_or_else(|| "generate payload must be \"<root>\\0<pos>\\0<morphemes>\"".to_string())?;
     let morphs_raw = parts.next().unwrap_or("");
 
-    let parsed_pos = parse_pos(pos_raw).ok_or_else(|| format!("unknown POS tag {pos_raw:?}"))?;
+    let parsed_pos = parse_pos(pos_raw).ok_or_else(|| err_msg("unknown POS tag ", pos_raw, ""))?;
 
     let mut morphemes = Vec::new();
     let trimmed = morphs_raw.trim();
@@ -210,7 +292,7 @@ pub(crate) fn generate(payload: &str) -> Result<String, String> {
             }
             let id = MorphemeId::parse(tok)
                 .filter(|&id| id != MorphemeId::Zero)
-                .ok_or_else(|| format!("unknown morpheme ID {tok:?}"))?;
+                .ok_or_else(|| err_msg("unknown morpheme ID ", tok, ""))?;
             morphemes.push(id);
         }
     }
@@ -219,7 +301,7 @@ pub(crate) fn generate(payload: &str) -> Result<String, String> {
     let forms = match parsed_pos {
         ParsedPos::Exact(pos) => a
             .generate(root, pos, &morphemes)
-            .map_err(|err| err.to_string())?,
+            .map_err(|err| format_kokek_error(&err))?,
         ParsedPos::AnyPronoun => {
             const KINDS: [PronounKind; 6] = [
                 PronounKind::Personal,
@@ -252,11 +334,11 @@ pub(crate) fn generate(payload: &str) -> Result<String, String> {
             if !combined.is_empty() {
                 combined
             } else if let Some(err) = last_seq_err {
-                return Err(err.to_string());
+                return Err(format_kokek_error(&err));
             } else if let Some(err) = last_unknown_err {
-                return Err(err.to_string());
+                return Err(format_kokek_error(&err));
             } else {
-                return Err(format!("unknown pronoun root {root:?}"));
+                return Err(err_msg("unknown pronoun root ", root, ""));
             }
         }
     };
@@ -275,7 +357,7 @@ pub(crate) fn attach(payload: &str) -> Result<String, String> {
     let apostrophe_raw = parts.next().unwrap_or("");
     let pos_raw = parts.next().unwrap_or("");
 
-    let mut spec = SuffixSpec::parse(suffix_raw).map_err(|err| err.to_string())?;
+    let mut spec = SuffixSpec::parse(suffix_raw).map_err(|err| format_kokek_error(&err))?;
     spec = spec.with_apostrophe(parse_apostrophe_policy(apostrophe_raw)?);
 
     let pos_trimmed = pos_raw.trim();
@@ -283,7 +365,7 @@ pub(crate) fn attach(payload: &str) -> Result<String, String> {
         let pos = match parse_pos(pos_trimmed) {
             Some(ParsedPos::Exact(p)) => p,
             Some(ParsedPos::AnyPronoun) => Pos::Pronoun(PronounKind::Personal),
-            None => return Err(format!("unknown POS hint {pos_trimmed:?}")),
+            None => return Err(err_msg("unknown POS hint ", pos_trimmed, "")),
         };
         spec = spec.with_pos(pos);
     }

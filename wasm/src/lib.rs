@@ -21,24 +21,27 @@ pub use abi::{
     ERR_ANALYZER, ERR_INPUT_TOO_LONG, ERR_INVALID_UTF8, ERR_NONE, ERR_NULL_POINTER,
     MAX_INPUT_BYTES, WasmAbiError, alloc_bytes, ayir, birak, clear_error, cozumle, cozumle_ascii,
     free_bytes, govde, govde_esnek, hazirla, kok, kok_esnek, kokek_add_dictionary, kokek_alloc,
-    kokek_analyze, kokek_analyze_ascii, kokek_analyze_text, kokek_analyze_text_flexible,
-    kokek_attach, kokek_ayir, kokek_birak, kokek_cozumle, kokek_cozumle_ascii, kokek_free,
-    kokek_generate, kokek_govde, kokek_govde_esnek, kokek_hazirla, kokek_init, kokek_kok,
-    kokek_kok_esnek, kokek_kok_sayisi, kokek_last_error_code, kokek_last_error_len,
-    kokek_last_error_ptr, kokek_metin, kokek_metin_esnek, kokek_reset_dictionary,
-    kokek_restore_diacritics, kokek_result_len, kokek_root, kokek_root_count, kokek_root_flexible,
-    kokek_sonuc_uzunluk, kokek_sozluk_ekle, kokek_sozluk_sifirla, kokek_split_compound, kokek_stem,
-    kokek_stem_flexible, kokek_syllabify, kokek_syllabify_strict, last_error_code, last_error_len,
-    last_error_ptr, metin, metin_esnek, read_input, read_utf8_input, result_len, set_error,
-    sonuc_uzunluk, sozluk_ekle, sozluk_sifirla, write_output,
+    kokek_analyze, kokek_analyze_ascii, kokek_analyze_informal, kokek_analyze_text,
+    kokek_analyze_text_flexible, kokek_analyze_text_informal, kokek_attach, kokek_ayir,
+    kokek_birak, kokek_cozumle, kokek_cozumle_ascii, kokek_free, kokek_generate, kokek_govde,
+    kokek_govde_esnek, kokek_hazirla, kokek_init, kokek_kok, kokek_kok_esnek, kokek_kok_sayisi,
+    kokek_last_error_code, kokek_last_error_len, kokek_last_error_ptr, kokek_metin,
+    kokek_metin_esnek, kokek_reset_dictionary, kokek_restore_diacritics, kokek_result_len,
+    kokek_root, kokek_root_count, kokek_root_flexible, kokek_root_informal, kokek_sonuc_uzunluk,
+    kokek_sozluk_ekle, kokek_sozluk_sifirla, kokek_split_compound, kokek_stem, kokek_stem_flexible,
+    kokek_stem_informal, kokek_suggest, kokek_syllabify, kokek_syllabify_strict, last_error_code,
+    last_error_len, last_error_ptr, metin, metin_esnek, read_input, read_utf8_input, result_len,
+    set_error, sonuc_uzunluk, sozluk_ekle, sozluk_sifirla, write_output,
 };
 
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
+    use kokek::{AnalysisMode, Suggestion};
+
     use super::*;
-    use crate::json::escape_json;
+    use crate::json::{escape_json, suggestions_json};
     use crate::service::lock_unpoisoned;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -91,7 +94,7 @@ mod tests {
         let _ = kokek_reset_dictionary();
         let input =
             "Doğadan ilham alan bakanlık, 1923'te kuruldu.\n\"İğne\" https://ornek.tr adresinde.";
-        let j = service::analyze_text(input, false);
+        let j = service::analyze_text(input, AnalysisMode::Strict);
         assert!(j.starts_with("{\"sentences\":["), "{j}");
         assert!(
             j.contains("\"text\":\"Doğadan\",\"start\":0,\"end\":7,\"kind\":\"word\""),
@@ -104,7 +107,8 @@ mod tests {
         assert!(j.contains("\"kind\":\"punctuation\""), "{j}");
         assert!(j.contains("\\\"İğne\\\""), "{j}");
 
-        let oov = service::analyze_text("Dockerdan podcastleri Toggun okudu.", false);
+        let oov =
+            service::analyze_text("Dockerdan podcastleri Toggun okudu.", AnalysisMode::Strict);
         assert!(
             oov.contains(
                 "\"text\":\"Dockerdan\",\"start\":0,\"end\":9,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"docker\",\"fallbackRoots\":[\"dockerdan\",\"docker\"]"
@@ -137,7 +141,7 @@ mod tests {
         assert!(j.contains("\"segmentation\":\"gönül+ümüz+den\""), "{j}");
 
         let text = "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi, kitabini isikta okudu.";
-        let jt = service::analyze_text(text, true);
+        let jt = service::analyze_text(text, AnalysisMode::Flexible);
         for expected in [
             "\"root\":\"öğrenci\"",
             "\"root\":\"şirket\"",
@@ -150,10 +154,16 @@ mod tests {
             assert!(jt.contains(expected), "missing {expected}: {jt}");
         }
 
-        let jg = service::analyze_text("yeni gozluk aldi.", true);
+        let jg = service::analyze_text("yeni gozluk aldi.", AnalysisMode::Flexible);
+        #[cfg(not(feature = "slim"))]
         assert!(
             jg.contains("\"text\":\"gozluk\"")
                 && jg.contains("\"selection\":{\"segmentation\":\"gözlük\""),
+            "{jg}"
+        );
+        #[cfg(feature = "slim")]
+        assert!(
+            jg.contains("\"text\":\"gozluk\"") && jg.contains("\"stem\":\"gözlük\""),
             "{jg}"
         );
     }
@@ -192,28 +202,55 @@ mod tests {
         let _ = kokek_reset_dictionary();
 
         assert_eq!(
-            service::single_term("kitaplarımızdan", false, false),
+            service::single_term("kitaplarımızdan", AnalysisMode::Strict, false),
             "kitap"
         );
-        assert_eq!(service::single_term("Dockerdan", false, false), "docker");
-        assert_eq!(service::single_term("claude", false, false), "claude");
-        assert_eq!(service::single_term("1923'te", false, false), "1923");
-        assert_eq!(service::single_term("isiktan", true, false), "ışık");
-        assert_eq!(service::single_term("gonlumuzden", true, false), "gönül");
-        assert_eq!(service::single_term("...", false, false), "");
-        assert_eq!(service::single_term("", false, false), "");
-        assert_eq!(service::single_term("   ", false, false), "");
-        assert_eq!(service::single_term("https://ornek.tr", false, false), "");
-        assert_eq!(service::single_term("iletisim@ornek.tr", true, false), "");
-
-        assert_eq!(service::single_term("kulaklığım", false, true), "kulaklık");
         assert_eq!(
-            service::single_term("başkanlıktan", false, true),
+            service::single_term("Dockerdan", AnalysisMode::Strict, false),
+            "docker"
+        );
+        assert_eq!(
+            service::single_term("claude", AnalysisMode::Strict, false),
+            "claude"
+        );
+        assert_eq!(
+            service::single_term("1923'te", AnalysisMode::Strict, false),
+            "1923"
+        );
+        assert_eq!(
+            service::single_term("isiktan", AnalysisMode::Flexible, false),
+            "ışık"
+        );
+        assert_eq!(
+            service::single_term("gonlumuzden", AnalysisMode::Flexible, false),
+            "gönül"
+        );
+        assert_eq!(service::single_term("...", AnalysisMode::Strict, false), "");
+        assert_eq!(service::single_term("", AnalysisMode::Strict, false), "");
+        assert_eq!(service::single_term("   ", AnalysisMode::Strict, false), "");
+        assert_eq!(
+            service::single_term("https://ornek.tr", AnalysisMode::Strict, false),
+            ""
+        );
+        assert_eq!(
+            service::single_term("iletisim@ornek.tr", AnalysisMode::Flexible, false),
+            ""
+        );
+
+        assert_eq!(
+            service::single_term("kulaklığım", AnalysisMode::Strict, true),
+            "kulaklık"
+        );
+        assert_eq!(
+            service::single_term("başkanlıktan", AnalysisMode::Strict, true),
             "başkanlık"
         );
-        assert_eq!(service::single_term("baskanligin", true, true), "başkanlık");
         assert_eq!(
-            service::single_term("kitaplarımızdan", false, true),
+            service::single_term("baskanligin", AnalysisMode::Flexible, true),
+            "başkanlık"
+        );
+        assert_eq!(
+            service::single_term("kitaplarımızdan", AnalysisMode::Strict, true),
             "kitap"
         );
     }
@@ -287,8 +324,94 @@ mod tests {
         assert_eq!(hazirla(), count);
         assert_eq!(kokek_hazirla(), count);
         assert_eq!(kokek_last_error_code(), ERR_NONE);
-        assert_eq!(service::analyze_text("", false), "{\"sentences\":[]}");
+        assert_eq!(
+            service::analyze_text("", AnalysisMode::Strict),
+            "{\"sentences\":[]}"
+        );
+        assert_eq!(
+            service::analyze_text("", AnalysisMode::Informal),
+            "{\"sentences\":[]}"
+        );
         assert_eq!(service::analyze(""), "[]");
         assert_eq!(service::analyze_ascii(""), "[]");
+        assert_eq!(service::analyze_informal(""), "[]");
+    }
+
+    #[test]
+    fn informal_mode_and_suggest_service_json() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let _ = kokek_reset_dictionary();
+
+        // Informal single-word, text, root, stem
+        let gidicem = service::analyze_informal("gidicem");
+        assert!(gidicem.contains("\"root\":\"git\""), "{gidicem}");
+        assert_eq!(
+            service::single_term("gidicem", AnalysisMode::Informal, false),
+            "git"
+        );
+        assert_eq!(
+            service::single_term("geliyom", AnalysisMode::Informal, true),
+            "gel"
+        );
+        assert_eq!(
+            service::single_term("çooook", AnalysisMode::Informal, false),
+            "çok"
+        );
+        assert_eq!(
+            service::single_term("#gidicem", AnalysisMode::Informal, false),
+            ""
+        );
+        assert_eq!(service::analyze_informal("#gidicem"), "[]");
+        assert_eq!(service::analyze_informal("@kullanici"), "[]");
+
+        let inf_text = service::analyze_text(
+            "Slm herşey çooook güzeeeel gidicem!",
+            AnalysisMode::Informal,
+        );
+        assert!(inf_text.contains("\"root\":\"selam\""), "{inf_text}");
+        assert!(inf_text.contains("\"root\":\"şey\""), "{inf_text}");
+        assert!(inf_text.contains("\"root\":\"çok\""), "{inf_text}");
+        assert!(inf_text.contains("\"root\":\"güzel\""), "{inf_text}");
+        assert!(inf_text.contains("\"root\":\"git\""), "{inf_text}");
+
+        // Suggest service & finite JSON number sanitization
+        let ktiap = service::suggest("ktiap").unwrap();
+        assert!(
+            ktiap.starts_with("[{\"word\":\"kitap\",\"distance\":"),
+            "{ktiap}"
+        );
+        assert_eq!(
+            service::suggest("kitap\x005").unwrap(),
+            "[{\"word\":\"kitap\",\"distance\":0}]"
+        );
+        assert_eq!(service::suggest("ktiap\x000").unwrap(), "[]");
+        assert!(service::suggest("ktiap\x00").unwrap().contains("\"kitap\""));
+        assert!(service::suggest("ktiap\x00abc").is_err());
+        assert!(service::suggest("ktiap\x00-1").is_err());
+        assert!(service::suggest("ktiap\x003\x00extra").is_err());
+
+        // `suggestions_json` never emits NaN / Infinity / -0
+        let sanitized = suggestions_json(&[
+            Suggestion {
+                word: "kitap".to_string(),
+                distance: f32::NAN,
+            },
+            Suggestion {
+                word: "defter".to_string(),
+                distance: f32::INFINITY,
+            },
+            Suggestion {
+                word: "kalem".to_string(),
+                distance: -0.0,
+            },
+            Suggestion {
+                word: "gözlüğüm".to_string(),
+                distance: 0.25,
+            },
+        ]);
+        assert_eq!(
+            sanitized,
+            "[{\"word\":\"kitap\",\"distance\":0},{\"word\":\"defter\",\"distance\":0},{\"word\":\"kalem\",\"distance\":0},{\"word\":\"gözlüğüm\",\"distance\":0.25}]"
+        );
     }
 }

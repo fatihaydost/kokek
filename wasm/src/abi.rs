@@ -13,6 +13,8 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use kokek::AnalysisMode;
+
 use crate::service::{self, lock_unpoisoned};
 
 /// Error code: no error occurred on the last call.
@@ -184,7 +186,7 @@ unsafe fn dispatch_utf8(
     ptr: *const u8,
     len: usize,
     fallback_on_err: &'static [u8],
-    f: impl FnOnce(&str) -> String,
+    f: fn(&str) -> String,
 ) -> *const u8 {
     clear_error();
     match unsafe { read_utf8_input(ptr, len) } {
@@ -204,7 +206,7 @@ unsafe fn dispatch_utf8_result(
     ptr: *const u8,
     len: usize,
     fallback_on_err: &'static [u8],
-    f: impl FnOnce(&str) -> Result<String, String>,
+    f: fn(&str) -> Result<String, String>,
 ) -> *const u8 {
     clear_error();
     match unsafe { read_utf8_input(ptr, len) } {
@@ -335,6 +337,15 @@ pub unsafe extern "C" fn kokek_analyze_ascii(ptr: usize, len: usize) -> usize {
     (unsafe { dispatch_utf8(ptr as *const u8, len, b"[]", service::analyze_ascii) }) as usize
 }
 
+/// Analyzes a single colloquial/informal word and writes a JSON candidate array.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_analyze_informal(ptr: usize, len: usize) -> usize {
+    (unsafe { dispatch_utf8(ptr as *const u8, len, b"[]", service::analyze_informal) }) as usize
+}
+
 /// Tokenizes and disambiguates raw text (strict mode) and writes JSON `{ "sentences": [...] }`.
 ///
 /// # Safety
@@ -343,7 +354,7 @@ pub unsafe extern "C" fn kokek_analyze_ascii(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn kokek_analyze_text(ptr: usize, len: usize) -> usize {
     (unsafe {
         dispatch_utf8(ptr as *const u8, len, b"{\"sentences\":[]}", |text| {
-            service::analyze_text(text, false)
+            service::analyze_text(text, AnalysisMode::Strict)
         })
     }) as usize
 }
@@ -356,7 +367,20 @@ pub unsafe extern "C" fn kokek_analyze_text(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn kokek_analyze_text_flexible(ptr: usize, len: usize) -> usize {
     (unsafe {
         dispatch_utf8(ptr as *const u8, len, b"{\"sentences\":[]}", |text| {
-            service::analyze_text(text, true)
+            service::analyze_text(text, AnalysisMode::Flexible)
+        })
+    }) as usize
+}
+
+/// Tokenizes and disambiguates raw text (informal colloquial mode) and writes JSON.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_analyze_text_informal(ptr: usize, len: usize) -> usize {
+    (unsafe {
+        dispatch_utf8(ptr as *const u8, len, b"{\"sentences\":[]}", |text| {
+            service::analyze_text(text, AnalysisMode::Informal)
         })
     }) as usize
 }
@@ -369,7 +393,7 @@ pub unsafe extern "C" fn kokek_analyze_text_flexible(ptr: usize, len: usize) -> 
 pub unsafe extern "C" fn kokek_root(ptr: usize, len: usize) -> usize {
     (unsafe {
         dispatch_utf8(ptr as *const u8, len, b"", |word| {
-            service::single_term(word, false, false)
+            service::single_term(word, AnalysisMode::Strict, false)
         })
     }) as usize
 }
@@ -382,7 +406,20 @@ pub unsafe extern "C" fn kokek_root(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn kokek_root_flexible(ptr: usize, len: usize) -> usize {
     (unsafe {
         dispatch_utf8(ptr as *const u8, len, b"", |word| {
-            service::single_term(word, true, false)
+            service::single_term(word, AnalysisMode::Flexible, false)
+        })
+    }) as usize
+}
+
+/// Writes the informal colloquial single-term deep search root as raw UTF-8 bytes.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_root_informal(ptr: usize, len: usize) -> usize {
+    (unsafe {
+        dispatch_utf8(ptr as *const u8, len, b"", |word| {
+            service::single_term(word, AnalysisMode::Informal, false)
         })
     }) as usize
 }
@@ -395,7 +432,7 @@ pub unsafe extern "C" fn kokek_root_flexible(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn kokek_stem(ptr: usize, len: usize) -> usize {
     (unsafe {
         dispatch_utf8(ptr as *const u8, len, b"", |word| {
-            service::single_term(word, false, true)
+            service::single_term(word, AnalysisMode::Strict, true)
         })
     }) as usize
 }
@@ -408,9 +445,31 @@ pub unsafe extern "C" fn kokek_stem(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn kokek_stem_flexible(ptr: usize, len: usize) -> usize {
     (unsafe {
         dispatch_utf8(ptr as *const u8, len, b"", |word| {
-            service::single_term(word, true, true)
+            service::single_term(word, AnalysisMode::Flexible, true)
         })
     }) as usize
+}
+
+/// Writes the informal colloquial single-term derivation-preserving stem as raw UTF-8 bytes.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_stem_informal(ptr: usize, len: usize) -> usize {
+    (unsafe {
+        dispatch_utf8(ptr as *const u8, len, b"", |word| {
+            service::single_term(word, AnalysisMode::Informal, true)
+        })
+    }) as usize
+}
+
+/// Spelling suggestions for NUL-delimited `<word>[\0<max_results>]` -> JSON `Suggestion[]`.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_suggest(ptr: usize, len: usize) -> usize {
+    (unsafe { dispatch_utf8_result(ptr as *const u8, len, b"[]", service::suggest) }) as usize
 }
 
 /// Forward morphological generation for NUL-delimited `<root>\0<pos>\0<morphemes>` -> JSON array.
@@ -591,7 +650,11 @@ pub unsafe extern "C" fn kokek_cozumle_ascii(ptr: usize, len: usize) -> usize {
 /// Same requirements as [`read_input`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kok(p: *const u8, len: usize) -> *const u8 {
-    unsafe { dispatch_utf8(p, len, b"", |w| service::single_term(w, false, false)) }
+    unsafe {
+        dispatch_utf8(p, len, b"", |w| {
+            service::single_term(w, AnalysisMode::Strict, false)
+        })
+    }
 }
 
 /// Backward-compatible Turkish alias for [`kokek_root`].
@@ -609,7 +672,11 @@ pub unsafe extern "C" fn kokek_kok(ptr: usize, len: usize) -> usize {
 /// Same requirements as [`read_input`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kok_esnek(p: *const u8, len: usize) -> *const u8 {
-    unsafe { dispatch_utf8(p, len, b"", |w| service::single_term(w, true, false)) }
+    unsafe {
+        dispatch_utf8(p, len, b"", |w| {
+            service::single_term(w, AnalysisMode::Flexible, false)
+        })
+    }
 }
 
 /// Backward-compatible Turkish alias for [`kokek_root_flexible`].
@@ -627,7 +694,11 @@ pub unsafe extern "C" fn kokek_kok_esnek(ptr: usize, len: usize) -> usize {
 /// Same requirements as [`read_input`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn govde(p: *const u8, len: usize) -> *const u8 {
-    unsafe { dispatch_utf8(p, len, b"", |w| service::single_term(w, false, true)) }
+    unsafe {
+        dispatch_utf8(p, len, b"", |w| {
+            service::single_term(w, AnalysisMode::Strict, true)
+        })
+    }
 }
 
 /// Backward-compatible Turkish alias for [`kokek_stem`].
@@ -645,7 +716,11 @@ pub unsafe extern "C" fn kokek_govde(ptr: usize, len: usize) -> usize {
 /// Same requirements as [`read_input`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn govde_esnek(p: *const u8, len: usize) -> *const u8 {
-    unsafe { dispatch_utf8(p, len, b"", |w| service::single_term(w, true, true)) }
+    unsafe {
+        dispatch_utf8(p, len, b"", |w| {
+            service::single_term(w, AnalysisMode::Flexible, true)
+        })
+    }
 }
 
 /// Backward-compatible Turkish alias for [`kokek_stem_flexible`].
@@ -665,7 +740,7 @@ pub unsafe extern "C" fn kokek_govde_esnek(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn metin(p: *const u8, len: usize) -> *const u8 {
     unsafe {
         dispatch_utf8(p, len, b"{\"sentences\":[]}", |text| {
-            service::analyze_text(text, false)
+            service::analyze_text(text, AnalysisMode::Strict)
         })
     }
 }
@@ -687,7 +762,7 @@ pub unsafe extern "C" fn kokek_metin(ptr: usize, len: usize) -> usize {
 pub unsafe extern "C" fn metin_esnek(p: *const u8, len: usize) -> *const u8 {
     unsafe {
         dispatch_utf8(p, len, b"{\"sentences\":[]}", |text| {
-            service::analyze_text(text, true)
+            service::analyze_text(text, AnalysisMode::Flexible)
         })
     }
 }
@@ -914,5 +989,101 @@ mod tests {
         }));
         assert!(poisoned.is_poisoned());
         assert_eq!(*lock_unpoisoned(&poisoned), 42);
+    }
+
+    #[test]
+    fn informal_and_suggest_abi_error_boundaries() {
+        let _guard = lock_unpoisoned(&ABI_LOCK);
+
+        // Null pointer with non-zero length through `dispatch_utf8` / `dispatch_utf8_result` for
+        // informal & suggest services -> ERR_NULL_POINTER without touching `Analyzer` (full
+        // `wasm32` `usize` shim round-trips are verified in `wasm/test_kokek.mjs`).
+        let p_inf = unsafe { dispatch_utf8(std::ptr::null(), 5, b"[]", service::analyze_informal) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_inf, result_len()), b"[]");
+        }
+
+        let p_text = unsafe {
+            dispatch_utf8(std::ptr::null(), 5, b"{\"sentences\":[]}", |text| {
+                service::analyze_text(text, AnalysisMode::Informal)
+            })
+        };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(
+                std::slice::from_raw_parts(p_text, result_len()),
+                b"{\"sentences\":[]}"
+            );
+        }
+
+        let p_root = unsafe {
+            dispatch_utf8(std::ptr::null(), 5, b"", |word| {
+                service::single_term(word, AnalysisMode::Informal, false)
+            })
+        };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_root, result_len()), b"");
+        }
+
+        let p_stem = unsafe {
+            dispatch_utf8(std::ptr::null(), 5, b"", |word| {
+                service::single_term(word, AnalysisMode::Informal, true)
+            })
+        };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_stem, result_len()), b"");
+        }
+
+        let p_sug = unsafe { dispatch_utf8_result(std::ptr::null(), 5, b"[]", service::suggest) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_sug, result_len()), b"[]");
+        }
+
+        // Invalid `max_results` and malformed payloads through `dispatch_utf8_result(..., service::suggest)`
+        // fail cleanly with `ERR_ANALYZER` before ever touching the global Analyzer.
+        for bad_payload in [
+            b"ktiap\x00abc".as_slice(),
+            b"ktiap\x00-1".as_slice(),
+            b"ktiap\x001.5".as_slice(),
+            b"ktiap\x005\x00extra".as_slice(),
+        ] {
+            let out_p = unsafe {
+                dispatch_utf8_result(
+                    bad_payload.as_ptr(),
+                    bad_payload.len(),
+                    b"[]",
+                    service::suggest,
+                )
+            };
+            assert_eq!(last_error_code(), ERR_ANALYZER);
+            unsafe {
+                assert_eq!(std::slice::from_raw_parts(out_p, result_len()), b"[]");
+            }
+            assert!(last_error_len() > 0);
+        }
+
+        // Invalid UTF-8 and oversized length for `suggest` dispatch.
+        let bad_utf8 = [0xffu8, 0xfeu8];
+        let _ = unsafe {
+            dispatch_utf8_result(bad_utf8.as_ptr(), bad_utf8.len(), b"[]", service::suggest)
+        };
+        assert_eq!(last_error_code(), ERR_INVALID_UTF8);
+
+        let byte = b'a';
+        let _ = unsafe {
+            dispatch_utf8_result(
+                &raw const byte,
+                MAX_INPUT_BYTES + 1,
+                b"[]",
+                service::suggest,
+            )
+        };
+        assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
+        clear_error();
+        assert_eq!(last_error_code(), ERR_NONE);
     }
 }

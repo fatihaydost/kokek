@@ -237,6 +237,7 @@ def test_pep561_tip_bildirimleri():
     assert {
         "Analysis",
         "Span",
+        "Suggestion",
         "Token",
         "Analyzer",
         "tokenize",
@@ -247,6 +248,7 @@ def test_pep561_tip_bildirimleri():
         "Analiz",
         "Parca",
         "Kelime",
+        "Oneri",
         "Cozumleyici",
         "parcalar",
         "cumleler",
@@ -255,6 +257,14 @@ def test_pep561_tip_bildirimleri():
     assert "fallback_root" in kokek.__all__
     assert "yedek_arama_koku" in kokek.__all__
     assert "syllabify" in kokek.__all__
+    assert "Suggestion" in kokek.__all__
+    assert "Oneri" in kokek.__all__
+
+    oneri_sinif = next(
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Suggestion"
+    )
+    oneri_uyeler = {d.name for d in oneri_sinif.body if isinstance(d, ast.FunctionDef)}
+    assert {"word", "kelime", "distance", "mesafe", "__repr__"} <= oneri_uyeler
 
     analiz_sinif = next(
         d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Analysis"
@@ -306,6 +316,8 @@ def test_pep561_tip_bildirimleri():
         "syllabify",
         "split_compound",
         "restore_diacritics",
+        "suggest",
+        "oner",
         "kok_sayisi",
         "sozluk_ekle",
         "sozluk_sifirla",
@@ -616,3 +628,146 @@ def test_v03_error_mapping_value_errors():
     expect_value_error(lambda: c.attach("kitap", "NoSuchSuffix"))
     expect_value_error(lambda: c.attach("kitap", "Loc", apostrophe="maybe"))
     expect_value_error(lambda: c.attach("kitap", "Loc", pos="NoSuchPos"))
+
+
+def test_v03_informal_mode():
+    strict = kokek.Analyzer()
+    flex = kokek.Analyzer(mode="flexible")
+    inf = kokek.Analyzer(mode="informal")
+    assert inf.mode == "informal"
+
+    # Strict & Flexible isolation
+    for w in ("yapcam", "geliyom", "çooook", "tmm", "deil"):
+        assert strict.analyze(w) == []
+        assert flex.analyze(w) == []
+        assert inf.analyze(w) != []
+        assert strict.analyze(w, mode="informal") != []
+        assert strict.cozumle(w, mode="informal") != []
+    assert not any(a.root == "git" and a.pos == "Verb" for a in strict.analyze("gidicem"))
+    assert not any(a.root == "selam" for a in strict.analyze("slm"))
+
+    assert any(a.root == "git" and a.pos == "Verb" for a in inf.analyze("gidicem"))
+    assert any(a.root == "gel" and a.pos == "Verb" for a in inf.analyze("geliyom"))
+    assert any(a.root == "çok" for a in inf.analyze("çooook"))
+    assert any(a.root == "şey" for a in inf.analyze("herşey"))
+    assert any(a.root == "selam" for a in inf.analyze("slm"))
+
+    # Formal homograph & protected social-media token preservation
+    assert any(a.root == "kitap" and a.pos == "Noun" for a in inf.analyze("kitap"))
+    assert any(a.root == "git" and a.pos == "Verb" for a in inf.analyze("giderim"))
+    assert inf.analyze("#gidicem") == []
+    assert inf.analyze("@kullanici") == []
+    assert inf.root("#gidicem") is None
+    assert inf.stem("@kullanici") is None
+
+    # root / stem / search_roots / search_stems with mode="informal"
+    assert strict.root("gidicem", mode="informal") == "git"
+    assert strict.stem("geliyom", mode="informal") == "gel"
+    assert inf.root("çooook") == "çok"
+    assert inf.stem("slm") == "selam"
+    assert strict.search_roots("herşey çok güzeeeel olcak", mode="informal") == [
+        "her",
+        "şey",
+        "çok",
+        "güzel",
+        "ol",
+    ]
+    assert strict.search_stems("teşekküüürler, herşey güzeeeel olcak", mode="informal") == [
+        "teşekkür",
+        "her",
+        "şey",
+        "güzel",
+        "ol",
+    ]
+
+    # analyze_text (multi-word expansion + char offset bounds + UD lemma/UPOS)
+    text = "Herşey çok güzeeeel olcak #gidicem @kullanici!"
+    sents = strict.analyze_text(text, mode="informal")
+    assert len(sents) == 1
+    toks = sents[0]
+    assert [t.text for t in toks] == ["Her", "şey", "çok", "güzeeeel", "olcak", "#gidicem", "@kullanici", "!"]
+    assert toks[0].root == "her"
+    assert toks[1].root == "şey"
+    assert (toks[0].start, toks[0].end) == (toks[1].start, toks[1].end)
+    assert text[toks[0].start : toks[0].end] == "Herşey"
+    assert toks[3].root == "güzel"
+    assert toks[4].root == "ol" and toks[4].upos == "VERB"
+    assert toks[5].kind == "address" and toks[5].analysis is None
+    assert toks[6].kind == "address" and toks[6].analysis is None
+    for t in toks:
+        assert 0 <= t.start <= t.end <= len(text)
+
+    # Informal surface restoration
+    assert inf.restore_diacritics("Herşey çok güzeeeel olcak!") == "Her şey çok güzel olacak!"
+    assert inf.restore_diacritics("Elektrik direği devrildi.") == "Elektrik direği devrildi."
+
+
+def test_v03_suggest():
+    assert kokek.Oneri is kokek.Suggestion
+
+    # Valid word fast path (`distance == 0.0`) + Suggestion/Oneri fields & repr
+    ok = c.suggest("kitap")
+    assert len(ok) == 1
+    assert isinstance(ok[0], kokek.Suggestion)
+    assert ok[0].word == ok[0].kelime == "kitap"
+    assert ok[0].distance == ok[0].mesafe == 0.0
+    assert "kitap" in repr(ok[0])
+
+    # Diacritic restoration
+    goz = c.suggest("gozlugum")
+    assert goz[0].word == "gözlüğüm" and 0.0 < goz[0].distance <= 0.75
+    ist = c.suggest("Istanbul'dan")
+    assert ist[0].word == "İstanbul'dan"
+
+    # 1-edit (transposition, deletion, insertion)
+    assert c.suggest("ktiap")[0].word == "kitap"
+    assert c.suggest("bilgisayr")[0].word == "bilgisayar"
+    assert c.suggest("kitapp")[0].word == "kitap"
+
+    # Q-keyboard neighbor
+    assert c.suggest("türkiyr")[0].word == "türkiye"
+    assert c.suggest("geluyprum")[0].word == "geliyorum"
+
+    # 2-edit
+    assert c.suggest("ögretmn")[0].word == "öğretmen"
+    kitab = c.suggest("kıtab", 5)
+    assert any(s.word == "kitap" for s in kitab[:2])
+
+    # Casing & apostrophe preservation
+    assert c.suggest("Kitablar")[0].word == "Kitaplar"
+    assert c.suggest("TURKIYR")[0].word == "TÜRKİYE"
+    ank = c.suggest("Ankra'dan", 5)
+    assert any(s.word == "Ankara'dan" for s in ank[:2])
+    assert c.suggest("1923'ta")[0].word == "1923'te"
+
+    # Turkish alias `oner()` & `max_results` bounds
+    oner_res = c.oner("ktiap", 3)
+    assert len(oner_res) <= 3 and oner_res[0].kelime == "kitap"
+    assert c.suggest("ktiap", 0) == []
+    assert c.oner("kitap", 0) == []
+    assert c.suggest("") == []
+    assert c.suggest("...") == []
+
+    # Custom overlay dictionary suggestions
+    ozel = kokek.Analyzer(dictionary="Togg [P:Prop]\nfintek")
+    assert ozel.suggest("Togg")[0].distance == 0.0
+    assert ozel.suggest("Toggg")[0].word == "Togg"
+    assert ozel.suggest("fintke")[0].word == "fintek"
+    assert ozel.suggest("finteklrden")[0].word == "finteklerden"
+
+    # Multithreaded GIL-release safety
+    results: list[tuple[str, str]] = []
+    lock = threading.Lock()
+
+    def worker():
+        s1 = c.suggest("ktiap", 5)[0].word
+        s2 = c.oner("gozlugum", 5)[0].kelime
+        with lock:
+            results.append((s1, s2))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [("kitap", "gözlüğüm")] * 8

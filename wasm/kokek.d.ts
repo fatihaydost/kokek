@@ -1,10 +1,27 @@
 /**
  * TypeScript type declarations for kokek WebAssembly ES module.
- * Primary API is English (`Analyzer`, `load`, `Analysis`, `Token`, `Sentence`, `TextResult`);
- * all Turkish names (`Cozumleyici`, `yukle`, `Analiz`, `Parca`, `Cumle`, `MetinSonucu`) are
- * preserved as 100% backward-compatible aliases.
+ * Primary API is English (`Analyzer`, `load`, `Analysis`, `Token`, `Sentence`, `TextResult`,
+ * `Suggestion`, `AnalysisMode`); all Turkish names (`Cozumleyici`, `yukle`, `Analiz`, `Parca`,
+ * `Cumle`, `MetinSonucu`, `Oneri`) are preserved as 100% backward-compatible aliases.
  * License: MIT OR Apache-2.0
  */
+
+/** Orthographic analysis mode for single-word, batch, and text analysis. */
+export type AnalysisMode = "strict" | "flexible" | "informal";
+
+/** A single spelling suggestion returned by `Analyzer.suggest` / `Cozumleyici.oner`. */
+export interface Suggestion {
+  /** Suggested Turkish word preserving input casing and apostrophe style. */
+  readonly word: string;
+  /** Non-enumerable Turkish alias for `word`. */
+  readonly kelime: string;
+  /** Weighted Damerau-Levenshtein edit distance (`0` for valid words). */
+  readonly distance: number;
+  /** Non-enumerable Turkish alias for `distance`. */
+  readonly mesafe: number;
+}
+
+export type Oneri = Suggestion;
 
 /** Canonical English lexical part-of-speech tags (14 variants). */
 export type PosTag =
@@ -133,13 +150,25 @@ export interface TextResult {
 
 export type MetinSonucu = TextResult;
 
-/** Options for text and batch analysis (`boolean` is also accepted as shorthand for `flexible`). */
-export interface TextOptions {
+/** Analysis mode flag options shared with `roots()` / `stems()` (excludes `mode` which selects search mode there). */
+export interface AnalysisFlagOptions {
+  /** Explicit orthographic analysis mode (`"strict"`, `"flexible"`, or `"informal"`). */
+  readonly analysisMode?: AnalysisMode;
   /** Tolerates ASCII/keyboard-folded Turkish input (`default: false`). */
   readonly flexible?: boolean;
   readonly esnek?: boolean;
+  /** Enables colloquial/social-media Turkish normalization (`default: false`). */
+  readonly informal?: boolean;
+  readonly gunluk?: boolean;
 }
 
+/** Options for word, text, and batch analysis (`boolean` is also accepted as shorthand for `flexible`). */
+export interface TextOptions extends AnalysisFlagOptions {
+  /** Orthographic analysis mode (`"strict"`, `"flexible"`, or `"informal"`). */
+  readonly mode?: AnalysisMode;
+}
+
+export type AnalysisOptions = TextOptions;
 export type MetinSecenekleri = TextOptions;
 
 /** Apostrophe insertion policy for `Analyzer.attach` / `Cozumleyici.ekle`. */
@@ -188,7 +217,7 @@ export type StemSearchMode =
 export type GovdeAramaKipi = StemSearchMode;
 
 /** Single-object options for `Analyzer.roots` / `Cozumleyici.kokler`. */
-export interface RootsOptions extends TextOptions {
+export interface RootsOptions extends AnalysisFlagOptions {
   readonly mode?: SearchMode;
   readonly kip?: SearchMode;
 }
@@ -196,7 +225,7 @@ export interface RootsOptions extends TextOptions {
 export type KoklerSecenekleri = RootsOptions;
 
 /** Single-object options for `Analyzer.stems` / `Cozumleyici.govdeler`. */
-export interface StemsOptions extends TextOptions {
+export interface StemsOptions extends AnalysisFlagOptions {
   readonly mode?: StemSearchMode;
   readonly kip?: StemSearchMode;
 }
@@ -231,11 +260,14 @@ export declare class Analyzer {
   resetDictionary(): number;
   sozlukSifirla(): number;
 
-  analyze(word: string): Analysis[];
-  cozumle(kelime: string): Analiz[];
+  analyze(word: string, options?: TextOptions | boolean): Analysis[];
+  cozumle(kelime: string, secenekler?: MetinSecenekleri | boolean): Analiz[];
 
   analyzeAscii(word: string): Analysis[];
   cozumleAscii(kelime: string): Analiz[];
+
+  analyzeInformal(word: string): Analysis[];
+  cozumleGunluk(kelime: string): Analiz[];
 
   analyzeBatch(words: Iterable<string>, options?: TextOptions | boolean): Analysis[][];
   cozumleToplu(kelimeler: Iterable<string>, secenekler?: MetinSecenekleri | boolean): Analiz[][];
@@ -252,6 +284,10 @@ export declare class Analyzer {
 
   stem(word: string, options?: TextOptions | boolean): string | null;
   govde(kelime: string, secenekler?: MetinSecenekleri | boolean): string | null;
+
+  /** Returns up to `maxResults` ranked spelling suggestions (`suggest("ktiap")` -> `[{ word: "kitap", distance: 0.8 }, ...]`). */
+  suggest(word: string, maxResults?: number): Suggestion[];
+  oner(kelime: string, azami?: number): Oneri[];
 
   /** Forward morphological generation (`generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"])` -> `["kitaplarımızdan"]`). */
   generate(

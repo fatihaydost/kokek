@@ -7,15 +7,16 @@ HEDEF_DIZIN="${CARGO_TARGET_DIR:-target}"
 WASM_DOSYASI="$HEDEF_DIZIN/wasm32-unknown-unknown/wasm-release/kokek_wasm.wasm"
 SLIM_MAX_BAYT=2200000
 
-# wasm-ld'nin özel 'name' bölümünü soyarak fazladan ~64 KB hata ayıklama metnini kaldır.
-STRIP_FLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=--strip-all"
+# wasm-ld'nin özel 'name' bölümünü soy, relocation LEB128 dolgularını sıkıştır ve
+# tüm bağımlılık grafiğinde opt-level=z + fat LTO uygulayarak en küçük WASM ikilisini üret.
+STRIP_FLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=--strip-all -C link-arg=--compress-relocations -C panic=abort -C opt-level=z -C codegen-units=1 -C lto=fat"
 
 # 1. Tam-eşlik WASM (6 sözlük + tam secim.kkm1)
 RUSTFLAGS="$STRIP_FLAGS" cargo build -p kokek-wasm --profile wasm-release --target wasm32-unknown-unknown
 cp "$WASM_DOSYASI" demo/kokek_wasm.wasm
 cp "$WASM_DOSYASI" wasm/kokek_wasm.wasm
 
-# 2. Slim WASM (5 doğrulanmış sözlük + |w| >= 1.30 budamalı secim_slim.kkm1)
+# 2. Slim WASM (5 doğrulanmış sözlük + |w| >= 1.45 budamalı secim_slim.kkm1)
 RUSTFLAGS="$STRIP_FLAGS" cargo build -p kokek-wasm --features slim --profile wasm-release --target wasm32-unknown-unknown
 cp "$WASM_DOSYASI" wasm/kokek_wasm_slim.wasm
 

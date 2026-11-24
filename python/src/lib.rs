@@ -10,7 +10,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use kokek_cekirdek::{
     Analysis as CoreAnalysis, AnalysisMode, Analyzer as CoreAnalyzer, AnalyzerBuilder,
     ApostrophePolicy, ByteCharCursor, KokekError, MorphemeId, Pos, PronounKind, SpanKind,
-    SuffixSpec, UdFeats, fallback_root as core_fallback_root, sentence_spans,
+    SuffixSpec, Suggestion as CoreSuggestion, UdFeats, fallback_root as core_fallback_root,
     sentences as core_sentences, syllabify as core_syllabify,
     syllabify_strict as core_syllabify_strict, tokenize as core_tokenize,
 };
@@ -390,6 +390,38 @@ py_tr_methods! {
     }
 }
 
+#[pyclass(frozen, module = "kokek")]
+#[derive(Clone)]
+struct Suggestion {
+    #[pyo3(get)]
+    word: String,
+    #[pyo3(get)]
+    distance: f32,
+}
+
+py_tr_methods! {
+    impl Suggestion {
+        getters {
+            kelime: &str = |s| &s.word;
+            mesafe: f32 = |s| s.distance;
+        }
+        methods {
+            fn __repr__(&self) -> String {
+                format!("Suggestion({:?}, distance={})", self.word, self.distance)
+            }
+        }
+    }
+}
+
+impl From<CoreSuggestion> for Suggestion {
+    fn from(s: CoreSuggestion) -> Self {
+        Self {
+            word: s.word,
+            distance: s.distance,
+        }
+    }
+}
+
 fn tokenize_spans(text: &str) -> Vec<Span> {
     let mut cursor = ByteCharCursor::new(text);
     core_tokenize(text)
@@ -510,29 +542,34 @@ impl Analyzer {
 
     fn analyze_text_inner(active: &CoreAnalyzer, text: &str) -> Vec<Vec<Token>> {
         let mut cursor = ByteCharCursor::new(text);
-        sentence_spans(text)
+        let mut prev_span: Option<(usize, usize, usize, usize)> = None;
+        active
+            .analyze_text(text)
             .into_iter()
-            .map(|(_sentence, spans)| {
-                let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
-                let readings = active.disambiguate_full(&surfaces);
-                spans
-                    .into_iter()
-                    .zip(readings)
-                    .map(|(span, reading)| {
-                        let start = cursor.byte_to_char(span.start);
-                        let end = cursor.byte_to_char(span.end);
-                        let analysis = reading.analysis.map(Analysis::from);
+            .map(|sent| {
+                sent.into_iter()
+                    .map(|tok| {
+                        let (start, end) = match prev_span {
+                            Some((bs, be, cs, ce)) if bs == tok.start && be == tok.end => (cs, ce),
+                            _ => {
+                                let cs = cursor.byte_to_char(tok.start);
+                                let ce = cursor.byte_to_char(tok.end);
+                                prev_span = Some((tok.start, tok.end, cs, ce));
+                                (cs, ce)
+                            }
+                        };
+                        let analysis = tok.analysis.map(Analysis::from);
                         let root = analysis.as_ref().map(|a| a.root.clone());
                         let stem = analysis.as_ref().map(|a| a.stem.clone());
                         Token {
-                            text: span.text.to_string(),
+                            text: tok.text,
                             start,
                             end,
-                            kind: span.kind,
+                            kind: tok.kind,
                             root,
                             stem,
-                            lemma: reading.lemma.map(|l| l.root),
-                            upos: reading.upos.as_str(),
+                            lemma: tok.lemma,
+                            upos: tok.upos.as_str(),
                             analysis,
                         }
                     })
@@ -663,8 +700,9 @@ py_tr_methods! {
             })
         }
 
-        fn cozumle(&self, py: Python<'_>, kelime: &str) -> PyResult<Vec<Analysis>> {
-            self.analyze(py, kelime, None)
+        #[pyo3(signature = (kelime, *, mode = None))]
+        fn cozumle(&self, py: Python<'_>, kelime: &str, mode: Option<&str>) -> PyResult<Vec<Analysis>> {
+            self.analyze(py, kelime, mode)
         }
 
         fn analyze_ascii(&self, py: Python<'_>, word: &str) -> PyResult<Vec<Analysis>> {
@@ -844,6 +882,33 @@ py_tr_methods! {
         fn restore_diacritics(&self, py: Python<'_>, text: &str) -> PyResult<String> {
             py.detach(|| Ok(self.read_inner()?.restore_diacritics(text)))
         }
+
+        #[pyo3(signature = (word, max_results = 5))]
+        fn suggest(
+            &self,
+            py: Python<'_>,
+            word: &str,
+            max_results: usize,
+        ) -> PyResult<Vec<Suggestion>> {
+            py.detach(|| {
+                let ic = self.read_inner()?;
+                Ok(ic
+                    .suggest(word, max_results)
+                    .into_iter()
+                    .map(Suggestion::from)
+                    .collect())
+            })
+        }
+
+        #[pyo3(signature = (kelime, azami = 5))]
+        fn oner(
+            &self,
+            py: Python<'_>,
+            kelime: &str,
+            azami: usize,
+        ) -> PyResult<Vec<Suggestion>> {
+            self.suggest(py, kelime, azami)
+        }
         }
     }
 }
@@ -854,10 +919,12 @@ fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Analysis>()?;
     m.add_class::<Token>()?;
     m.add_class::<Span>()?;
+    m.add_class::<Suggestion>()?;
     m.add("Cozumleyici", m.getattr("Analyzer")?)?;
     m.add("Analiz", m.getattr("Analysis")?)?;
     m.add("Kelime", m.getattr("Token")?)?;
     m.add("Parca", m.getattr("Span")?)?;
+    m.add("Oneri", m.getattr("Suggestion")?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(parcalar, m)?)?;
     m.add_function(wrap_pyfunction!(sentences, m)?)?;
