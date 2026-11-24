@@ -1,6 +1,6 @@
 # kokek sürekli entegrasyon iş akışı:
-# Rust çalışma alanı (biçim, clippy, sıfır bağımlılık, testler, Tantivy),
-# WebAssembly (WASM/Node) ve Python (PyO3) kanallarını paralel doğrular.
+# Rust çalışma alanı (biçim, clippy, rustdoc, ikili doğrulama, sıfır bağımlılık, testler, Tantivy),
+# WebAssembly (WASM/Node), Python (PyO3) ve Miri (WASM C ABI bellek güvenliği) kanallarını paralel doğrular.
 name: Sürekli Entegrasyon (CI)
 
 "on":
@@ -43,8 +43,13 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --workspace --all-targets --features ud -- -D warnings
           cargo clippy -p kokek-core -p kokek-train --all-targets --all-features -- -D warnings
-          cargo clippy -p kokek-core --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-core -p kokek-compiler -p kokek-tantivy -p kokek-wasm --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
           cargo clippy -p kokek-core --lib --features ud -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Belge üretimini denetle (rustdoc)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
 
       - name: kokek-core sıfır çalışma zamanı bağımlılığını doğrula
         run: |
@@ -52,6 +57,19 @@ jobs:
           deps="$(cargo tree -p kokek-core --edges normal --depth 1)"
           printf '%s\n' "$deps"
           test "$(printf '%s\n' "$deps" | wc -l)" -eq 1
+
+      - name: Derlenmiş ikili varlıkları doğrula (SHA-256 ve kokek-compiler verify)
+        run: |
+          set -euo pipefail
+          sha256sum -c data/BINARY.sha256
+          sha256sum -c data/MODELLER.sha256
+          cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon.kkl1
+          cargo run --release -p kokek-compiler -- verify --kkm1 data/secim.kkm1 --kind analysis --verify-accuracy data/secim.bin
+          cargo run --release -p kokek-compiler -- verify --kkm1 data/lemma.kkm1 --kind lemma --verify-accuracy data/lemma.bin
+          cargo run --release -p kokek-compiler -- verify --kkm1 data/upos.kkm1 --kind upos --verify-accuracy data/upos.bin
+
+      - name: kokek-compiler testlerini çalıştır (gerçek veri roundtrip dahil)
+        run: cargo test -p kokek-compiler
 
       - name: Çalışma alanı testlerini çalıştır (varsayılan izin verici kip)
         run: cargo test --workspace
@@ -144,3 +162,23 @@ jobs:
 
       - name: Test dosyası tiplerini denetle
         run: mypy python/tests/test_kokek.py
+
+  miri:
+    name: Bellek Güvenliği (Miri — WASM C ABI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Kaynak kodunu indir
+        uses: actions/checkout@v4
+
+      - name: Gecelik Rust araç zincirini ve Miri bileşenini kur
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: Cargo bağımlılıklarını önbellekle
+        uses: Swatinem/rust-cache@v2
+
+      - name: WASM C ABI testlerini Miri ile doğrula
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo +nightly miri test -p kokek-wasm --lib abi::tests
