@@ -14,3 +14,6 @@ makale/*.blg
 makale/*.aux
 makale/*.out
 makale/*.bbl
+
+# Telifli kaynak PDF'ler (vault'tan taşındı, 20.11)
+makale/kaynaklar-pdf/
