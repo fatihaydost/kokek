@@ -15,6 +15,7 @@ categories = ["text-processing", "algorithms"]
 include = [
     "src/**",
     "examples/hiz.rs",
+    "examples/bench_v03.rs",
     "examples/bolut.rs",
     "examples/cumle.rs",
     "examples/upos_cikti.rs",

@@ -7,6 +7,8 @@
 //!
 //! All offsets, derivation bits, and pattern IDs are verified and flattened at compile time.
 
+use crate::phonology::{pattern_first_class, pattern_min_bytes};
+
 use super::guards::GuardId;
 use super::state::{Durum, EkId, MorphemeId, STATE_COUNT};
 
@@ -48,13 +50,19 @@ impl StateMeta {
 }
 
 /// Compact static morphotactic transition edge (8 bytes exact on both wasm32 and 64-bit native).
+///
+/// Packs precomputed first-emitted-character classes (`first_class[0]` after consonant,
+/// `first_class[1]` after vowel) and minimum realized byte lengths (`min_len`: low nibble cons,
+/// high nibble vowel) directly into the 8-byte edge.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Edge {
-    pub(crate) pattern_id: u16,
+    pub(crate) pattern_id: u8,
     pub(crate) guard: GuardId,
     pub(crate) morpheme: EkId,
     pub(crate) next: Durum,
     pub(crate) flags: u8,
+    pub(crate) first_class: [u8; 2],
+    pub(crate) min_len: u8,
 }
 
 impl Edge {
@@ -64,6 +72,8 @@ impl Edge {
         morpheme: Zero,
         next: Kok,
         flags: 0,
+        first_class: [0, 0],
+        min_len: 0,
     };
 
     #[inline(always)]
@@ -82,6 +92,11 @@ impl Edge {
     }
 
     #[inline(always)]
+    pub(crate) const fn min_bytes(self, after_vowel_idx: usize) -> usize {
+        ((self.min_len >> (after_vowel_idx * 4)) & 0x0F) as usize
+    }
+
+    #[inline(always)]
     pub(crate) const fn pattern(self) -> &'static str {
         PATTERNS[self.pattern_id as usize]
     }
@@ -91,7 +106,7 @@ const _: () = assert!(std::mem::size_of::<StateMeta>() == 4);
 const _: () = assert!(std::mem::size_of::<Edge>() == 8);
 
 /// Pattern ID for the empty (zero-surface) pattern `""`.
-pub(crate) const PAT_EMPTY: u16 = 0;
+pub(crate) const PAT_EMPTY: u8 = 0;
 
 /// Deduplicated sorted archiphoneme pattern strings (`PATTERNS[0] == ""`).
 pub(crate) const PATTERNS: [&str; 222] = [
@@ -132,18 +147,19 @@ const fn const_str_eq(a: &str, b: &str) -> bool {
     true
 }
 
-const fn pat(s: &str) -> u16 {
+const fn pat(s: &str) -> u8 {
     let mut i = 0;
     while i < PATTERNS.len() {
         if const_str_eq(PATTERNS[i], s) {
-            return i as u16;
+            assert!(i <= u8::MAX as usize, "pattern_id exceeds u8");
+            return i as u8;
         }
         i += 1;
     }
     panic!("pattern missing from PATTERNS table")
 }
 
-const PAT_T: u16 = pat("t");
+const PAT_T: u8 = pat("t");
 
 const fn e(morpheme: EkId, pattern: &str, next: Durum) -> Edge {
     Edge {
@@ -152,6 +168,8 @@ const fn e(morpheme: EkId, pattern: &str, next: Durum) -> Edge {
         morpheme,
         next,
         flags: 0,
+        first_class: [0, 0],
+        min_len: 0,
     }
 }
 
@@ -162,6 +180,8 @@ const fn eg(morpheme: EkId, pattern: &str, next: Durum, guard: GuardId) -> Edge 
         morpheme,
         next,
         flags: 0,
+        first_class: [0, 0],
+        min_len: 0,
     }
 }
 
@@ -172,6 +192,8 @@ const fn et(morpheme: EkId, pattern: &str, next: Durum, guard: GuardId) -> Edge 
         morpheme,
         next,
         flags: EDGE_ANALYZE_REQUIRES_TAIL,
+        first_class: [0, 0],
+        min_len: 0,
     }
 }
 
@@ -186,6 +208,15 @@ const fn finalize_edge(src: Durum, mut edge: Edge) -> Edge {
     if matches!(edge.morpheme, Caus) && edge.pattern_id == PAT_T {
         edge.flags |= EDGE_CAUS_T;
     }
+    let kalip = PATTERNS[edge.pattern_id as usize];
+    let req_tail = (edge.flags & EDGE_ANALYZE_REQUIRES_TAIL) != 0;
+    edge.first_class = [
+        pattern_first_class(kalip, false, req_tail),
+        pattern_first_class(kalip, true, req_tail),
+    ];
+    let min_cons = pattern_min_bytes(kalip, false);
+    let min_vowel = pattern_min_bytes(kalip, true);
+    edge.min_len = (min_vowel << 4) | (min_cons & 0x0F);
     edge
 }
 
@@ -1491,24 +1522,34 @@ const fn count_total_edges() -> usize {
 /// Exact flattened CSR transition count computed at compile time.
 pub(crate) const TOTAL_EDGES: usize = count_total_edges();
 
-const fn build_csr() -> ([StateMeta; STATE_COUNT], [Edge; TOTAL_EDGES]) {
+const fn build_csr() -> (
+    [StateMeta; STATE_COUNT],
+    [Edge; TOTAL_EDGES],
+    [[u32; 2]; STATE_COUNT],
+) {
     let mut states = [StateMeta {
         start: 0,
         len: 0,
         flags: 0,
     }; STATE_COUNT];
     let mut edges = [Edge::DUMMY; TOTAL_EDGES];
+    let mut masks = [[0u32; 2]; STATE_COUNT];
     let mut cursor = 0usize;
     let mut s = 0usize;
     while s < STATE_COUNT {
         let (st, chunks) = STATE_SPEC[s];
         let start = cursor;
+        let mut m0 = 0u32;
+        let mut m1 = 0u32;
         let mut c = 0usize;
         while c < chunks.len() {
             let chunk = chunks[c];
             let mut i = 0usize;
             while i < chunk.len() {
-                edges[cursor] = finalize_edge(st, chunk[i]);
+                let edge = finalize_edge(st, chunk[i]);
+                m0 |= 1u32 << edge.first_class[0];
+                m1 |= 1u32 << edge.first_class[1];
+                edges[cursor] = edge;
                 cursor += 1;
                 i += 1;
             }
@@ -1516,25 +1557,86 @@ const fn build_csr() -> ([StateMeta; STATE_COUNT], [Edge; TOTAL_EDGES]) {
         }
         let len = cursor - start;
         assert!(start <= u16::MAX as usize, "CSR start overflow");
-        assert!(len <= u8::MAX as usize, "CSR len overflow");
+        assert!(len <= 64, "state edge count exceeds u64 bitset");
         states[s] = StateMeta {
             start: start as u16,
             len: len as u8,
             flags: state_flags(st),
         };
+        masks[s] = [m0, m1];
         s += 1;
     }
     assert!(cursor == TOTAL_EDGES, "CSR edge count mismatch");
-    (states, edges)
+    (states, edges, masks)
 }
 
-const CSR: ([StateMeta; STATE_COUNT], [Edge; TOTAL_EDGES]) = build_csr();
+const CSR: (
+    [StateMeta; STATE_COUNT],
+    [Edge; TOTAL_EDGES],
+    [[u32; 2]; STATE_COUNT],
+) = build_csr();
 
 /// Per-state CSR metadata array in `.rodata` (`129 × 4 = 516` bytes).
 pub(crate) const STATES: [StateMeta; STATE_COUNT] = CSR.0;
 
 /// Flattened static CSR transition array in `.rodata` (`TOTAL_EDGES × 8` bytes).
 pub(crate) const TRANSITIONS: [Edge; TOTAL_EDGES] = CSR.1;
+
+/// Per-state union bitmask of outgoing edge first-character classes (`[after_cons, after_vowel]`).
+pub(crate) const STATE_CLASS_MASK: [[u32; 2]; STATE_COUNT] = CSR.2;
+
+const fn count_class_slots() -> usize {
+    let mut total = 0usize;
+    let mut s = 0usize;
+    while s < STATE_COUNT {
+        total += STATE_CLASS_MASK[s][0].count_ones() as usize;
+        total += STATE_CLASS_MASK[s][1].count_ones() as usize;
+        s += 1;
+    }
+    total
+}
+
+const TOTAL_CLASS_SLOTS: usize = count_class_slots();
+
+const fn build_class_index() -> ([[u16; 2]; STATE_COUNT], [u64; TOTAL_CLASS_SLOTS]) {
+    let mut offsets = [[0u16; 2]; STATE_COUNT];
+    let mut packed = [0u64; TOTAL_CLASS_SLOTS];
+    let mut cursor = 0usize;
+    let mut s = 0usize;
+    while s < STATE_COUNT {
+        let meta = STATES[s];
+        let start = meta.start as usize;
+        let len = meta.len as usize;
+        let mut v = 0usize;
+        while v < 2 {
+            offsets[s][v] = cursor as u16;
+            let mask = STATE_CLASS_MASK[s][v];
+            let mut m = mask;
+            while m != 0 {
+                let cls = m.trailing_zeros() as u8;
+                m &= m - 1;
+                let mut bits = 0u64;
+                let mut i = 0usize;
+                while i < len {
+                    if TRANSITIONS[start + i].first_class[v] == cls {
+                        bits |= 1u64 << i;
+                    }
+                    i += 1;
+                }
+                packed[cursor] = bits;
+                cursor += 1;
+            }
+            v += 1;
+        }
+        s += 1;
+    }
+    assert!(cursor == TOTAL_CLASS_SLOTS, "packed class slot mismatch");
+    (offsets, packed)
+}
+
+const CLASS_INDEX: ([[u16; 2]; STATE_COUNT], [u64; TOTAL_CLASS_SLOTS]) = build_class_index();
+const STATE_CLASS_OFFSET: [[u16; 2]; STATE_COUNT] = CLASS_INDEX.0;
+const PACKED_CLASS_EDGES: [u64; TOTAL_CLASS_SLOTS] = CLASS_INDEX.1;
 
 /// Returns the static `.rodata` transition slice for state `d` (zero allocations).
 #[inline(always)]
@@ -1548,4 +1650,25 @@ pub(crate) fn state_edges(d: Durum) -> &'static [Edge] {
 #[inline(always)]
 pub(crate) const fn state_meta(d: Durum) -> StateMeta {
     STATES[d.as_usize()]
+}
+
+/// Returns a `u64` bitmask of edge indices in `state_edges(d)` whose first-character class is
+/// allowed by `allowed`, preserving exact ascending edge order via `trailing_zeros()`.
+#[inline(always)]
+pub(crate) fn state_active_edges(d: Durum, after_vowel_idx: usize, allowed: u32) -> u64 {
+    let s = d.as_usize();
+    let state_mask = STATE_CLASS_MASK[s][after_vowel_idx];
+    let mut hit = state_mask & allowed;
+    if hit == 0 {
+        return 0;
+    }
+    let base = STATE_CLASS_OFFSET[s][after_vowel_idx] as usize;
+    let mut active = 0u64;
+    while hit != 0 {
+        let cls = hit.trailing_zeros();
+        hit &= hit - 1;
+        let rank = (state_mask & ((1u32 << cls) - 1)).count_ones() as usize;
+        active |= PACKED_CLASS_EDGES[base + rank];
+    }
+    active
 }

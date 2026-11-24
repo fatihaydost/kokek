@@ -2,26 +2,112 @@
 
 use std::borrow::Cow;
 
-/// Türkçe küçük harfe çevirir (I → ı, İ → i); şapkaları korur. Harf sayısı değişmez.
-pub fn kucult(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'I' => 'ı',
-            'İ' => 'i',
-            c => c.to_lowercase().next().unwrap_or(c),
-        })
-        .collect()
+#[inline]
+fn needs_kucult(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        let x = b[i];
+        if x < 0x80 {
+            if x.is_ascii_uppercase() {
+                return true;
+            }
+            i += 1;
+        } else if i + 1 < b.len()
+            && matches!(
+                (x, b[i + 1]),
+                (0xC3, 0xA7 | 0xB6 | 0xBC | 0xA2 | 0xAE | 0xBB)
+                    | (0xC4, 0x9F | 0xB1)
+                    | (0xC5, 0x9F)
+            )
+        {
+            i += 2;
+        } else {
+            return true;
+        }
+    }
+    false
 }
 
+#[inline(always)]
+fn kucult_harf(c: char) -> char {
+    match c {
+        'a'..='z' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'â' | 'î' | 'û' => c,
+        'I' => 'ı',
+        'İ' => 'i',
+        'A'..='Z' => (c as u8 + 32) as char,
+        'Ç' => 'ç',
+        'Ğ' => 'ğ',
+        'Ö' => 'ö',
+        'Ş' => 'ş',
+        'Ü' => 'ü',
+        'Â' => 'â',
+        'Î' => 'î',
+        'Û' => 'û',
+        _ if c.is_ascii() => c,
+        _ => c.to_lowercase().next().unwrap_or(c),
+    }
+}
+
+/// Öbek ayırmadan Türkçe küçük harfe çevirir (zaten küçük harfliyse ödünç verir).
+#[inline]
+pub(crate) fn kucult_cow(s: &str) -> Cow<'_, str> {
+    if !needs_kucult(s) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        out.push(kucult_harf(c));
+    }
+    Cow::Owned(out)
+}
+
+/// Türkçe küçük harfe çevirir (I → ı, İ → i); şapkaları korur. Harf sayısı değişmez.
+#[inline]
+pub fn kucult(s: &str) -> String {
+    if !needs_kucult(s) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        out.push(kucult_harf(c));
+    }
+    out
+}
+
+#[inline(always)]
 pub fn sapkali_mi(c: char) -> bool {
     matches!(c, 'â' | 'î' | 'û')
 }
 
-/// Küçük harfli metnin şapkalarını atar (â → a). Harf sayısı değişmez.
-pub fn sapkasiz(s: &str) -> String {
-    s.chars().map(sapkasiz_harf).collect()
+/// Küçük harfli UTF-8 diliminde şapkalı harf (`â/î/û`) bulunup bulunmadığını bayt düzeyinde sınar.
+#[inline]
+pub(crate) fn sapkali_var_mi(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        if b[i] == 0xC3 && matches!(b[i + 1], 0xA2 | 0xAE | 0xBB) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
+/// Küçük harfli metnin şapkalarını atar (â → a). Harf sayısı değişmez.
+#[inline]
+pub fn sapkasiz(s: &str) -> String {
+    if !sapkali_var_mi(s) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(sapkasiz_harf(c));
+    }
+    out
+}
+
+#[inline(always)]
 pub fn sapkasiz_harf(c: char) -> char {
     match c {
         'â' => 'a',
@@ -59,18 +145,73 @@ pub(crate) fn ascii_katla_cow(s: &str) -> Cow<'_, str> {
     {
         return Cow::Borrowed(s);
     }
-    Cow::Owned(kucult(s).chars().map(ascii_harf).collect())
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(ascii_harf(kucult_harf(c)));
+    }
+    Cow::Owned(out)
+}
+
+#[inline]
+fn needs_esnek_kucult(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        let x = b[i];
+        if x < 0x80 {
+            if x.is_ascii_uppercase() {
+                return true;
+            }
+            i += 1;
+        } else if i + 1 < b.len()
+            && matches!(
+                (x, b[i + 1]),
+                (0xC3, 0xA7 | 0xB6 | 0xBC) | (0xC4, 0x9F | 0xB1) | (0xC5, 0x9F)
+            )
+        {
+            i += 2;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+/// Öbek ayırmadan esnek küçük harfe çevirir (zaten uygunsa ödünç verir).
+#[inline]
+pub(crate) fn esnek_kucult_cow(s: &str) -> Cow<'_, str> {
+    if !needs_esnek_kucult(s) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(esnek_kucult(s))
 }
 
 /// Esnek çözümleme için girdiyi küçültür: açıkça yazılmış Türkçe harfleri (`ç, ğ, ı, ö, ş, ü`)
 /// korur, ancak ASCII büyük `I` harfini belirsiz `i` olarak indirger ve şapkaları atar.
 pub fn esnek_kucult(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
+    if !needs_esnek_kucult(s) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        let k = match c {
+            'a'..='z' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' => c,
             'I' | 'İ' => 'i',
-            c => sapkasiz_harf(c.to_lowercase().next().unwrap_or(c)),
-        })
-        .collect()
+            'A'..='Z' => (c as u8 + 32) as char,
+            'Ç' => 'ç',
+            'Ğ' => 'ğ',
+            'Ö' => 'ö',
+            'Ş' => 'ş',
+            'Ü' => 'ü',
+            'â' | 'Â' => 'a',
+            'î' | 'Î' => 'i',
+            'û' | 'Û' => 'u',
+            _ if c.is_ascii() => c,
+            _ => sapkasiz_harf(c.to_lowercase().next().unwrap_or(c)),
+        };
+        out.push(k);
+    }
+    out
 }
 
 /// `esnek_kucult` çıktısındaki dilimin gerçek Türkçe yüzeyle uyumlu olup olmadığını denetler:

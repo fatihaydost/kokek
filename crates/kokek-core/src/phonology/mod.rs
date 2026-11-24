@@ -15,9 +15,12 @@ pub use case::{
 pub use harmony::{Baglam, sayi_okunusu, sert_mi, syllabify, syllabify_strict, unlu_mu};
 pub use inline_str::InlineStr24;
 
-pub(crate) use archiphoneme::{NextCharConstraint, eslestir_ascii_inline, realize_pattern};
+pub(crate) use archiphoneme::{
+    NextCharConstraint, PrefilterMask, eslestir_ascii_inline, pattern_first_class,
+    pattern_min_bytes, realize_pattern,
+};
 pub(crate) use case::{
-    ascii_katla_cow, ascii_katlanabilir_mi, cumle_turkce_harfli, harf_arasi_tiresiz, kesme_mi,
-    turkce_buyut_harf,
+    ascii_katla_cow, ascii_katlanabilir_mi, cumle_turkce_harfli, esnek_kucult_cow,
+    harf_arasi_tiresiz, kesme_mi, kucult_cow, sapkali_var_mi, turkce_buyut_harf,
 };
 pub(crate) use harmony::{kisaltma_okunusu, sert_durak};

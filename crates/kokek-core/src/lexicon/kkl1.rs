@@ -1153,17 +1153,46 @@ impl CompiledLexicon {
         };
         let p1_len = c0.len_utf8();
         let p1 = &word[..p1_len];
-        if let Some(sid) = self.get_stem_id(p1)
-            && let Some(s) = self.stem_str(sid)
-        {
-            visitor(s, sid);
+        let p2_sec = self.section(SEC_G_PREFIX2);
+        let g_str_off = self.section(SEC_G_STR_OFF_2L);
+        let pool = self.section(SEC_STRING_POOL);
+        let rel_base = self.g_str_rel_base;
+
+        // 1-char prefix lookup using already-fetched section slices (most letters have empty 1-char bucket).
+        let bk1 = prefix2_bucket(p1);
+        if let (Some(lo1), Some(hi1)) = (
+            read_u32_le(p2_sec, bk1 * 4),
+            read_u32_le(p2_sec, (bk1 + 1) * 4),
+        ) {
+            let mut l1 = lo1 as usize;
+            let mut r1 = hi1 as usize;
+            let target1 = p1.as_bytes();
+            while l1 < r1 {
+                let mid = l1 + (r1 - l1) / 2;
+                let Some((s, e)) = offset_2l_range_256(g_str_off, rel_base, stem_count, mid) else {
+                    break;
+                };
+                let Some(cand) = pool.get(s as usize..e as usize) else {
+                    break;
+                };
+                match cand.cmp(target1) {
+                    Ordering::Less => l1 = mid + 1,
+                    Ordering::Greater => r1 = mid,
+                    Ordering::Equal => {
+                        if let Some(st) = self.pool_str(s as usize, e as usize) {
+                            visitor(st, mid as u32);
+                        }
+                        break;
+                    }
+                }
+            }
         }
+
         let Some((_, c1)) = chars.next() else {
             return;
         };
         let p2_len = p1_len + c1.len_utf8();
         let bk2 = prefix2_bucket(&word[..p2_len]);
-        let p2_sec = self.section(SEC_G_PREFIX2);
         let (Some(lo_u32), Some(hi_u32)) = (
             read_u32_le(p2_sec, bk2 * 4),
             read_u32_le(p2_sec, (bk2 + 1) * 4),
@@ -1172,23 +1201,39 @@ impl CompiledLexicon {
         };
         let mut lo = lo_u32 as usize;
         let hi = hi_u32 as usize;
+        if lo >= hi {
+            return;
+        }
 
-        let g_str_off = self.section(SEC_G_STR_OFF_2L);
-        let pool = self.section(SEC_STRING_POOL);
-        let rel_base = self.g_str_rel_base;
-
+        let mut cached_lo: Option<(usize, usize, usize)> = None;
         let mut pos = p1_len;
-        for ch in word[p1_len..].chars() {
-            pos += ch.len_utf8();
-            let pref = &word[..pos];
-            let pref_b = pref.as_bytes();
+        let wb = word.as_bytes();
+        while pos < wb.len() {
+            let b = wb[pos];
+            pos += if b < 0x80 {
+                1
+            } else if b < 0xE0 {
+                2
+            } else if b < 0xF0 {
+                3
+            } else {
+                4
+            };
+            let pref_b = &wb[..pos];
             if lo >= hi {
                 break;
             }
-            let Some((cs, ce)) = offset_2l_range_256(g_str_off, rel_base, stem_count, lo) else {
-                break;
+            let (cs, ce) = match cached_lo {
+                Some((cid, s, e)) if cid == lo => (s, e),
+                _ => {
+                    let Some((s, e)) = offset_2l_range_256(g_str_off, rel_base, stem_count, lo)
+                    else {
+                        break;
+                    };
+                    (s as usize, e as usize)
+                }
             };
-            let Some(cur_b) = pool.get(cs as usize..ce as usize) else {
+            let Some(cur_b) = pool.get(cs..ce) else {
                 break;
             };
             let (cand_s, cand_e, cand_b) = if cur_b < pref_b {
@@ -1240,7 +1285,7 @@ impl CompiledLexicon {
                 };
                 (s as usize, e as usize, sb)
             } else {
-                (cs as usize, ce as usize, cur_b)
+                (cs, ce, cur_b)
             };
             if !cand_b.starts_with(pref_b) {
                 break;
@@ -1250,6 +1295,9 @@ impl CompiledLexicon {
                     visitor(cand_str, lo as u32);
                 }
                 lo += 1;
+                cached_lo = None;
+            } else {
+                cached_lo = Some((lo, cand_s, cand_e));
             }
         }
     }
@@ -1266,6 +1314,100 @@ impl CompiledLexicon {
         .map_or(0..0, |(s, e)| s as usize..e as usize);
         let recs = self.section(SEC_G_RECORDS);
         range.filter_map(move |i| read_u32_le(recs, i * 4).map(StemRecord))
+    }
+
+    /// Hot-path search stem visitor: filters by `unlu_ister` BEFORE resolving root metadata and
+    /// defers `SEC_EXTRA_HAM` (`dictionary_form`) lookup until a parse actually completes (passes
+    /// `Some(root_id)` when `FLAG_HAS_HAM_DIFF` is set; omits unused `bilesik_kok`).
+    #[inline]
+    pub(crate) fn for_each_stem_id_search<'a>(
+        &'a self,
+        stem_id: u32,
+        surface: &'a str,
+        kalan_ilk_unlu: Option<bool>,
+        mut visitor: impl FnMut(StemHitRef<'a>, Option<u32>),
+    ) {
+        let Some((rs, re)) = offset_2l_range_256(
+            self.section(SEC_G_REC_START_2L),
+            self.g_rec_rel_base,
+            self.header.stem_count as usize,
+            stem_id as usize,
+        ) else {
+            return;
+        };
+        let recs = self.section(SEC_G_RECORDS);
+        let root_sid_sec = self.section(SEC_ROOT_STEM_ID);
+        let root_flags_sec = self.section(SEC_ROOT_FLAGS);
+        let root_pos_sec = self.section(SEC_ROOT_POS);
+        let root_count = self.header.root_count;
+        let verified_count = self.header.verified_root_count;
+
+        for i in rs as usize..re as usize {
+            let Some(raw) = read_u32_le(recs, i * 4) else {
+                continue;
+            };
+            let rec = StemRecord(raw);
+            let unlu_ister = rec.vowel_req();
+            if let Some(ister) = unlu_ister {
+                let uygun = if ister {
+                    kalan_ilk_unlu == Some(true)
+                } else {
+                    kalan_ilk_unlu != Some(true)
+                };
+                if !uygun {
+                    continue;
+                }
+            }
+            let root_id = rec.root_id();
+            if root_id >= root_count {
+                continue;
+            }
+            let ridx = root_id as usize;
+            let Some(rsid) = read_u32_le(root_sid_sec, ridx * 4) else {
+                continue;
+            };
+            let kok_str = if rsid == stem_id {
+                surface
+            } else {
+                let Some(s) = self.stem_str(rsid) else {
+                    continue;
+                };
+                s
+            };
+            let Some(flags) = read_u16_le(root_flags_sec, ridx * 2) else {
+                continue;
+            };
+            let Some(tur) = root_pos_sec.get(ridx).copied().and_then(pos_from_raw) else {
+                continue;
+            };
+            let okunus = if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
+                None
+            } else {
+                self.lookup_extra_str(SEC_EXTRA_PRON, root_id)
+            };
+            let ham_diff = ((flags & FLAG_HAS_HAM_DIFF) != 0).then_some(root_id);
+            let kok = KokRef {
+                kok: kok_str,
+                ham: kok_str,
+                okunus,
+                tur,
+                oz: oznitelik_from_flags(flags),
+                zaman: (flags & FLAG_TIME) != 0,
+                bilesik_kok: None,
+                verified: root_id < verified_count,
+            };
+            visitor(
+                StemHitRef {
+                    yuzey: surface,
+                    unlu_ister,
+                    degisik_zamir: rec.modified_pronoun(),
+                    bilesik_govde: rec.compound_stem(),
+                    fiil: rec.verb_stem_kind(),
+                    kok,
+                },
+                ham_diff,
+            );
+        }
     }
 
     /// Visits every [`StemHitRef`] belonging to a resolved `stem_id` (zero allocations).

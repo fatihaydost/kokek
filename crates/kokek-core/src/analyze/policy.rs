@@ -6,21 +6,21 @@ use std::borrow::Cow;
 use crate::automaton::Analysis;
 use crate::lexicon::{Kok, LexiconView, StemHitRef};
 use crate::phonology::{
-    Baglam, InlineStr24, OnEleme, OnElemeAscii, ascii_katla_cow, eslestir, eslestir_ascii_inline,
-    esnek_kucult, esnek_uyumlu, kucult, sapkali_mi, sapkasiz,
+    Baglam, InlineStr24, PrefilterMask, ascii_katla_cow, eslestir, eslestir_ascii_inline,
+    esnek_kucult_cow, esnek_uyumlu, kucult_cow, sapkali_mi, sapkali_var_mi, sapkasiz, unlu_mu,
 };
 
 /// Compile-time matching policy specialized into exact (`ExactPolicy`) and ASCII-flexible
 /// (`AsciiPolicy`) search loops with zero dynamic dispatch.
 pub(crate) trait MatchPolicy<'w>: Copy {
     type Surface: Copy;
-    type Prefilter: Copy;
     type ApostropheCheck;
 
+    const EMPTY_SURFACE: Self::Surface;
     const ALLOW_ASCII_OOV_FALLBACK: bool;
     const ALWAYS_TRY_INVERSE_HARMONY_ABBR: bool;
 
-    fn normalize_input(word: &str) -> String;
+    fn normalize_input(word: &str) -> Cow<'_, str>;
 
     /// Strips circumflexes if needed for prefix matching and returns the last circumflex
     /// character index (if any) so `#111` rejects circumflexes inside suffixes.
@@ -29,7 +29,7 @@ pub(crate) trait MatchPolicy<'w>: Copy {
     fn prepare_apostrophe_check(duz: &str, on: &str) -> Self::ApostropheCheck;
     fn matches_apostrophe(check: &Self::ApostropheCheck, a: &Analysis) -> bool;
 
-    /// Visits every matching `(StemHitRef, remaining_suffix)` prefix split of `kelime`.
+    /// Visits every matching `(StemHitRef, remaining_suffix, lazy_ham_root_id)` prefix split of `kelime`.
     fn for_each_prefix_hit<'a, F>(
         lex: LexiconView<'a>,
         kelime: &'w str,
@@ -37,10 +37,9 @@ pub(crate) trait MatchPolicy<'w>: Copy {
         gecici: Option<&'a Kok>,
         f: F,
     ) where
-        F: FnMut(StemHitRef<'a>, &'w str);
+        F: FnMut(StemHitRef<'a>, &'w str, Option<u32>);
 
-    fn prefilter(b: Baglam, kalan: &'w str) -> Self::Prefilter;
-    fn prefilter_allows(pf: Self::Prefilter, kalip: &str) -> bool;
+    fn prefilter(b: Baglam, kalan: &'w str) -> PrefilterMask;
 
     fn match_pattern(
         kalip: &str,
@@ -48,6 +47,7 @@ pub(crate) trait MatchPolicy<'w>: Copy {
         kalan: &'w str,
     ) -> Option<(usize, Baglam, Self::Surface)>;
 
+    fn surface_as_str(surface: &Self::Surface) -> &str;
     fn materialize(surface: Self::Surface) -> String;
 }
 
@@ -61,20 +61,20 @@ pub(crate) struct AsciiPolicy;
 
 impl<'w> MatchPolicy<'w> for ExactPolicy {
     type Surface = &'w str;
-    type Prefilter = OnEleme;
     type ApostropheCheck = (String, String);
 
+    const EMPTY_SURFACE: Self::Surface = "";
     const ALLOW_ASCII_OOV_FALLBACK: bool = false;
     const ALWAYS_TRY_INVERSE_HARMONY_ABBR: bool = false;
 
     #[inline]
-    fn normalize_input(word: &str) -> String {
-        kucult(word)
+    fn normalize_input(word: &str) -> Cow<'_, str> {
+        kucult_cow(word)
     }
 
     #[inline]
     fn prepare_word(input: &str) -> (Cow<'_, str>, Option<usize>) {
-        if input.is_ascii() {
+        if input.is_ascii() || !sapkali_var_mi(input) {
             return (Cow::Borrowed(input), None);
         }
         let son_sapka = input
@@ -108,14 +108,14 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
         gecici: Option<&'a Kok>,
         mut f: F,
     ) where
-        F: FnMut(StemHitRef<'a>, &'w str),
+        F: FnMut(StemHitRef<'a>, &'w str, Option<u32>),
     {
         if let Some(k) = gecici {
             if !k.kok.is_empty()
                 && let Some(kalan) = kelime.strip_prefix(k.kok.as_str())
                 && !son_sapka.is_some_and(|p| p >= k.kok.chars().count())
             {
-                f(StemHitRef::temporary(k), kalan);
+                f(StemHitRef::temporary(k), kalan, None);
             }
             return;
         }
@@ -126,7 +126,11 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
                 return;
             }
             if let Some(kalan) = kelime.get(bas.len()..) {
-                lex.base.for_each_stem_id(sid, bas, |hit| f(hit, kalan));
+                let kalan_ilk_unlu = kalan.chars().next().map(unlu_mu);
+                lex.base
+                    .for_each_stem_id_search(sid, bas, kalan_ilk_unlu, |hit, ham_diff| {
+                        f(hit, kalan, ham_diff)
+                    });
             }
         });
         // Optional runtime overlay scan (predicted not-taken when no custom dict is loaded).
@@ -142,22 +146,17 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
                     continue;
                 }
                 let (bas, kalan) = kelime.split_at(i);
-                ov.for_each_stem(bas, |hit| f(hit, kalan));
+                ov.for_each_stem(bas, |hit| f(hit, kalan, None));
             }
         }
     }
 
-    #[inline]
-    fn prefilter(b: Baglam, kalan: &'w str) -> Self::Prefilter {
-        OnEleme::new(b, kalan)
+    #[inline(always)]
+    fn prefilter(b: Baglam, kalan: &'w str) -> PrefilterMask {
+        PrefilterMask::exact(b, kalan)
     }
 
     #[inline(always)]
-    fn prefilter_allows(pf: Self::Prefilter, kalip: &str) -> bool {
-        pf.olabilir(kalip)
-    }
-
-    #[inline]
     fn match_pattern(
         kalip: &str,
         b: Baglam,
@@ -165,6 +164,11 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
     ) -> Option<(usize, Baglam, Self::Surface)> {
         let (bayt, b2) = eslestir(kalip, b, kalan)?;
         Some((bayt, b2, &kalan[..bayt]))
+    }
+
+    #[inline(always)]
+    fn surface_as_str(surface: &Self::Surface) -> &str {
+        surface
     }
 
     #[inline]
@@ -175,15 +179,15 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
 
 impl<'w> MatchPolicy<'w> for AsciiPolicy {
     type Surface = InlineStr24;
-    type Prefilter = OnElemeAscii;
     type ApostropheCheck = (usize, usize);
 
+    const EMPTY_SURFACE: Self::Surface = InlineStr24::EMPTY;
     const ALLOW_ASCII_OOV_FALLBACK: bool = true;
     const ALWAYS_TRY_INVERSE_HARMONY_ABBR: bool = true;
 
     #[inline]
-    fn normalize_input(word: &str) -> String {
-        esnek_kucult(word)
+    fn normalize_input(word: &str) -> Cow<'_, str> {
+        esnek_kucult_cow(word)
     }
 
     #[inline]
@@ -210,7 +214,7 @@ impl<'w> MatchPolicy<'w> for AsciiPolicy {
         gecici: Option<&'a Kok>,
         mut f: F,
     ) where
-        F: FnMut(StemHitRef<'a>, &'w str),
+        F: FnMut(StemHitRef<'a>, &'w str, Option<u32>),
     {
         for (i, _) in kelime.char_indices().skip(1).chain([(kelime.len(), ' ')]) {
             let (bas, kalan) = kelime.split_at(i);
@@ -219,29 +223,24 @@ impl<'w> MatchPolicy<'w> for AsciiPolicy {
                 if ascii_katla_cow(&k.kok).as_ref() == bas_ascii.as_ref()
                     && esnek_uyumlu(bas, &k.kok)
                 {
-                    f(StemHitRef::temporary(k), kalan);
+                    f(StemHitRef::temporary(k), kalan, None);
                 }
                 continue;
             }
             if bas == bas_ascii.as_ref() {
-                lex.for_each_stem(bas, |hit| f(hit, kalan));
+                lex.for_each_stem(bas, |hit| f(hit, kalan, None));
             }
             lex.for_each_ascii_stem_filtered(
                 bas_ascii.as_ref(),
                 |surf| esnek_uyumlu(bas, surf),
-                |hit| f(hit, kalan),
+                |hit| f(hit, kalan, None),
             );
         }
     }
 
-    #[inline]
-    fn prefilter(b: Baglam, kalan: &'w str) -> Self::Prefilter {
-        OnElemeAscii::new(b, kalan)
-    }
-
     #[inline(always)]
-    fn prefilter_allows(pf: Self::Prefilter, kalip: &str) -> bool {
-        pf.olabilir(kalip)
+    fn prefilter(b: Baglam, kalan: &'w str) -> PrefilterMask {
+        PrefilterMask::ascii(b, kalan)
     }
 
     #[inline]
@@ -251,6 +250,11 @@ impl<'w> MatchPolicy<'w> for AsciiPolicy {
         kalan: &'w str,
     ) -> Option<(usize, Baglam, Self::Surface)> {
         eslestir_ascii_inline(kalip, b, kalan)
+    }
+
+    #[inline(always)]
+    fn surface_as_str(surface: &Self::Surface) -> &str {
+        surface.as_str()
     }
 
     #[inline]

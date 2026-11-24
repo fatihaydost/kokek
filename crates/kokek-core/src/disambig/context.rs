@@ -3,12 +3,10 @@
 use std::cell::OnceCell;
 
 use crate::automaton::{Analysis, MorphemeId};
-use crate::lexicon::{CompiledLexicon, HizliMap, LexiconView, Pos, fx, tur_no};
-use crate::phonology::{kucult, sapkali_mi, sapkasiz};
+use crate::lexicon::{CompiledLexicon, HizliMap, LexiconView, Pos, PronounKind, fx, tur_no};
+use crate::phonology::{kucult, sapkali_var_mi, sapkasiz};
 
-use super::features::{
-    BAS, EKSIZ, SON, aday_ozeti, ek_sinifi, hal_kodu, son_harfler, upos_analiz_ozeti,
-};
+use super::features::{BAS, EKSIZ, SON, upos_analiz_ozeti};
 
 pub(super) const M_FIIL_VAR: u16 = 1 << 0;
 pub(super) const M_SADECE_FIIL: u16 = 1 << 1;
@@ -156,6 +154,159 @@ fn zamir_konumu_uygun(ham: &[&str], buyuk: &[bool], i: usize) -> bool {
     ) || (i == 1 && matches!(onceki, "-" | "–" | "—"))
 }
 
+/// Tek ters geçişte son 2, 3 ve 4 harfin bayt başlangıçlarını çıkarır (`son_harfler` eşdeğeri).
+#[inline]
+fn son_234_hashes(w: &str) -> [u64; 4] {
+    let mut b2 = 0usize;
+    let mut b3 = 0usize;
+    let mut b4 = 0usize;
+    let mut seen = 0usize;
+    for (idx, _) in w.char_indices().rev() {
+        seen += 1;
+        match seen {
+            2 => b2 = idx,
+            3 => b3 = idx,
+            4 => {
+                b4 = idx;
+                break;
+            }
+            _ => {}
+        }
+    }
+    [fx(w), fx(&w[b2..]), fx(&w[b3..]), fx(&w[b4..])]
+}
+
+#[inline(always)]
+fn ek_sinifi_id(id: MorphemeId) -> u8 {
+    use MorphemeId::*;
+    match id {
+        Become | Acquire => 1 << 0,
+        Caus => 1 << 1,
+        Pass => 1 << 2,
+        Ness | Dim | With | Without | Rel | Related | FitFor | JustLike | Agt | Ly | AsIf => 1 << 3,
+        Inf1
+        | Inf2
+        | Inf3
+        | ActOf
+        | NotState
+        | PastPart
+        | FutPart
+        | NarrPart
+        | PresPart
+        | AorPart
+        | FeelLike
+        | ByDoingSo
+        | AfterDoingSo
+        | When
+        | While
+        | SinceDoingSo
+        | WithoutHavingDoneSo
+        | WithoutBeingAbleToHaveDoneSo
+        | AsLongAs
+        | Adamantly => 1 << 4,
+        Ord | Dist => 1 << 5,
+        Able | Unable | Neg | EverSince | Repeat | Almost | Hastily | Stay | Start => 1 << 6,
+        _ => 1 << 7,
+    }
+}
+
+#[inline(always)]
+fn hal_kodu_id(id: MorphemeId) -> u64 {
+    use MorphemeId::*;
+    match id {
+        Dat => 1,
+        Abl => 2,
+        Ins => 3,
+        Gen => 4,
+        Loc => 5,
+        Acc => 6,
+        Equ => 7,
+        _ => 0,
+    }
+}
+
+/// `aday_ozeti` ile birebir aynı `(st, cek)` hesabı — kullanılmayan `dizi` karması olmadan.
+#[inline]
+fn aday_st_cek(a: &Analysis) -> (u64, u64) {
+    use MorphemeId::*;
+    let mut st = a.pos;
+    let mut cogul = 0u64;
+    let mut iyelik = 0u64;
+    let mut onceki = Zero;
+    for e in &a.morphemes {
+        let id = e.id;
+        match id {
+            Become | Acquire | Caus | Pass | Able | Unable | EverSince | Repeat | Almost
+            | Hastily | Stay | Start => {
+                st = Pos::Verb;
+                cogul = 0;
+                iyelik = 0;
+            }
+            Inf1 | Inf2 | Inf3 | ActOf | NotState | Ness | Dim | Agt => {
+                st = Pos::Noun;
+                cogul = 0;
+                iyelik = 0;
+            }
+            With | Without | FitFor | JustLike | Related | PastPart | FutPart | NarrPart
+            | AorPart | PresPart | FeelLike => {
+                st = Pos::Adjective;
+                cogul = 0;
+                iyelik = 0;
+            }
+            Rel => {
+                st = if onceki == Gen && !matches!(a.pos, Pos::Pronoun(_)) {
+                    Pos::Pronoun(PronounKind::Other)
+                } else {
+                    Pos::Adjective
+                };
+                cogul = 0;
+                iyelik = 0;
+            }
+            Ly
+            | While
+            | When
+            | SinceDoingSo
+            | ByDoingSo
+            | Adamantly
+            | AfterDoingSo
+            | WithoutBeingAbleToHaveDoneSo
+            | AsLongAs
+            | WithoutHavingDoneSo => {
+                st = Pos::Adverb;
+                cogul = 0;
+                iyelik = 0;
+            }
+            AsIf => {
+                if st != Pos::Adjective {
+                    st = Pos::Adverb;
+                }
+                cogul = 0;
+                iyelik = 0;
+            }
+            A3pl if st != Pos::Verb => {
+                if matches!(st, Pos::Adjective | Pos::Numeral | Pos::Postposition) {
+                    st = Pos::Noun;
+                }
+                cogul = 1;
+            }
+            P1sg => iyelik = 1,
+            P2sg => iyelik = 2,
+            P3sg => iyelik = 3,
+            P1pl => iyelik = 4,
+            P2pl => iyelik = 5,
+            P3pl => iyelik = 6,
+            Acc | Dat | Loc | Abl | Gen | Ins | Equ => {
+                if matches!(st, Pos::Adjective | Pos::Numeral | Pos::Postposition) {
+                    st = Pos::Noun;
+                }
+            }
+            _ => {}
+        }
+        onceki = id;
+    }
+    (tur_no(st), (cogul << 4) | iyelik)
+}
+
 impl<'a> Cumle<'a> {
     pub fn new(ham: &'a [&'a str]) -> Self {
         let kucuk: Vec<String> = ham.iter().map(|w| kucult(w)).collect();
@@ -163,17 +314,7 @@ impl<'a> Cumle<'a> {
             .iter()
             .map(|w| w.chars().next().is_some_and(char::is_uppercase))
             .collect();
-        let parca = kucuk
-            .iter()
-            .map(|w| {
-                [
-                    fx(w),
-                    fx(son_harfler(w, 2)),
-                    fx(son_harfler(w, 3)),
-                    fx(son_harfler(w, 4)),
-                ]
-            })
-            .collect();
+        let parca: Vec<[u64; 4]> = kucuk.iter().map(|w| son_234_hashes(w)).collect();
         let mut yuklem = usize::MAX;
         for (i, w) in ham.iter().enumerate().rev() {
             if w.chars().next().is_some_and(char::is_alphanumeric) {
@@ -240,6 +381,11 @@ impl<'a> Cumle<'a> {
 
     /// Kök/çözümleme modeli için cümledeki adayların morfolojik bağlam özetini kurar.
     pub fn baglam_kur(&self, adaylar: &[Vec<Analysis>]) {
+        self.baglam_kur_slice(adaylar);
+    }
+
+    /// Genel dilim tabanlı morfolojik bağlam özeti (`&[Vec<Analysis>]` veya `&[Arc<[Analysis]>]`).
+    pub(crate) fn baglam_kur_slice<A: AsRef<[Analysis]>>(&self, adaylar: &[A]) {
         let _ = self
             .baglam
             .get_or_init(|| aday_baglami_hesapla(self, adaylar));
@@ -299,11 +445,16 @@ impl<'a> Cumle<'a> {
             .kucuk
             .iter()
             .map(|w| {
-                if w.chars().any(|c| sapkali_mi(c) || matches!(c, '\'' | '’')) {
-                    sapkasiz(w)
-                        .chars()
-                        .filter(|c| !matches!(c, '\'' | '’'))
-                        .collect()
+                let has_apo = w.as_bytes().iter().any(|&b| b == b'\'' || b == 0xE2)
+                    && w.chars().any(|c| matches!(c, '\'' | '’'));
+                let has_sapka = sapkali_var_mi(w);
+                if has_sapka || has_apo {
+                    let s = if has_sapka { sapkasiz(w) } else { w.clone() };
+                    if has_apo {
+                        s.chars().filter(|c| !matches!(c, '\'' | '’')).collect()
+                    } else {
+                        s
+                    }
                 } else {
                     w.clone()
                 }
@@ -396,8 +547,8 @@ impl<'a> Cumle<'a> {
                         if (cekim & 2) != 0 && matches!(kst, 1..=3) {
                             m |= 1u64 << 42;
                         }
-                        if let Some(son_k) = x.morphemes.last().map(|e| e.id.as_str()) {
-                            let hk = hal_kodu(son_k);
+                        if let Some(son_id) = x.morphemes.last().map(|e| e.id) {
+                            let hk = hal_kodu_id(son_id);
                             if hk != 0 {
                                 m |= 1u64 << (42 + hk);
                             }
@@ -416,9 +567,9 @@ impl<'a> Cumle<'a> {
                             let fark = b.morphemes.len() - x.morphemes.len();
                             let sinif = b.morphemes[..fark]
                                 .iter()
-                                .fold(0u8, |s, e| s | ek_sinifi(e.id.as_str()));
+                                .fold(0u8, |s, e| s | ek_sinifi_id(e.id));
                             (
-                                fx(b.morphemes[fark - 1].id.as_str()),
+                                b.morphemes[fark - 1].id.fx_hash(),
                                 tur_no(b.pos) as u8,
                                 fark.min(4) as u8,
                                 sinif,
@@ -537,17 +688,18 @@ fn aday_kisi(a: &Analysis, st: u64) -> u8 {
     }
 }
 
-fn aday_baglami_hesapla(c: &Cumle, adaylar: &[Vec<Analysis>]) -> AdayBaglami {
+fn aday_baglami_hesapla<A: AsRef<[Analysis]>>(c: &Cumle, adaylar: &[A]) -> AdayBaglami {
     let n = adaylar.len();
     let mut maske = vec![0u16; n];
-    for (j, ad) in adaylar.iter().enumerate() {
+    for (j, ad_ref) in adaylar.iter().enumerate() {
+        let ad = ad_ref.as_ref();
         if ad.is_empty() {
             continue;
         }
         let mut m = M_SADECE_FIIL;
         let mut ortak_kisi: Option<u8> = None;
         for a in ad {
-            let (_, st, cek) = aday_ozeti(a);
+            let (st, cek) = aday_st_cek(a);
             if st == 5 {
                 m |= M_FIIL_VAR;
                 if !a.morphemes.iter().any(|e| e.id == MorphemeId::Pass) {

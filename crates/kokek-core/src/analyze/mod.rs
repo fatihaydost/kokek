@@ -215,6 +215,18 @@ impl Analyzer {
         self.overlay = None;
     }
 
+    /// Exact orthographic analysis returning shared `Arc<Vec<Analysis>>` (avoids deep-cloning on hits).
+    #[inline]
+    pub(crate) fn analyze_strict_shared(&self, word: &str) -> Arc<Vec<Analysis>> {
+        if word.len() > AZAMI_KELIME_BAYT {
+            return Arc::new(Vec::new());
+        }
+        let lex = self.lexicon_view();
+        let key = self.cache_key(AnalysisMode::Strict);
+        self.cache
+            .lookup_or_compute_arc(key, word, || analyze_uncached::<ExactPolicy>(lex, word))
+    }
+
     /// Exact orthographic analysis ignoring `self.mode`.
     pub(crate) fn analyze_strict(&self, word: &str) -> Vec<Analysis> {
         if word.len() > AZAMI_KELIME_BAYT {
@@ -252,13 +264,20 @@ impl Analyzer {
 
     /// Exact Viterbi sentence disambiguation in strict mode.
     pub(crate) fn disambiguate_strict(&self, words: &[&str]) -> Vec<Option<Analysis>> {
-        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
+        let adaylar: Vec<Arc<Vec<Analysis>>> = words
+            .iter()
+            .map(|w| self.analyze_strict_shared(w))
+            .collect();
+        let dilimler: Vec<&[Analysis]> = adaylar.iter().map(|a| a.as_slice()).collect();
         let c = Cumle::new(words);
-        let secilen = self.analysis_model.as_model().sec(&c, &adaylar);
+        let secilen = self
+            .analysis_model
+            .as_model()
+            .sec_viterbi_slice(&c, &dilimler);
         adaylar
-            .into_iter()
+            .iter()
             .zip(secilen)
-            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
+            .map(|(a, s)| s.map(|idx| a[idx].clone()))
             .collect()
     }
 
@@ -284,13 +303,20 @@ impl Analyzer {
     /// Disambiguates a pre-tokenized sentence using left-to-right greedy decoding (strict mode;
     /// primarily for ablation and speed/accuracy comparison against Viterbi).
     pub fn disambiguate_greedy(&self, words: &[&str]) -> Vec<Option<Analysis>> {
-        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
+        let adaylar: Vec<Arc<Vec<Analysis>>> = words
+            .iter()
+            .map(|w| self.analyze_strict_shared(w))
+            .collect();
+        let dilimler: Vec<&[Analysis]> = adaylar.iter().map(|a| a.as_slice()).collect();
         let c = Cumle::new(words);
-        let secilen = self.analysis_model.as_model().sec_acgozlu(&c, &adaylar);
+        let secilen = self
+            .analysis_model
+            .as_model()
+            .sec_acgozlu_slice(&c, &dilimler);
         adaylar
-            .into_iter()
+            .iter()
             .zip(secilen)
-            .map(|(mut a, s)| s.map(|s| a.swap_remove(s)))
+            .map(|(a, s)| s.map(|idx| a[idx].clone()))
             .collect()
     }
 
@@ -366,6 +392,26 @@ impl Analyzer {
     /// Returns the most likely deep dictionary root of `word` under `self.mode()`, falling back to
     /// [`fallback_root`] when unanalyzable.
     pub fn root(&self, word: &str) -> String {
+        if !self.mode.is_flexible() {
+            let adaylar = self.analyze_strict_shared(word);
+            return match adaylar.len() {
+                0 => fallback_root(word),
+                1 => adaylar[0].root.clone(),
+                _ => {
+                    let tek = [word];
+                    let c = Cumle::new(&tek);
+                    let secilen = self
+                        .analysis_model
+                        .as_model()
+                        .sec_viterbi_slice(&c, &[adaylar.as_slice()]);
+                    secilen
+                        .first()
+                        .copied()
+                        .flatten()
+                        .map_or_else(|| fallback_root(word), |idx| adaylar[idx].root.clone())
+                }
+            };
+        }
         self.disambiguate(&[word])
             .into_iter()
             .next()
@@ -376,6 +422,26 @@ impl Analyzer {
     /// Returns the most likely derivation-preserving stem of `word` under `self.mode()`, falling
     /// back to [`fallback_root`] when unanalyzable.
     pub fn stem(&self, word: &str) -> String {
+        if !self.mode.is_flexible() {
+            let adaylar = self.analyze_strict_shared(word);
+            return match adaylar.len() {
+                0 => fallback_root(word),
+                1 => adaylar[0].stem(),
+                _ => {
+                    let tek = [word];
+                    let c = Cumle::new(&tek);
+                    let secilen = self
+                        .analysis_model
+                        .as_model()
+                        .sec_viterbi_slice(&c, &[adaylar.as_slice()]);
+                    secilen
+                        .first()
+                        .copied()
+                        .flatten()
+                        .map_or_else(|| fallback_root(word), |idx| adaylar[idx].stem())
+                }
+            };
+        }
         self.disambiguate(&[word])
             .into_iter()
             .next()
@@ -439,7 +505,7 @@ impl Analyzer {
     /// Generates rule-based UD lemma candidates for `word` (every parse root, every derivational
     /// prefix with `ğ -> k` restoration, `mi` for question particles, and the normalized word).
     pub fn lemma_candidates(&self, word: &str) -> Vec<Analysis> {
-        lemma_adaylari(word, &self.analyze_strict(word))
+        lemma_adaylari(word, &self.analyze_strict_shared(word))
     }
 
     /// Selects the most likely UD-style lexicalized lemma per token in a sentence (`data/lemma.kkm1`,

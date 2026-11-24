@@ -1,20 +1,22 @@
 //! Turkish vowel/consonant harmony context, strict syllabification, and numeral/abbreviation readings.
 
+#[inline(always)]
 pub fn unlu_mu(c: char) -> bool {
     matches!(c, 'a' | 'e' | 'ı' | 'i' | 'o' | 'ö' | 'u' | 'ü')
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn kalin_mi(c: char) -> bool {
     matches!(c, 'a' | 'ı' | 'o' | 'u')
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn yuvarlak_mi(c: char) -> bool {
     matches!(c, 'o' | 'ö' | 'u' | 'ü')
 }
 
 /// Sert ünsüzler (fıstıkçı şahap): `D` ve `C` bunlardan sonra t / ç olur.
+#[inline(always)]
 pub fn sert_mi(c: char) -> bool {
     matches!(c, 'ç' | 'f' | 'h' | 'k' | 'p' | 's' | 'ş' | 't')
 }
@@ -34,9 +36,15 @@ pub struct Baglam {
 }
 
 impl Baglam {
+    #[inline]
     pub fn kokten(yuzey: &str, ters_uyum: bool) -> Option<Baglam> {
-        let son = yuzey.chars().last()?;
-        let mut unlu = yuzey.chars().rev().find(|&c| unlu_mu(c)).unwrap_or('e');
+        let mut rev = yuzey.chars().rev();
+        let son = rev.next()?;
+        let mut unlu = if unlu_mu(son) {
+            son
+        } else {
+            rev.find(|&c| unlu_mu(c)).unwrap_or('e')
+        };
         if ters_uyum {
             // saat → saatler: kalın ünlü ince gibi davranır, yuvarlaklık korunur.
             unlu = match unlu {
