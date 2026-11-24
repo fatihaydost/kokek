@@ -266,18 +266,31 @@ proptest! {
     fn arbitrary_utf8_panic_freedom(s in "\\PC{0,64}") {
         let c = analyzer();
         let flex = c.with_mode(AnalysisMode::Flexible);
+        let informal = c.with_mode(AnalysisMode::Informal);
 
         let exact = c.analyze(&s);
         let ascii = flex.analyze(&s);
-        for a in exact.iter().chain(&ascii) {
+        let inf = informal.analyze(&s);
+        for a in exact.iter().chain(&ascii).chain(&inf) {
             assert_ud_feats_well_formed(&a.to_ud_feats());
         }
 
         let _ = c.disambiguate(&[s.as_str()]);
         let _ = flex.disambiguate(&[s.as_str()]);
+        let inf_dis = informal.disambiguate(&[s.as_str()]);
+        prop_assert_eq!(inf_dis.len(), 1);
         let _ = c.search_roots(&s);
         let _ = flex.search_roots(&s);
+        let _ = informal.search_roots(&s);
         let _ = c.search_stems(&s);
+        let _ = informal.search_stems(&s);
+        for sent in informal.analyze_text(&s) {
+            for tok in sent {
+                prop_assert!(tok.start <= tok.end && tok.end <= s.len());
+                prop_assert!(s.is_char_boundary(tok.start) && s.is_char_boundary(tok.end));
+            }
+        }
+        let _ = informal.restore_diacritics(&s);
 
         let spans = tokenize(&s);
         let mut prev_end = 0usize;
@@ -315,6 +328,7 @@ proptest! {
     ) {
         let c = analyzer();
         let flex = c.with_mode(AnalysisMode::Flexible);
+        let informal = c.with_mode(AnalysisMode::Informal);
 
         let spans = tokenize(&s);
         let mut cursor = ByteCharCursor::new(&s);
@@ -324,8 +338,17 @@ proptest! {
         }
 
         let _ = c.restore_diacritics(&s);
+        let _ = informal.restore_diacritics(&s);
         let _ = flex.search_roots(&s);
         let _ = flex.search_stems(&s);
+        let _ = informal.search_roots(&s);
+        let _ = informal.search_stems(&s);
+        for sent in informal.analyze_text(&s) {
+            for tok in sent {
+                prop_assert!(tok.start <= tok.end && tok.end <= s.len());
+                prop_assert!(s.is_char_boundary(tok.start) && s.is_char_boundary(tok.end));
+            }
+        }
         assert_eq!(syllabify(&s).concat(), s);
         let _ = c.attach(&s, &SuffixSpec::from_morphemes(&[A3pl, P1pl, Abl]));
         let _ = c.split_compound(&s);

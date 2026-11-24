@@ -51,7 +51,8 @@ pub enum AnalysisMode {
     Strict,
     /// Tolerates ASCII/diacritic-folded input under full Turkish phonological harmony.
     Flexible,
-    /// Opt-in colloquial/social-media normalizer layered above `Flexible` (full normalizer lands in S8).
+    /// Opt-in colloquial/social-media normalizer layered above `Flexible` (elongations, spoken
+    /// verb contractions, curated colloquialisms, and fused multi-word expressions).
     Informal,
 }
 
@@ -63,11 +64,6 @@ impl AnalysisMode {
             Self::Flexible => 1,
             Self::Informal => 2,
         }
-    }
-
-    #[inline]
-    const fn is_flexible(self) -> bool {
-        !matches!(self, Self::Strict)
     }
 }
 
@@ -97,7 +93,7 @@ pub struct Analyzer {
     #[cfg(feature = "ud")]
     pub(crate) upos_model: UposModelSource,
     mode: AnalysisMode,
-    cache: CacheHandle,
+    pub(crate) cache: CacheHandle,
 }
 
 // Compile-time thread-safety contract (`ARCHITECTURE.md` §6, `docs/specs/core-engine.md` §1.4).
@@ -167,7 +163,7 @@ impl Analyzer {
     }
 
     #[inline]
-    fn cache_key(&self, mode: AnalysisMode) -> CacheKey {
+    pub(crate) fn cache_key(&self, mode: AnalysisMode) -> CacheKey {
         CacheKey {
             base_lexicon_id: self.lexicon.base_id(),
             overlay_version: self.overlay.as_ref().map_or(0, |ov| ov.version),
@@ -271,7 +267,8 @@ impl Analyzer {
     pub fn analyze_with_mode(&self, word: &str, mode: AnalysisMode) -> Vec<Analysis> {
         match mode {
             AnalysisMode::Strict => self.analyze_strict(word),
-            AnalysisMode::Flexible | AnalysisMode::Informal => self.analyze_ascii(word),
+            AnalysisMode::Flexible => self.analyze_ascii(word),
+            AnalysisMode::Informal => self.analyze_informal(word),
         }
     }
 
@@ -306,10 +303,10 @@ impl Analyzer {
 
     /// Disambiguates a pre-tokenized sentence using exact Viterbi decoding under `self.mode()`.
     pub fn disambiguate(&self, words: &[&str]) -> Vec<Option<Analysis>> {
-        if self.mode.is_flexible() {
-            self.disambiguate_flexible(words)
-        } else {
-            self.disambiguate_strict(words)
+        match self.mode {
+            AnalysisMode::Strict => self.disambiguate_strict(words),
+            AnalysisMode::Flexible => self.disambiguate_flexible(words),
+            AnalysisMode::Informal => self.disambiguate_informal(words),
         }
     }
 
@@ -354,7 +351,11 @@ impl Analyzer {
     /// Disambiguates a sentence and returns `(selected_index, all_candidates)` for every token in
     /// a single pass under `self.mode()`.
     pub fn disambiguate_detailed(&self, words: &[&str]) -> Vec<(Option<usize>, Vec<Analysis>)> {
-        self.disambiguate_detailed_with_flex(words, self.mode.is_flexible())
+        match self.mode {
+            AnalysisMode::Strict => self.disambiguate_detailed_with_flex(words, false),
+            AnalysisMode::Flexible => self.disambiguate_detailed_with_flex(words, true),
+            AnalysisMode::Informal => self.disambiguate_detailed_informal(words),
+        }
     }
 
     /// Segments `text` into sentences and tokens, disambiguating each sentence under `self.mode()`.
@@ -362,6 +363,9 @@ impl Analyzer {
     /// When the `ud` feature is enabled, each [`Token`] is also populated with its UD `lemma` and
     /// `upos` tag.
     pub fn analyze_text(&self, text: &str) -> Vec<Vec<Token>> {
+        if self.mode == AnalysisMode::Informal {
+            return self.analyze_text_informal(text);
+        }
         let mut sentences_out = Vec::new();
         for (_sentence, spans) in sentence_spans(text) {
             let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
@@ -405,7 +409,7 @@ impl Analyzer {
     /// Returns the most likely deep dictionary root of `word` under `self.mode()`, falling back to
     /// [`fallback_root`] when unanalyzable.
     pub fn root(&self, word: &str) -> String {
-        if !self.mode.is_flexible() {
+        if self.mode == AnalysisMode::Strict {
             let adaylar = self.analyze_strict_shared(word);
             return match adaylar.len() {
                 0 => fallback_root(word),
@@ -435,7 +439,7 @@ impl Analyzer {
     /// Returns the most likely derivation-preserving stem of `word` under `self.mode()`, falling
     /// back to [`fallback_root`] when unanalyzable.
     pub fn stem(&self, word: &str) -> String {
-        if !self.mode.is_flexible() {
+        if self.mode == AnalysisMode::Strict {
             let adaylar = self.analyze_strict_shared(word);
             return match adaylar.len() {
                 0 => fallback_root(word),
@@ -491,13 +495,21 @@ impl Analyzer {
 
     /// Returns contextual search roots for all word and number tokens in `text` under `self.mode()`.
     pub fn search_roots(&self, text: &str) -> Vec<String> {
-        self.search_terms_with_flex(text, self.mode.is_flexible(), |a| a.root)
+        match self.mode {
+            AnalysisMode::Strict => self.search_terms_with_flex(text, false, |a| a.root),
+            AnalysisMode::Flexible => self.search_terms_with_flex(text, true, |a| a.root),
+            AnalysisMode::Informal => self.search_terms_informal(text, |a| a.root),
+        }
     }
 
     /// Returns contextual derivation-preserving search stems for all word and number tokens in
     /// `text` under `self.mode()`.
     pub fn search_stems(&self, text: &str) -> Vec<String> {
-        self.search_terms_with_flex(text, self.mode.is_flexible(), |a| a.stem())
+        match self.mode {
+            AnalysisMode::Strict => self.search_terms_with_flex(text, false, |a| a.stem()),
+            AnalysisMode::Flexible => self.search_terms_with_flex(text, true, |a| a.stem()),
+            AnalysisMode::Informal => self.search_terms_informal(text, |a| a.stem()),
+        }
     }
 
     /// Generates all grammatically valid surface realizations of `(root, pos)` inflected or
@@ -581,10 +593,10 @@ impl Analyzer {
     /// token in `words` under `self.mode()` (`data/lemma.kkm1` + `data/upos.kkm1`, CC BY-SA 4.0).
     #[cfg(feature = "ud")]
     pub fn disambiguate_full(&self, words: &[&str]) -> Vec<Reading> {
-        if self.mode.is_flexible() {
-            self.disambiguate_full_flexible(words)
-        } else {
-            self.disambiguate_full_strict(words)
+        match self.mode {
+            AnalysisMode::Strict => self.disambiguate_full_strict(words),
+            AnalysisMode::Flexible => self.disambiguate_full_flexible(words),
+            AnalysisMode::Informal => self.disambiguate_full_informal(words),
         }
     }
 
