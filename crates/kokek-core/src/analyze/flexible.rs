@@ -99,7 +99,7 @@ impl Analyzer {
     /// Bir analizin sözlük güvenirlik katmanını verir:
     /// `0` = uydurma OOV, `1` = `proper-from-corpus.dict`, `2` = doğrulanmış sözlük veya `add_dictionary`.
     #[inline]
-    fn sozluk_katmani(&self, a: &Analysis) -> u8 {
+    pub(crate) fn sozluk_katmani(&self, a: &Analysis) -> u8 {
         self.lexicon_view().root_tier(&a.root, a.pos)
     }
 
@@ -173,7 +173,7 @@ impl Analyzer {
     /// Esnek adayları, bağlam için onarılmış Türkçe yüzeyi, ASCII onarımı yapılıp yapılmadığını ve
     /// bunun sıkı çözümleme başarısızlığından (`normal` boş veya `katman < 2`) kaynaklanıp
     /// kaynaklanmadığını döner.
-    fn esnek_adaylar_detay_ic<'a>(
+    pub(crate) fn esnek_adaylar_detay_ic<'a>(
         &self,
         kelime: &'a str,
     ) -> (Vec<Analysis>, Cow<'a, str>, bool, bool) {
@@ -277,7 +277,7 @@ impl Analyzer {
     /// Sıfır Türkçe harfli cümlelerde kelime başına `normal ∪ esnek` aday birleşimini,
     /// başlangıç yüzeyini, aday-bazlı `(w, w3)` dizisini ve temiz-yüzey önyargısını hazırlar.
     #[allow(clippy::type_complexity)]
-    fn esnek_tam_ascii_adaylar<'a>(
+    pub(crate) fn esnek_tam_ascii_adaylar<'a>(
         &self,
         kelime: &'a str,
         delta_ascii: f32,
@@ -868,7 +868,13 @@ impl Analyzer {
     /// word-level confidence-gated two-pass Viterbi surface disambiguation, preserving exact
     /// original casing, apostrophes, hyphens, dotted abbreviations, addresses/URLs, whitespace,
     /// and punctuation verbatim.
+    ///
+    /// When the analyzer is configured with [`crate::AnalysisMode::Informal`], additionally
+    /// normalizes colloquial elongations, spoken verb contractions, and fused multi-word forms.
     pub fn restore_diacritics(&self, text: &str) -> String {
+        if self.mode() == crate::AnalysisMode::Informal {
+            return self.restore_informal_text(text);
+        }
         if text.is_empty() {
             return String::new();
         }

@@ -1,5 +1,7 @@
 //! Surface restoration and diacritic normalization helpers (seam for S5/S8).
 
+pub mod informal;
+
 use std::borrow::Cow;
 
 use crate::automaton::Analysis;
