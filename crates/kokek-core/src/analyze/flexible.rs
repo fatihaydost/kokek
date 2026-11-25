@@ -95,6 +95,72 @@ impl Default for FlexiblePolicy {
     }
 }
 
+/// Ablation toggles for [`FlexiblePolicy`] structural guards, Pass-0 ASCII evidence flag, and
+/// second-pass Viterbi redecoding (`train-hooks` evaluation only; default runtime always keeps
+/// all switches enabled).
+#[cfg(any(test, feature = "train-hooks"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlexibleGuards {
+    /// Verified capitalized proper-noun guard (`exact_ozel_koru`).
+    pub proper_guard: bool,
+    /// Open-to-closed POS shift guard when `!kanit_var && !exact_kapali_var`.
+    pub pos_guard: bool,
+    /// Pass-0 strict-failure ASCII evidence flag (`kanit_var`): when `false`, Pass-0 repairs do
+    /// not override `rho_clean`, do not switch `tau` to `tau_evidence`, and do not relax
+    /// `pos_guard`.
+    pub evidence_flag: bool,
+    /// Second-pass contextual Viterbi redecode after Pass-1 surface restoration.
+    pub redecode: bool,
+}
+
+#[cfg(any(test, feature = "train-hooks"))]
+impl FlexibleGuards {
+    /// Production default with every structural guard, evidence flag, and redecoding enabled.
+    pub const ALL_ON: Self = Self {
+        proper_guard: true,
+        pos_guard: true,
+        evidence_flag: true,
+        redecode: true,
+    };
+}
+
+#[cfg(any(test, feature = "train-hooks"))]
+impl Default for FlexibleGuards {
+    #[inline]
+    fn default() -> Self {
+        Self::ALL_ON
+    }
+}
+
+/// İç ablasyon anahtarları (`train-hooks` kapalıyken yalnız `ALL_ON` sabitiyle çağrılır).
+#[derive(Clone, Copy)]
+struct EsnekAnahtar {
+    proper_guard: bool,
+    pos_guard: bool,
+    evidence_flag: bool,
+    redecode: bool,
+}
+
+impl EsnekAnahtar {
+    const ALL_ON: Self = Self {
+        proper_guard: true,
+        pos_guard: true,
+        evidence_flag: true,
+        redecode: true,
+    };
+
+    #[cfg(any(test, feature = "train-hooks"))]
+    #[inline]
+    const fn from_guards(g: FlexibleGuards) -> Self {
+        Self {
+            proper_guard: g.proper_guard,
+            pos_guard: g.pos_guard,
+            evidence_flag: g.evidence_flag,
+            redecode: g.redecode,
+        }
+    }
+}
+
 impl Analyzer {
     /// Bir analizin sözlük güvenirlik katmanını verir:
     /// `0` = uydurma OOV, `1` = `proper-from-corpus.dict`, `2` = doğrulanmış sözlük veya `add_dictionary`.
@@ -367,6 +433,24 @@ impl Analyzer {
         Vec<bool>,
         Vec<Option<usize>>,
     ) {
+        self.esnek_cumle_coz_ic(kelimeler, policy, EsnekAnahtar::ALL_ON)
+    }
+
+    /// İç esnek cümle çözümleme motoru: `train-hooks` kapalıyken yalnız `EsnekAnahtar::ALL_ON`
+    /// sabitiyle çağrıldığından tüm koruyucu kontrolleri derleme zamanında sabitlenir.
+    #[cfg_attr(not(any(test, feature = "train-hooks")), inline(always))]
+    #[allow(clippy::type_complexity)]
+    fn esnek_cumle_coz_ic<'a>(
+        &self,
+        kelimeler: &[&'a str],
+        policy: FlexiblePolicy,
+        anahtar: EsnekAnahtar,
+    ) -> (
+        Vec<Vec<Analysis>>,
+        Vec<Cow<'a, str>>,
+        Vec<bool>,
+        Vec<Option<usize>>,
+    ) {
         let lex = self.lexicon_view();
         let n = kelimeler.len();
         let (tr_say, _pot_say, rho) = FlexiblePolicy::sentence_diacritic_density(kelimeler);
@@ -394,6 +478,7 @@ impl Analyzer {
                 aday_w_w3,
                 Some(aday_ek_puan),
                 None,
+                anahtar.redecode,
             );
         }
 
@@ -440,14 +525,21 @@ impl Analyzer {
             aday_w_w3.push(ww3);
         }
 
-        let kanit_var = onarilan_saf_ascii > 0;
+        let kanit_var = anahtar.evidence_flag && onarilan_saf_ascii > 0;
         let karisik_rejim =
             rho < policy.rho_clean || (policy.evidence_overrides_clean && kanit_var);
 
         // Yüksek yoğunluklu temiz cümle (rho >= rho_clean, Pass-0 ASCII kanıtı yok): ek `analyze_ascii` yok.
         if !karisik_rejim {
             return self.iki_gecisli_viterbi(
-                kelimeler, adaylar, yuzeyler, onarildi, aday_w_w3, None, None,
+                kelimeler,
+                adaylar,
+                yuzeyler,
+                onarildi,
+                aday_w_w3,
+                None,
+                None,
+                anahtar.redecode,
             );
         }
 
@@ -478,7 +570,8 @@ impl Analyzer {
                 let buyuk_i = w.as_bytes().contains(&b'I');
                 // Büyük harfli doğrulanmış özel ad koruması (`Ali`, `Yasin`, `Sami` gibi temiz özel
                 // adları cins isim ASCII adaylarına (`Alı`, `Yaşın`, `Samı`) ezdirme).
-                let exact_ozel_koru = !kucuk_bas
+                let exact_ozel_koru = anahtar.proper_guard
+                    && !kucuk_bas
                     && !kesmeli
                     && adaylar[i].iter().any(|a| {
                         matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
@@ -514,7 +607,8 @@ impl Analyzer {
                     if exact_ozel_koru && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation) {
                         continue;
                     }
-                    if !kanit_var
+                    if anahtar.pos_guard
+                        && !kanit_var
                         && !exact_kapali_var
                         && matches!(a.pos, Pos::Determiner | Pos::Pronoun(_) | Pos::Question)
                     {
@@ -566,6 +660,7 @@ impl Analyzer {
             aday_ek_puan,
             Some(&exact_say),
             secilen_ilk,
+            anahtar.redecode,
         )
     }
 
@@ -579,6 +674,7 @@ impl Analyzer {
         aday_w_w3: Vec<Vec<(u64, u64)>>,
         aday_ek_puan: Option<Vec<Vec<f32>>>,
         exact_say: Option<&[usize]>,
+        redecode: bool,
     ) -> (
         Vec<Vec<Analysis>>,
         Vec<Cow<'a, str>>,
@@ -604,6 +700,7 @@ impl Analyzer {
             aday_ek_puan,
             exact_say,
             secilen,
+            redecode,
         )
     }
 
@@ -618,6 +715,7 @@ impl Analyzer {
         aday_ek_puan: Option<Vec<Vec<f32>>>,
         exact_say: Option<&[usize]>,
         mut secilen: Vec<Option<usize>>,
+        redecode: bool,
     ) -> (
         Vec<Vec<Analysis>>,
         Vec<Cow<'a, str>>,
@@ -650,7 +748,7 @@ impl Analyzer {
             }
         }
 
-        if kelimeler.len() > 1 && degisti {
+        if redecode && kelimeler.len() > 1 && degisti {
             let yeni_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
             let c2 = Cumle::new(&yeni_dilimler);
             secilen = self
@@ -730,7 +828,7 @@ impl Analyzer {
 
         let ek_puan = (!turkce_harfli).then_some(aday_ek_puan);
         self.iki_gecisli_viterbi(
-            kelimeler, adaylar, yuzeyler, onarildi, aday_w_w3, ek_puan, None,
+            kelimeler, adaylar, yuzeyler, onarildi, aday_w_w3, ek_puan, None, true,
         )
     }
 
@@ -749,6 +847,38 @@ impl Analyzer {
         Vec<Option<usize>>,
     ) {
         self.esnek_cumle_coz_politika(words, policy)
+    }
+
+    /// Evaluation hook (`train-hooks`): runs flexible sentence disambiguation under an explicit
+    /// [`FlexiblePolicy`] and [`FlexibleGuards`] ablation switches.
+    #[cfg(feature = "train-hooks")]
+    #[allow(clippy::type_complexity)]
+    pub fn disambiguate_flexible_ablation<'a>(
+        &self,
+        words: &[&'a str],
+        policy: FlexiblePolicy,
+        guards: FlexibleGuards,
+    ) -> (
+        Vec<Vec<Analysis>>,
+        Vec<Cow<'a, str>>,
+        Vec<bool>,
+        Vec<Option<usize>>,
+    ) {
+        self.esnek_cumle_coz_ic(words, policy, EsnekAnahtar::from_guards(guards))
+    }
+
+    /// Evaluation hook (`train-hooks`): reconstructs the Turkish diacritic surface for a candidate
+    /// analysis using the active compiled lexicon.
+    #[cfg(feature = "train-hooks")]
+    pub fn restored_surface(&self, word: &str, analysis: &Analysis) -> String {
+        analiz_yuzeyi(self.lexicon_view(), word, analysis)
+    }
+
+    /// Evaluation hook (`train-hooks` + `ud`): exposes the active UD lemma model for paired
+    /// zero-shot flexible ablations.
+    #[cfg(all(feature = "train-hooks", feature = "ud"))]
+    pub fn lemma_model(&self) -> &crate::disambig::QuantizedModel {
+        self.lemma_model.as_model()
     }
 
     /// Evaluation hook (`train-hooks`): runs the legacy pre-J2 binary sentence-gate decoder
@@ -814,6 +944,21 @@ impl Analyzer {
         self.tam_esnek_okuma_olustur(words, adaylar, yuzeyler, ascii_onarildi, ks, lex)
     }
 
+    /// Evaluation hook (`train-hooks` + `ud`): runs full flexible UD reading (aligned analysis +
+    /// lemma + UPOS) under an explicit [`FlexiblePolicy`] and [`FlexibleGuards`] ablation switches.
+    #[cfg(all(feature = "train-hooks", feature = "ud"))]
+    pub fn disambiguate_full_flexible_ablation<'a>(
+        &self,
+        words: &[&'a str],
+        policy: FlexiblePolicy,
+        guards: FlexibleGuards,
+    ) -> (Vec<crate::ud::Reading>, Vec<Cow<'a, str>>) {
+        let lex = self.lexicon_view();
+        let (adaylar, yuzeyler, ascii_onarildi, ks) =
+            self.esnek_cumle_coz_ic(words, policy, EsnekAnahtar::from_guards(guards));
+        self.tam_esnek_okuma_olustur(words, adaylar, yuzeyler, ascii_onarildi, ks, lex)
+    }
+
     /// Evaluation hook (`train-hooks` + `ud`): runs full flexible UD reading under the legacy
     /// pre-J2 binary sentence gate for paired comparison.
     #[cfg(all(feature = "train-hooks", feature = "ud"))]
@@ -864,17 +1009,13 @@ impl Analyzer {
         (readings, yuzeyler)
     }
 
-    /// Restores missing Turkish diacritics (`ç, ğ, ı, İ, ö, ş, ü`) across arbitrary text via
-    /// word-level confidence-gated two-pass Viterbi surface disambiguation, preserving exact
-    /// original casing, apostrophes, hyphens, dotted abbreviations, addresses/URLs, whitespace,
-    /// and punctuation verbatim.
-    ///
-    /// When the analyzer is configured with [`crate::AnalysisMode::Informal`], additionally
-    /// normalizes colloquial elongations, spoken verb contractions, and fused multi-word forms.
-    pub fn restore_diacritics(&self, text: &str) -> String {
-        if self.mode() == crate::AnalysisMode::Informal {
-            return self.restore_informal_text(text);
-        }
+    #[cfg_attr(not(any(test, feature = "train-hooks")), inline(always))]
+    fn restore_diacritics_ic(
+        &self,
+        text: &str,
+        policy: FlexiblePolicy,
+        anahtar: EsnekAnahtar,
+    ) -> String {
         if text.is_empty() {
             return String::new();
         }
@@ -883,7 +1024,8 @@ impl Analyzer {
 
         for (_sentence, spans) in sentence_spans(text) {
             let tokens: Vec<&str> = spans.iter().map(|p| p.text).collect();
-            let (_adaylar, yuzeyler, onarildi, _secilen) = self.esnek_cumle_coz(&tokens);
+            let (_adaylar, yuzeyler, onarildi, _secilen) =
+                self.esnek_cumle_coz_ic(&tokens, policy, anahtar);
 
             for (span, (yuzey, &onar)) in spans.iter().zip(yuzeyler.iter().zip(&onarildi)) {
                 if span.start >= cursor
@@ -905,12 +1047,38 @@ impl Analyzer {
         }
         out
     }
+
+    /// Evaluation hook (`train-hooks`): restores Turkish diacritics under an explicit
+    /// [`FlexiblePolicy`] and [`FlexibleGuards`] ablation configuration.
+    #[cfg(feature = "train-hooks")]
+    pub fn restore_diacritics_ablation(
+        &self,
+        text: &str,
+        policy: FlexiblePolicy,
+        guards: FlexibleGuards,
+    ) -> String {
+        self.restore_diacritics_ic(text, policy, EsnekAnahtar::from_guards(guards))
+    }
+
+    /// Restores missing Turkish diacritics (`ç, ğ, ı, İ, ö, ş, ü`) across arbitrary text via
+    /// word-level confidence-gated two-pass Viterbi surface disambiguation, preserving exact
+    /// original casing, apostrophes, hyphens, dotted abbreviations, addresses/URLs, whitespace,
+    /// and punctuation verbatim.
+    ///
+    /// When the analyzer is configured with [`crate::AnalysisMode::Informal`], additionally
+    /// normalizes colloquial elongations, spoken verb contractions, and fused multi-word forms.
+    pub fn restore_diacritics(&self, text: &str) -> String {
+        if self.mode() == crate::AnalysisMode::Informal {
+            return self.restore_informal_text(text);
+        }
+        self.restore_diacritics_ic(text, FlexiblePolicy::DEFAULT, EsnekAnahtar::ALL_ON)
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::FlexiblePolicy;
+    use super::{EsnekAnahtar, FlexibleGuards, FlexiblePolicy};
     use crate::tr::CozumleyiciTrExt;
     use crate::{AnalysisMode, Analyzer};
 
@@ -1074,5 +1242,99 @@ mod tests {
             "Bağlantı: https://ornek.tr/urun/1923 ve 2023'ün verisi."
         );
         assert_eq!(c.restore_diacritics("ISIK"), "IŞIK");
+    }
+
+    #[test]
+    fn flexible_guards_ablation_switches_and_all_on_parity() {
+        let c = Analyzer::new();
+
+        // `ALL_ON` tüm örneklerde varsayılan `restore_diacritics` ile birebir aynı olmalı.
+        for ornek in [
+            "Yeni urun cok beğenildi.",
+            "Öğrencilerimiz bugün çok güzel şenlikler düzenledi, cok eglendi.",
+            "Ali ve Yasin su içti, sonra eve gitti.",
+            "Ogrencilerimiz sirketin e-postasina kisa yanit yazdi.",
+        ] {
+            assert_eq!(
+                c.restore_diacritics_ic(
+                    ornek,
+                    FlexiblePolicy::DEFAULT,
+                    EsnekAnahtar::from_guards(FlexibleGuards::ALL_ON),
+                ),
+                c.restore_diacritics(ornek),
+                "ALL_ON varsayılan çıktıyla birebir eşleşmeli: {ornek}"
+            );
+        }
+
+        // `evidence_flag = false` iken `rho >= 0.65` olan cümlede Pass-0 `eglendi` kanıtı temiz
+        // rejim kapısını aşmaz; sıkı sözlükte geçerli olan `gecen` (`gece+n`) onarılmaz.
+        let kanitli = "Öğrencilerimiz bugün çok güzel şenlikler düzenledi, gecen yıl eglendi.";
+        assert_eq!(
+            c.restore_diacritics(kanitli),
+            "Öğrencilerimiz bugün çok güzel şenlikler düzenledi, geçen yıl eğlendi."
+        );
+        let kanitsiz_pol = FlexiblePolicy {
+            evidence_overrides_clean: false,
+            ..FlexiblePolicy::DEFAULT
+        };
+        let kanitsiz_anahtar = EsnekAnahtar::from_guards(FlexibleGuards {
+            evidence_flag: false,
+            ..FlexibleGuards::ALL_ON
+        });
+        assert_eq!(
+            c.restore_diacritics_ic(kanitli, kanitsiz_pol, kanitsiz_anahtar),
+            "Öğrencilerimiz bugün çok güzel şenlikler düzenledi, gecen yıl eğlendi."
+        );
+
+        // `pos_guard = false` + `tau = -inf`: `su` için kapalı-sınıf `şu` adayı havuza girebilir.
+        let marjsiz = FlexiblePolicy {
+            tau_0: f32::NEG_INFINITY,
+            tau_slope: 0.0,
+            tau_evidence: f32::NEG_INFINITY,
+            ..FlexiblePolicy::DEFAULT
+        };
+        let cumle = ["Ali", "ve", "Yasin", "su", "içti", "."];
+        let (aday_korumali, _, _, _) = c.esnek_cumle_coz_ic(
+            &cumle,
+            marjsiz,
+            EsnekAnahtar::from_guards(FlexibleGuards::ALL_ON),
+        );
+        let (aday_pos_kapali, _, _, _) = c.esnek_cumle_coz_ic(
+            &cumle,
+            marjsiz,
+            EsnekAnahtar::from_guards(FlexibleGuards {
+                pos_guard: false,
+                ..FlexibleGuards::ALL_ON
+            }),
+        );
+        assert!(
+            !aday_korumali[3].iter().any(|a| a.root == "şu"
+                && matches!(a.pos, crate::Pos::Determiner | crate::Pos::Pronoun(_))),
+            "POS koruyucusu açıkken `su` havuzuna kapalı-sınıf `şu` (Det/Pron) girmemeli"
+        );
+        assert!(
+            aday_pos_kapali[3].iter().any(|a| a.root == "şu"
+                && matches!(a.pos, crate::Pos::Determiner | crate::Pos::Pronoun(_))),
+            "POS koruyucusu kapalıyken `su` havuzuna kapalı-sınıf `şu` (Det/Pron) girmeli"
+        );
+
+        // `proper_guard = false` + `tau = -inf`: büyük harfli doğrulanmış özel ad `Yasin` için
+        // cins isim ASCII adayı (`yaşın` / `yaş`) havuza girebilir.
+        let (aday_ozel_kapali, _, _, _) = c.esnek_cumle_coz_ic(
+            &cumle,
+            marjsiz,
+            EsnekAnahtar::from_guards(FlexibleGuards {
+                proper_guard: false,
+                ..FlexibleGuards::ALL_ON
+            }),
+        );
+        assert!(
+            !aday_korumali[2].iter().any(|a| a.root == "yaş"),
+            "Özel ad koruyucusu açıkken `Yasin` havuzuna `yaş` girmemeli"
+        );
+        assert!(
+            aday_ozel_kapali[2].iter().any(|a| a.root == "yaş"),
+            "Özel ad koruyucusu kapalıyken `Yasin` havuzuna `yaş` girmeli"
+        );
     }
 }
