@@ -22,6 +22,8 @@ pub mod types;
 pub mod ud;
 
 // Core English primary re-exports.
+#[cfg(feature = "train-hooks")]
+pub use analyze::FlexibleGuards;
 pub use analyze::{
     AnalysisMode, Analyzer, AnalyzerBuilder, CacheConfig, FlexiblePolicy, Token, fallback_root,
     fallback_roots,

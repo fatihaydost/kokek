@@ -14,6 +14,8 @@ pub use crate::automaton::{Analysis, Morpheme};
 pub use builder::AnalyzerBuilder;
 pub use cache::CacheConfig;
 pub use fallback::{fallback_root, fallback_roots};
+#[cfg(feature = "train-hooks")]
+pub use flexible::FlexibleGuards;
 pub use flexible::FlexiblePolicy;
 
 #[cfg(feature = "ud")]
