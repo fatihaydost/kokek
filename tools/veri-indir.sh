@@ -19,6 +19,8 @@
 # Seçenekler:
 #   YALNIZ_ICSEL=1 ./tools/veri-indir.sh   # yalnız `veri/`
 #   YALNIZ_DIS=1   ./tools/veri-indir.sh   # yalnız `DENEY_DIZINI`
+#   UD_OOD=1       ./tools/veri-indir.sh   # ayrıca eğitime girmeyen 5 UD 2.18 OOD test kümesi
+#                                          # (PUD, GB, Tourism, Atis, FrameNet — yalnız test, README, LICENSE)
 #   VERI_DIZINI=/tmp/kokek-v DENEY_DIZINI=/tmp/kokek-d ./tools/veri-indir.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -71,6 +73,39 @@ f58d60666d3a9a7fea843b36444da5d6a7849b1172a851b2223479682c53d0d4  ud/IMST-dev.co
 85845ebc49211199b815b5a20d46ddfa99c5bfddd42e881074b1a28ef1d43026  ud/Penn-test.conllu
 EOF
   )
+
+  # İsteğe bağlı: eğitime girmeyen 5 Türkçe UD 2.18 OOD değerlendirme kümesi (yalnız test + README + LICENSE)
+  if [ "${UD_OOD:-0}" = "1" ]; then
+    for kv in "PUD:tr_pud" "GB:tr_gb" "Tourism:tr_tourism" "Atis:tr_atis" "FrameNet:tr_framenet"; do
+      ad="${kv%%:*}"
+      onek="${kv#*:}"
+      taban="https://raw.githubusercontent.com/UniversalDependencies/UD_Turkish-${ad}/${UD_ETIKET}"
+      indir "$VERI/ud/${ad}-test.conllu" "${taban}/${onek}-ud-test.conllu"
+      indir "$VERI/ud/${ad}-README.md"   "${taban}/README.md"
+      indir "$VERI/ud/${ad}-LICENSE.txt" "${taban}/LICENSE.txt"
+    done
+
+    (
+      cd "$VERI"
+      sha256sum -c - <<'EOF'
+7c1b6fe01662a7617758fbecdda6af6fc3914ace46b1809d6514af0a1c1df88c  ud/PUD-test.conllu
+eb8cbfbf881fe9e073f4749406cb23ba83fab7adaea2230350311c2b09c8b6c5  ud/PUD-README.md
+b278eb53fe50b8bb7fa0d90fb8536c35fdcaa80f9d63812cb51db539555d2a89  ud/PUD-LICENSE.txt
+c1c422c19238b49185a818968354d5dffdf94b2148639b818f3fca598d051dd5  ud/GB-test.conllu
+2482dfb8e968c0b8105be03b65794c0a1fa34e4b7680c4003a83dc7563bb7293  ud/GB-README.md
+899b1804a12ebc090b96339614eede1b64b686721b650a71430b55b5235f7f79  ud/GB-LICENSE.txt
+7735c10f1a9b0f58b6f2aa9fcc8880277594ec5ce5c2aef1605687e58ae16ba4  ud/Tourism-test.conllu
+a1f8a94147241764bcd7604961b79c4e7f8dff65b295ffae77a70eaee061cb0d  ud/Tourism-README.md
+899b1804a12ebc090b96339614eede1b64b686721b650a71430b55b5235f7f79  ud/Tourism-LICENSE.txt
+011de5ad556c78368712eb5aeaa67449a319e708b682a69001ca4bba17452ac5  ud/Atis-test.conllu
+4a81d9b8be951f2c19ebc7aac2b7b4a8f1747b68b975ca2419d2048d6667c901  ud/Atis-README.md
+899b1804a12ebc090b96339614eede1b64b686721b650a71430b55b5235f7f79  ud/Atis-LICENSE.txt
+0a6efc7910e3e931099e30a7a14be94dba21866b4403e9cb80e329ea20e50ec1  ud/FrameNet-test.conllu
+c296532b841b95cdfad0f03b12e579cc8d5ed93ff96eb3336675c0ce2e8835fb  ud/FrameNet-README.md
+899b1804a12ebc090b96339614eede1b64b686721b650a71430b55b5235f7f79  ud/FrameNet-LICENSE.txt
+EOF
+    )
+  fi
 fi
 
 if [ "${YALNIZ_ICSEL:-0}" != "1" ]; then
