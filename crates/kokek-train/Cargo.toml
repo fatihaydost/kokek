@@ -47,3 +47,7 @@ required-features = ["train"]
 [[bin]]
 name = "m1b_kapsam"
 required-features = ["ud"]
+
+[[bin]]
+name = "m1a_dev_olc"
+required-features = ["train"]

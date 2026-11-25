@@ -18,6 +18,7 @@ use kokek_core::disambig::{
     ozellikler_ablasyon, ozellikler_j7_aday, ozellikler_lemma, v3_gecis_anahtarlar,
     v3_tekli_anahtarlar,
 };
+use kokek_core::lexicon::{CompiledLexicon, LexiconView};
 use kokek_core::tr::{Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};
 use std::collections::HashMap;
 
@@ -1173,6 +1174,734 @@ fn gurultulu_ornek_kur(
     )
 }
 
+fn kesme_mi_egit(c: char) -> bool {
+    matches!(c, '\'' | '’')
+}
+
+fn turkce_buyut_harf_egit(c: char) -> char {
+    match c {
+        'i' => 'İ',
+        'ı' => 'I',
+        'ç' => 'Ç',
+        'ğ' => 'Ğ',
+        'ö' => 'Ö',
+        'ş' => 'Ş',
+        'ü' => 'Ü',
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn ascii_katlanabilir_mi_egit(w: &str) -> bool {
+    w.bytes().any(|b| {
+        matches!(
+            b.to_ascii_lowercase(),
+            b'c' | b'g' | b'i' | b'o' | b's' | b'u'
+        )
+    })
+}
+
+/// `kokek_core::normalize::analiz_yuzeyi` ile birebir aynı aday-bazlı Türkçe yüzey üretimi.
+fn analiz_yuzeyi_egit(lex: LexiconView<'_>, kelime: &str, a: &Analiz) -> String {
+    let harfler: Vec<char> = kelime.chars().collect();
+    let kesme_konumu = harfler.iter().position(|&c| kesme_mi_egit(c));
+    let noktali_kisaltma = kesme_konumu.is_some_and(|k| {
+        harfler[..k].contains(&'.') && harfler[..k].iter().any(|c| c.is_alphabetic())
+    });
+    let atla = |i: usize, c: char| -> bool {
+        if kesme_mi_egit(c) {
+            return true;
+        }
+        if noktali_kisaltma && kesme_konumu.is_some_and(|k| i < k) && c == '.' {
+            return true;
+        }
+        c == '-'
+            && i > 0
+            && harfler[i - 1].is_alphabetic()
+            && harfler.get(i + 1).copied().is_some_and(char::is_alphabetic)
+    };
+
+    let mut duz_esnek = String::with_capacity(kelime.len());
+    for (i, &c) in harfler.iter().enumerate() {
+        if !atla(i, c) {
+            let k = match c {
+                'I' | 'İ' => 'i',
+                _ => kokek_core::phonology::sapkasiz_harf(c.to_lowercase().next().unwrap_or(c)),
+            };
+            duz_esnek.push(k);
+        }
+    }
+
+    let ek_harf: usize = a.morphemes.iter().map(|e| e.surface.chars().count()).sum();
+    let duz_harf = duz_esnek.chars().count();
+    let Some(govde_harf) = duz_harf.checked_sub(ek_harf) else {
+        return kelime.to_string();
+    };
+    let govde_bayt = duz_esnek
+        .char_indices()
+        .nth(govde_harf)
+        .map_or(duz_esnek.len(), |(b, _)| b);
+    let bas = &duz_esnek[..govde_bayt];
+    let ilk_unlu = a
+        .morphemes
+        .iter()
+        .flat_map(|e| e.surface.chars())
+        .next()
+        .map(kokek_core::phonology::unlu_mu);
+
+    let bas_ascii = kokek_core::phonology::ascii_katla(bas);
+    let mut govde_yuzey: Option<&str> = None;
+    lex.for_each_ascii_stem_filtered(
+        &bas_ascii,
+        |y| kokek_core::phonology::esnek_uyumlu(bas, y),
+        |hit| {
+            if govde_yuzey.is_some() {
+                return;
+            }
+            let uygun = match hit.unlu_ister {
+                Some(ister) => {
+                    if ister {
+                        ilk_unlu == Some(true)
+                    } else {
+                        ilk_unlu != Some(true)
+                    }
+                }
+                None => true,
+            };
+            if uygun
+                && hit.kok.kok == a.root
+                && hit.kok.tur == a.pos
+                && hit.kok.ham == a.dictionary_form
+            {
+                govde_yuzey = Some(hit.yuzey);
+            }
+        },
+    );
+    let govde_yuzey = govde_yuzey.unwrap_or(bas);
+
+    let mut tr_harfler = govde_yuzey
+        .chars()
+        .chain(a.morphemes.iter().flat_map(|e| e.surface.chars()));
+    let mut cikti = String::with_capacity(kelime.len() + 8);
+    for (i, &c) in harfler.iter().enumerate() {
+        if atla(i, c) {
+            cikti.push(c);
+            continue;
+        }
+        let Some(tc) = tr_harfler.next() else {
+            return kelime.to_string();
+        };
+        cikti.push(if c.is_uppercase() {
+            turkce_buyut_harf_egit(tc)
+        } else {
+            tc
+        });
+    }
+    if tr_harfler.next().is_some() {
+        return kelime.to_string();
+    }
+    cikti
+}
+
+struct GurultuluUdOrnek {
+    kelimeler: Vec<String>,
+    adaylar: Vec<Vec<Analiz>>,
+    aday_yuzey: Vec<Vec<String>>,
+    aday_ek_puan: Vec<Vec<f32>>,
+    tam_uyum: Vec<Vec<bool>>,
+    alan: usize,
+    altin_var: Vec<bool>,
+}
+
+/// Temiz UD eğitim örneğinden belirlenimci gürültülü UD lemma örneği kurar.
+/// Esnek çözümleme adaylarını (`flexible_train_candidates`) aday yüzeyine göre gruplayıp her
+/// yüzey için UD lemma adaylarını (`lemma_adaylari`) üretir; aday başına onarılmış yüzey ve
+/// temiz-yüzey önyargısı (`delta_ascii`) korunur.
+fn ud_gurultulu_ornek_kur(
+    o: &Ornek,
+    rate: f64,
+    rng: &mut Rng64,
+    delta_ascii: f32,
+    c: &Cozumleyici,
+    lex: LexiconView<'_>,
+) -> (GurultuluUdOrnek, usize, usize) {
+    let bozuk = cumle_boz(&o.kelimeler, rate, rng);
+    let n = bozuk.len();
+    let mut kelimeler = Vec::with_capacity(n);
+    let mut adaylar = Vec::with_capacity(n);
+    let mut aday_yuzey = Vec::with_capacity(n);
+    let mut aday_ek_puan = Vec::with_capacity(n);
+    let mut tam_uyum = Vec::with_capacity(n);
+    let mut altin_var = Vec::with_capacity(n);
+    let mut temiz_altin_tok = 0usize;
+    let mut eslesen_altin_tok = 0usize;
+
+    for (i, bw) in bozuk.iter().enumerate() {
+        let Some(g) = &o.altin[i] else {
+            kelimeler.push(bw.clone());
+            adaylar.push(Vec::new());
+            aday_yuzey.push(Vec::new());
+            aday_ek_puan.push(Vec::new());
+            tam_uyum.push(Vec::new());
+            altin_var.push(false);
+            continue;
+        };
+
+        let (ad, y_init, yuzeyler_i, ek_i) = if !bw.is_ascii() || !ascii_katlanabilir_mi_egit(bw) {
+            if bw == &o.kelimeler[i] {
+                let a = o.adaylar[i].clone();
+                let yv = vec![bw.clone(); a.len()];
+                let ev = vec![0.0f32; a.len()];
+                (a, bw.clone(), yv, ev)
+            } else {
+                let (_pa, y_cow, _, _) = c.flexible_train_candidates(bw, delta_ascii);
+                let y_s = y_cow.into_owned();
+                let a = c.lemma_adaylari(&y_s);
+                let yv = vec![y_s.clone(); a.len()];
+                let ev = vec![0.0f32; a.len()];
+                (a, y_s, yv, ev)
+            }
+        } else {
+            let (parse_ad, y_cow, _ww3, ek_parse) = c.flexible_train_candidates(bw, delta_ascii);
+            let y_s = y_cow.into_owned();
+            if parse_ad.is_empty() {
+                let a = c.lemma_adaylari(bw);
+                let yv = vec![bw.clone(); a.len()];
+                let ev = vec![0.0f32; a.len()];
+                (a, y_s, yv, ev)
+            } else {
+                // `parse_ad` adaylarını onarılmış yüzeylere ayır (ilk görülme sırası korunur).
+                let mut yuzey_gruplar: Vec<(String, f32, Vec<Analiz>)> = Vec::new();
+                for (pa, &ek_val) in parse_ad.into_iter().zip(&ek_parse) {
+                    let ya = analiz_yuzeyi_egit(lex, bw, &pa);
+                    if let Some(grp) = yuzey_gruplar.iter_mut().find(|(s, _, _)| *s == ya) {
+                        if ek_val > grp.1 {
+                            grp.1 = ek_val;
+                        }
+                        grp.2.push(pa);
+                    } else {
+                        yuzey_gruplar.push((ya, ek_val, vec![pa]));
+                    }
+                }
+                let kucuk_bas = bw.chars().next().is_some_and(char::is_lowercase);
+                let kesmeli = bw.chars().any(kesme_mi_egit);
+                let mut birlesik_ad: Vec<Analiz> = Vec::new();
+                let mut birlesik_yz: Vec<String> = Vec::new();
+                let mut birlesik_ek: Vec<f32> = Vec::new();
+                for (ys, surf_ek, surf_parses) in &yuzey_gruplar {
+                    let mut ekle_aday = |cand: Analiz, yz: &str, ekv: f32| {
+                        if !birlesik_ad
+                            .iter()
+                            .any(|b| b.root == cand.root && b.morphemes == cand.morphemes)
+                        {
+                            birlesik_ad.push(cand);
+                            birlesik_yz.push(yz.to_string());
+                            birlesik_ek.push(ekv);
+                        }
+                    };
+                    let surf_ozel_var = surf_parses
+                        .iter()
+                        .any(|p| matches!(p.pos, Tur::ProperNoun | Tur::Abbreviation));
+                    for cand in c.lemma_adaylari(ys) {
+                        if !kesmeli
+                            && kucuk_bas
+                            && !surf_ozel_var
+                            && matches!(cand.pos, Tur::ProperNoun | Tur::Abbreviation)
+                        {
+                            continue;
+                        }
+                        ekle_aday(cand, ys, *surf_ek);
+                    }
+                }
+                (birlesik_ad, y_s, birlesik_yz, birlesik_ek)
+            }
+        };
+
+        let temiz_var = o.tam_uyum[i].iter().any(|&x| x);
+        let tm: Vec<bool> = ad.iter().map(|a| dogru_kok(a, &g.kok)).collect();
+        if temiz_var {
+            temiz_altin_tok += 1;
+            if tm.iter().any(|&x| x) {
+                eslesen_altin_tok += 1;
+            }
+        }
+        kelimeler.push(y_init);
+        adaylar.push(ad);
+        aday_yuzey.push(yuzeyler_i);
+        aday_ek_puan.push(ek_i);
+        tam_uyum.push(tm);
+        altin_var.push(true);
+    }
+
+    (
+        GurultuluUdOrnek {
+            kelimeler,
+            adaylar,
+            aday_yuzey,
+            aday_ek_puan,
+            tam_uyum,
+            alan: o.alan,
+            altin_var,
+        },
+        temiz_altin_tok,
+        eslesen_altin_tok,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn viterbi_ud_gurultulu_agirlikla(
+    cu_baz: &Cumle<'_>,
+    ov_cumleler: &[Vec<(Cumle<'_>, usize)>],
+    surf_idx: &[Vec<Option<usize>>],
+    adaylar: &[Vec<Analiz>],
+    aday_ek_puan: Option<&[Vec<f32>]>,
+    ag: &ViterbiAgirlik<'_>,
+    maske: Option<&[Vec<bool>]>,
+    f: &mut Vec<u64>,
+) -> Vec<Option<usize>> {
+    let n = adaylar.len();
+    let mut secim = vec![None; n];
+    let mut zincir_bas: Option<usize> = None;
+    let mut izler: Vec<Vec<usize>> = Vec::with_capacity(n);
+    let mut onceki_skorlar: Vec<f32> = Vec::new();
+    let mut simdi_skorlar: Vec<f32> = Vec::new();
+
+    let anlik_skor = |f: &[u64]| -> f32 {
+        if ag.alan_ac {
+            f.iter()
+                .map(|k| {
+                    ag.w.get(k).copied().unwrap_or(0.0) + ag.alan_w.get(k).copied().unwrap_or(0.0)
+                })
+                .sum()
+        } else {
+            f.iter().map(|k| ag.w.get(k).copied().unwrap_or(0.0)).sum()
+        }
+    };
+
+    let iz_coz = |bitis: usize,
+                  bas: usize,
+                  son_dp: &[f32],
+                  iz_tablo: &[Vec<usize>],
+                  cikti: &mut [Option<usize>]| {
+        let mut en_k = 0usize;
+        let mut en_s = f32::NEG_INFINITY;
+        for (k, &s) in son_dp.iter().enumerate() {
+            if s > en_s {
+                en_s = s;
+                en_k = k;
+            }
+        }
+        let mut k = en_k;
+        for j in (bas..bitis).rev() {
+            cikti[j] = Some(k);
+            if j > bas {
+                k = iz_tablo[j][k];
+            }
+        }
+    };
+
+    for (i, ad) in adaylar.iter().enumerate() {
+        if ad.is_empty() {
+            if let Some(bas) = zincir_bas.take() {
+                iz_coz(i, bas, &onceki_skorlar, &izler, &mut secim);
+            }
+            onceki_skorlar.clear();
+            izler.push(Vec::new());
+            continue;
+        }
+        if zincir_bas.is_none() {
+            zincir_bas = Some(i);
+        }
+        let m = onceki_skorlar.len();
+        if m <= 1 && ad.len() == 1 {
+            izler.push(vec![0]);
+            onceki_skorlar.clear();
+            onceki_skorlar.push(0.0);
+            continue;
+        }
+        let m_aktif = maske.and_then(|ms| {
+            let mk = ms[i].as_slice();
+            mk.iter().any(|&x| x).then_some(mk)
+        });
+        let ek_satir = aday_ek_puan.and_then(|t| t.get(i)).map(Vec::as_slice);
+        simdi_skorlar.clear();
+        simdi_skorlar.resize(ad.len(), f32::NEG_INFINITY);
+        let mut iz = vec![0usize; ad.len()];
+
+        if m == 0 {
+            for (k, a) in ad.iter().enumerate() {
+                if m_aktif.is_some_and(|mk| !mk[k]) {
+                    continue;
+                }
+                let (cu_k, pos_k) = match surf_idx[i][k] {
+                    Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                    None => (cu_baz, i),
+                };
+                ozellikler_lemma(cu_k, pos_k, a, None, f);
+                let ek = ek_satir.and_then(|v| v.get(k).copied()).unwrap_or(0.0);
+                simdi_skorlar[k] = anlik_skor(f) + ek;
+            }
+        } else {
+            for (k, a) in ad.iter().enumerate() {
+                if m_aktif.is_some_and(|mk| !mk[k]) {
+                    continue;
+                }
+                let (cu_k, pos_k) = match surf_idx[i][k] {
+                    Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                    None => (cu_baz, i),
+                };
+                let ek = ek_satir.and_then(|v| v.get(k).copied()).unwrap_or(0.0);
+                let mut en_p = 0usize;
+                let mut en_s = f32::NEG_INFINITY;
+                for (p, &p_skor) in onceki_skorlar.iter().enumerate() {
+                    if p_skor == f32::NEG_INFINITY {
+                        continue;
+                    }
+                    ozellikler_lemma(cu_k, pos_k, a, Some(&adaylar[i - 1][p]), f);
+                    let s = p_skor + anlik_skor(f);
+                    if s > en_s {
+                        en_s = s;
+                        en_p = p;
+                    }
+                }
+                iz[k] = en_p;
+                simdi_skorlar[k] = if ad.len() == 1 { 0.0 } else { en_s + ek };
+            }
+        }
+        izler.push(iz);
+        std::mem::swap(&mut onceki_skorlar, &mut simdi_skorlar);
+    }
+
+    if let Some(bas) = zincir_bas {
+        iz_coz(n, bas, &onceki_skorlar, &izler, &mut secim);
+    }
+    secim
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ud_gurultulu_algilayici_adim(
+    go: &GurultuluUdOrnek,
+    viterbi_kip: bool,
+    delta_aktif: bool,
+    e: &mut Egitici,
+    alanlar: &mut [HashMap<u64, f32>],
+    alan_ac: bool,
+    f: &mut Vec<u64>,
+    g: &mut Vec<u64>,
+) {
+    let n = go.kelimeler.len();
+    let ham: Vec<&str> = go.kelimeler.iter().map(String::as_str).collect();
+    let mut cu_baz = Cumle::new(&ham);
+    cu_baz.turleri_kur(&go.adaylar);
+
+    // Yalnız aday yüzeyi `kelimeler[i]`'den farklı olan benzersiz yüzeyler için 1..=3 tokenlık
+    // yerel pencere `Cumle`'leri kur (`ozellikler_lemma` yalnız `i-1, i, i+1` bağlamını okur).
+    let mut surf_idx: Vec<Vec<Option<usize>>> = Vec::with_capacity(n);
+    let mut ov_ham: Vec<Vec<(Vec<&str>, usize, usize)>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut uniq: Vec<&str> = Vec::new();
+        let mut idx_row = Vec::with_capacity(go.adaylar[i].len());
+        for yz in &go.aday_yuzey[i] {
+            if yz == &go.kelimeler[i] {
+                idx_row.push(None);
+            } else if let Some(u) = uniq.iter().position(|&s| s == yz.as_str()) {
+                idx_row.push(Some(u));
+            } else {
+                idx_row.push(Some(uniq.len()));
+                uniq.push(yz.as_str());
+            }
+        }
+        surf_idx.push(idx_row);
+        let bas = i.saturating_sub(1);
+        let bit = (i + 2).min(n);
+        let pos = i - bas;
+        let mut row_ham = Vec::with_capacity(uniq.len());
+        for s in uniq {
+            let mut w = ham[bas..bit].to_vec();
+            w[pos] = s;
+            row_ham.push((w, bas, bit));
+        }
+        ov_ham.push(row_ham);
+    }
+    let ov_cumleler: Vec<Vec<(Cumle<'_>, usize)>> = ov_ham
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .map(|(w, bas, bit)| {
+                    let mut cu_w = Cumle::new(w);
+                    cu_w.turleri_kur(&go.adaylar[*bas..*bit]);
+                    (cu_w, i - *bas)
+                })
+                .collect()
+        })
+        .collect();
+
+    let ek_opt = delta_aktif.then_some(go.aday_ek_puan.as_slice());
+
+    if viterbi_kip {
+        e.c += 1.0;
+        let ag = ViterbiAgirlik {
+            w: &e.w,
+            alan_w: &alanlar[go.alan],
+            alan_ac,
+        };
+        let tahmin = viterbi_ud_gurultulu_agirlikla(
+            &cu_baz,
+            &ov_cumleler,
+            &surf_idx,
+            &go.adaylar,
+            ek_opt,
+            &ag,
+            None,
+            f,
+        );
+        let hata_var = go.adaylar.iter().enumerate().any(|(i, ad)| {
+            if ad.is_empty() || !go.altin_var[i] {
+                return false;
+            }
+            let tm = go.tam_uyum[i].as_slice();
+            tm.iter().any(|&x| x) && tahmin[i].is_none_or(|t| !tm[t])
+        });
+        if hata_var {
+            let altin_yol = viterbi_ud_gurultulu_agirlikla(
+                &cu_baz,
+                &ov_cumleler,
+                &surf_idx,
+                &go.adaylar,
+                ek_opt,
+                &ag,
+                Some(&go.tam_uyum),
+                f,
+            );
+            let mut onceki_d: Option<&Analiz> = None;
+            let mut onceki_t: Option<&Analiz> = None;
+            for (i, ad) in go.adaylar.iter().enumerate() {
+                let (Some(d), Some(t)) = (altin_yol[i], tahmin[i]) else {
+                    onceki_d = None;
+                    onceki_t = None;
+                    continue;
+                };
+                let ayni_onceki = match (onceki_d, onceki_t) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => std::ptr::eq(x, y),
+                    _ => false,
+                };
+                if d != t || !ayni_onceki {
+                    let (cu_d, pos_d) = match surf_idx[i][d] {
+                        Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                        None => (&cu_baz, i),
+                    };
+                    let (cu_t, pos_t) = match surf_idx[i][t] {
+                        Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                        None => (&cu_baz, i),
+                    };
+                    ozellikler_lemma(cu_d, pos_d, &ad[d], onceki_d, f);
+                    ozellikler_lemma(cu_t, pos_t, &ad[t], onceki_t, g);
+                    e.guncelle(f.iter().copied(), 1.0);
+                    e.guncelle(g.iter().copied(), -1.0);
+                    if alan_ac {
+                        for k in f.iter() {
+                            *alanlar[go.alan].entry(*k).or_default() += 1.0;
+                        }
+                        for k in g.iter() {
+                            *alanlar[go.alan].entry(*k).or_default() -= 1.0;
+                        }
+                    }
+                }
+                onceki_d = Some(&ad[d]);
+                onceki_t = Some(&ad[t]);
+            }
+        }
+    } else {
+        let mut onceki: Option<&Analiz> = None;
+        for (i, ad) in go.adaylar.iter().enumerate() {
+            e.c += 1.0;
+            if ad.is_empty() {
+                onceki = None;
+                continue;
+            }
+            let skor = |k: usize, buf: &mut Vec<u64>| {
+                let (cu_k, pos_k) = match surf_idx[i][k] {
+                    Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                    None => (&cu_baz, i),
+                };
+                ozellikler_lemma(cu_k, pos_k, &ad[k], onceki, buf);
+                let s: f32 = buf
+                    .iter()
+                    .map(|key| {
+                        e.w.get(key).copied().unwrap_or(0.0)
+                            + alanlar[go.alan].get(key).copied().unwrap_or(0.0)
+                    })
+                    .sum();
+                let ek = ek_opt
+                    .and_then(|t| t.get(i))
+                    .and_then(|v| v.get(k).copied())
+                    .unwrap_or(0.0);
+                s + ek
+            };
+            let en_filtre = |maske: Option<&[bool]>, buf: &mut Vec<u64>| {
+                (0..ad.len())
+                    .filter(|&k| maske.is_none_or(|m| m[k]))
+                    .map(|k| (k, skor(k, buf)))
+                    .max_by(|x, y| x.1.total_cmp(&y.1))
+                    .map(|(k, _)| k)
+            };
+            let tahmin = en_filtre(None, f).unwrap();
+            let tm = go.tam_uyum[i].as_slice();
+            let dogru_k = if go.altin_var[i] {
+                en_filtre(Some(tm), f)
+            } else {
+                None
+            };
+            match dogru_k {
+                Some(d) if !tm[tahmin] => {
+                    let (cu_d, pos_d) = match surf_idx[i][d] {
+                        Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                        None => (&cu_baz, i),
+                    };
+                    let (cu_t, pos_t) = match surf_idx[i][tahmin] {
+                        Some(s) => (&ov_cumleler[i][s].0, ov_cumleler[i][s].1),
+                        None => (&cu_baz, i),
+                    };
+                    ozellikler_lemma(cu_d, pos_d, &ad[d], onceki, f);
+                    ozellikler_lemma(cu_t, pos_t, &ad[tahmin], onceki, g);
+                    e.guncelle(f.iter().copied(), 1.0);
+                    e.guncelle(g.iter().copied(), -1.0);
+                    if alan_ac {
+                        for k in f.iter() {
+                            *alanlar[go.alan].entry(*k).or_default() += 1.0;
+                        }
+                        for k in g.iter() {
+                            *alanlar[go.alan].entry(*k).or_default() -= 1.0;
+                        }
+                    }
+                    onceki = Some(&ad[d]);
+                }
+                Some(_) => onceki = Some(&ad[tahmin]),
+                None => onceki = Some(&ad[tahmin]),
+            }
+        }
+    }
+}
+
+/// Temiz bir UD cümlesi üzerinde tek algılayıcı eğitim adımı (`viterbi_kip` veya açgözlü).
+#[allow(clippy::too_many_arguments)]
+fn ud_temiz_algilayici_adim(
+    o: &Ornek,
+    viterbi_kip: bool,
+    e: &mut Egitici,
+    alanlar: &mut [HashMap<u64, f32>],
+    alan_ac: bool,
+    f: &mut Vec<u64>,
+    g: &mut Vec<u64>,
+) {
+    let ham: Vec<&str> = o.kelimeler.iter().map(String::as_str).collect();
+    let mut cu = Cumle::new(&ham);
+    cu.turleri_kur(&o.adaylar);
+    let oz = ozellik_fn();
+    if viterbi_kip {
+        e.c += 1.0;
+        let ag = ViterbiAgirlik {
+            w: &e.w,
+            alan_w: &alanlar[o.alan],
+            alan_ac,
+        };
+        let tahmin = viterbi_agirlikla(&cu, &o.adaylar, oz, &ag, None, f);
+        let hata_var = o.adaylar.iter().enumerate().any(|(i, ad)| {
+            if ad.is_empty() || o.altin[i].is_none() {
+                return false;
+            }
+            let tm = o.tam_uyum[i].as_slice();
+            tm.iter().any(|&x| x) && tahmin[i].is_none_or(|t| !tm[t])
+        });
+        if hata_var {
+            let altin_yol = viterbi_agirlikla(&cu, &o.adaylar, oz, &ag, Some(&o.tam_uyum), f);
+            let mut onceki_d: Option<&Analiz> = None;
+            let mut onceki_t: Option<&Analiz> = None;
+            for (i, ad) in o.adaylar.iter().enumerate() {
+                let (Some(d), Some(t)) = (altin_yol[i], tahmin[i]) else {
+                    onceki_d = None;
+                    onceki_t = None;
+                    continue;
+                };
+                let ayni_onceki = match (onceki_d, onceki_t) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => std::ptr::eq(x, y),
+                    _ => false,
+                };
+                if d != t || !ayni_onceki {
+                    oz(&cu, i, &ad[d], onceki_d, f);
+                    oz(&cu, i, &ad[t], onceki_t, g);
+                    e.guncelle(f.iter().copied(), 1.0);
+                    e.guncelle(g.iter().copied(), -1.0);
+                    if alan_ac {
+                        for k in f.iter() {
+                            *alanlar[o.alan].entry(*k).or_default() += 1.0;
+                        }
+                        for k in g.iter() {
+                            *alanlar[o.alan].entry(*k).or_default() -= 1.0;
+                        }
+                    }
+                }
+                onceki_d = Some(&ad[d]);
+                onceki_t = Some(&ad[t]);
+            }
+        }
+    } else {
+        let mut onceki: Option<&Analiz> = None;
+        for (i, ad) in o.adaylar.iter().enumerate() {
+            e.c += 1.0;
+            if ad.is_empty() {
+                onceki = None;
+                continue;
+            }
+            let skor = |a: &Analiz, buf: &mut Vec<u64>| {
+                oz(&cu, i, a, onceki, buf);
+                buf.iter()
+                    .map(|k| {
+                        e.w.get(k).copied().unwrap_or(0.0)
+                            + alanlar[o.alan].get(k).copied().unwrap_or(0.0)
+                    })
+                    .sum::<f32>()
+            };
+            let en_filtre = |ad: &[Analiz], maske: Option<&[bool]>, buf: &mut Vec<u64>| {
+                ad.iter()
+                    .enumerate()
+                    .filter(|(k, _)| maske.is_none_or(|m| m[*k]))
+                    .map(|(k, a)| (k, skor(a, buf)))
+                    .max_by(|x, y| x.1.total_cmp(&y.1))
+                    .map(|(k, _)| k)
+            };
+            let tahmin = en_filtre(ad, None, f).unwrap();
+            let tm = o.tam_uyum[i].as_slice();
+            let dogru_k = if o.altin[i].is_some() {
+                en_filtre(ad, Some(tm), f)
+            } else {
+                None
+            };
+            match dogru_k {
+                Some(d) if !tm[tahmin] => {
+                    oz(&cu, i, &ad[d], onceki, f);
+                    oz(&cu, i, &ad[tahmin], onceki, g);
+                    e.guncelle(f.iter().copied(), 1.0);
+                    e.guncelle(g.iter().copied(), -1.0);
+                    if alan_ac {
+                        for k in f.iter() {
+                            *alanlar[o.alan].entry(*k).or_default() += 1.0;
+                        }
+                        for k in g.iter() {
+                            *alanlar[o.alan].entry(*k).or_default() -= 1.0;
+                        }
+                    }
+                    onceki = Some(&ad[d]);
+                }
+                Some(_) => onceki = Some(&ad[tahmin]),
+                None => onceki = Some(&ad[tahmin]),
+            }
+        }
+    }
+}
+
 /// `FeatureSchema::V3Pruned` sıcak-yol ayrışımlı kesin Viterbi çözücüsü (eğitim için).
 /// `aday_w_w3` ve `aday_ek_puan` verildiğinde `sec_aday_yuzeyli` ile bit-birebir çalışır.
 #[allow(clippy::too_many_arguments)]
@@ -2142,10 +2871,16 @@ fn main() {
     };
     SEMA.with(|s| s.set(sema));
 
-    let gurultu = if ud_mod {
-        GurultuKarisimi::TEMIZ_YALNIZ
-    } else {
-        let mut g = GurultuKarisimi::VARSAYILAN;
+    let gurultu = {
+        let mut g = if ud_mod {
+            // UD kipinde bayrak/ortam değişkeni verilmezse temiz eğitim korunur (bayt-birebir).
+            GurultuKarisimi {
+                delta: GurultuKarisimi::VARSAYILAN.delta,
+                ..GurultuKarisimi::TEMIZ_YALNIZ
+            }
+        } else {
+            GurultuKarisimi::VARSAYILAN
+        };
         let spec = cli_noise_mix.or_else(|| std::env::var("GURULTU").ok());
         if let Some(s) = spec {
             let (p0, p1, p2) = GurultuKarisimi::parse_oranlar(&s);
@@ -2278,6 +3013,25 @@ fn main() {
             egitim.len(),
             gelistirme.len()
         );
+        if gurultu.aktif() {
+            eprintln!(
+                "UD gürültü-artırımlı eğitim: temiz={:.2}, karma50={:.2}, ascii100={:.2} · kip={} · mod={} · delta={:.2} · tohum={}",
+                gurultu.temiz,
+                gurultu.karma50,
+                gurultu.ascii100,
+                if gurultu.eklemeli_mi() {
+                    "eklemeli"
+                } else {
+                    "bolmeli"
+                },
+                match gurultu.mod_sec {
+                    GurultuModu::Rotate => "rotate",
+                    GurultuModu::Fixed => "fixed",
+                },
+                gurultu.delta,
+                gurultu.tohum,
+            );
+        }
     }
     if !ud_mod && std::env::var("J7_DEV_ABLASYON").ok().as_deref() == Some("1") {
         let esik: f32 = std::env::var("ESIK")
@@ -2289,8 +3043,8 @@ fn main() {
     let viterbi_kip = std::env::var("VITERBI").map_or(!ud_mod, |s| s != "0");
     let v3_hizli_egitim = !ud_mod && viterbi_kip && sema == SemaSecimi::Varsayilan;
     assert!(
-        !gurultu.aktif() || v3_hizli_egitim,
-        "gürültü-artırımlı eğitim yalnız V3Pruned Viterbi kipinde desteklenir"
+        !gurultu.aktif() || v3_hizli_egitim || ud_mod,
+        "gürültü-artırımlı eğitim yalnız V3Pruned Viterbi veya UD kipinde desteklenir"
     );
     let mut e = Egitici::default();
     // Alan uyarlaması (ALAN=1): ağaç bankası başına ek ağırlıklar çelişen uzlaşımı emer; modele
@@ -2311,17 +3065,30 @@ fn main() {
         Vec::new()
     };
     let mut sira_dizin: Vec<usize> = (0..egitim.len()).collect();
-    let mut ascii_onbellek: Vec<Option<GurultuluOrnek>> = if gurultu.aktif() {
+    let mut ascii_onbellek: Vec<Option<GurultuluOrnek>> = if v3_hizli_egitim && gurultu.aktif() {
         (0..egitim.len()).map(|_| None).collect()
     } else {
         Vec::new()
     };
     let mut sabit_karma_onbellek: Vec<Option<GurultuluOrnek>> =
-        if gurultu.aktif() && gurultu.mod_sec == GurultuModu::Fixed {
+        if v3_hizli_egitim && gurultu.aktif() && gurultu.mod_sec == GurultuModu::Fixed {
             (0..egitim.len()).map(|_| None).collect()
         } else {
             Vec::new()
         };
+    let mut ud_ascii_onbellek: Vec<Option<GurultuluUdOrnek>> = if ud_mod && gurultu.aktif() {
+        (0..egitim.len()).map(|_| None).collect()
+    } else {
+        Vec::new()
+    };
+    let mut ud_sabit_karma_onbellek: Vec<Option<GurultuluUdOrnek>> =
+        if ud_mod && gurultu.aktif() && gurultu.mod_sec == GurultuModu::Fixed {
+            (0..egitim.len()).map(|_| None).collect()
+        } else {
+            Vec::new()
+        };
+    let lex_gorunum = LexiconView::new(CompiledLexicon::embedded(), None);
+    let mut en_iyi_tur: usize = 0;
     let mut temiz_altin_top = 0usize;
     let mut eslesen_altin_top = 0usize;
 
@@ -2471,6 +3238,120 @@ fn main() {
             if tur == 0 {
                 eprintln!(
                     "  tur 0 örnek dağılımı: temiz={n_temiz} · karma50={n_karma} · ascii100={n_ascii} (toplam {}) · gürültülü altın eşleşme: {eslesen_altin_top}/{temiz_altin_top} ({:.3}%)",
+                    n_temiz + n_karma + n_ascii,
+                    100.0 * eslesen_altin_top as f64 / temiz_altin_top.max(1) as f64
+                );
+            }
+        } else if ud_mod && gurultu.aktif() {
+            let mut adimlar = adim_listesi_kur(tur);
+            for i in (1..adimlar.len()).rev() {
+                tohum = tohum
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                adimlar.swap(i, (tohum >> 33) as usize % (i + 1));
+            }
+            let delta_aktif = gurultu.delta != 0.0;
+            let (mut n_temiz, mut n_karma, mut n_ascii) = (0usize, 0usize, 0usize);
+            for adim in adimlar {
+                match adim {
+                    EgitimAdimi::Temiz(idx) => {
+                        n_temiz += 1;
+                        let o = egitim[idx];
+                        ud_temiz_algilayici_adim(
+                            o,
+                            viterbi_kip,
+                            &mut e,
+                            &mut alanlar,
+                            alan_ac,
+                            &mut f,
+                            &mut g,
+                        );
+                    }
+                    EgitimAdimi::Karma50(idx, maske_tohum) => {
+                        n_karma += 1;
+                        let o = egitim[idx];
+                        if gurultu.mod_sec == GurultuModu::Fixed {
+                            let go = ud_sabit_karma_onbellek[idx].get_or_insert_with(|| {
+                                let mut mrng = Rng64::new(maske_tohum);
+                                let (go, ta, ea) = ud_gurultulu_ornek_kur(
+                                    o,
+                                    0.50,
+                                    &mut mrng,
+                                    gurultu.delta,
+                                    &c,
+                                    lex_gorunum,
+                                );
+                                temiz_altin_top += ta;
+                                eslesen_altin_top += ea;
+                                go
+                            });
+                            ud_gurultulu_algilayici_adim(
+                                go,
+                                viterbi_kip,
+                                delta_aktif,
+                                &mut e,
+                                &mut alanlar,
+                                alan_ac,
+                                &mut f,
+                                &mut g,
+                            );
+                        } else {
+                            let mut mrng = Rng64::new(maske_tohum);
+                            let (go, ta, ea) = ud_gurultulu_ornek_kur(
+                                o,
+                                0.50,
+                                &mut mrng,
+                                gurultu.delta,
+                                &c,
+                                lex_gorunum,
+                            );
+                            temiz_altin_top += ta;
+                            eslesen_altin_top += ea;
+                            ud_gurultulu_algilayici_adim(
+                                &go,
+                                viterbi_kip,
+                                delta_aktif,
+                                &mut e,
+                                &mut alanlar,
+                                alan_ac,
+                                &mut f,
+                                &mut g,
+                            );
+                        }
+                    }
+                    EgitimAdimi::TamAscii(idx) => {
+                        n_ascii += 1;
+                        let o = egitim[idx];
+                        let go = ud_ascii_onbellek[idx].get_or_insert_with(|| {
+                            let mut dummy = Rng64::new(0);
+                            let (go, ta, ea) = ud_gurultulu_ornek_kur(
+                                o,
+                                1.0,
+                                &mut dummy,
+                                gurultu.delta,
+                                &c,
+                                lex_gorunum,
+                            );
+                            temiz_altin_top += ta;
+                            eslesen_altin_top += ea;
+                            go
+                        });
+                        ud_gurultulu_algilayici_adim(
+                            go,
+                            viterbi_kip,
+                            delta_aktif,
+                            &mut e,
+                            &mut alanlar,
+                            alan_ac,
+                            &mut f,
+                            &mut g,
+                        );
+                    }
+                }
+            }
+            if tur == 0 {
+                eprintln!(
+                    "  tur 0 UD örnek dağılımı: temiz={n_temiz} · karma50={n_karma} · ascii100={n_ascii} (toplam {}) · gürültülü altın eşleşme: {eslesen_altin_top}/{temiz_altin_top} ({:.3}%)",
                     n_temiz + n_karma + n_ascii,
                     100.0 * eslesen_altin_top as f64 / temiz_altin_top.max(1) as f64
                 );
@@ -2656,6 +3537,7 @@ fn main() {
         };
         if en_iyi.as_ref().is_none_or(|(b, _)| olcut > *b) {
             en_iyi = Some((olcut, m));
+            en_iyi_tur = tur;
         }
     }
     let (_, mut m) = en_iyi.unwrap();
@@ -2685,7 +3567,7 @@ fn main() {
     let gr = olc(&m, &gelistirme);
     if ud_mod {
         eprintln!(
-            "eşik {esik}: {} özellik, geliştirme açg %{:.2} · vit %{:.2}",
+            "eşik {esik} (en iyi tur {en_iyi_tur}): {} özellik, geliştirme açg %{:.2} · vit %{:.2}",
             m.agirlik.len(),
             gr.acgozlu_kok,
             gr.viterbi_kok
