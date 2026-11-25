@@ -2,14 +2,18 @@ kokek
 Kaynak kodu MIT veya Apache-2.0 çift lisanslıdır (`LICENSE-MIT`, `LICENSE-APACHE`).
 Bu proje Zemberek-NLP'den uyarlanmış veri ve kurallar ile eğitilmiş model ağırlıkları içerir.
 
-## Çekirdek sözlük ve derin kök modeli (`--no-default-features`, MIT / Apache-2.0)
+## Çekirdek sözlük ve derin kök modeli (varsayılan derleme: `default = []`, MIT / Apache-2.0)
 
-`default-features = false` (`--no-default-features`) ile derlendiğinde ikiliye yalnız aşağıdaki
-Apache-2.0 ve MIT lisanslı veriler gömülür; CC BY-SA 4.0 lisanslı UD ağırlıkları (`data/lemma.bin`,
-`data/upos.bin`) ve ilgili API'ler (`Okuma`, `cumle_lemma`, `cumle_tam`, `cumle_upos`) tamamen
-derleme dışında kalır:
+Varsayılan derlemede (`default = []`, `crates/kokek-core/Cargo.toml` ve kök `Cargo.toml`;
+isteğe bağlı `slim` profili de dâhil) ikiliye yalnız aşağıdaki Apache-2.0 ve MIT lisanslı
+veriler gömülür; CC BY-SA 4.0 lisanslı UD ağırlıkları (`data/lemma.kkm1`, `data/upos.kkm1`)
+ve ilgili API'ler (`Reading` / `tr::Okuma`, `disambiguate_lemma` / `tr::cumle_lemma`,
+`disambiguate_full` / `tr::cumle_tam` / `tr::cumle_tam_esnek`, `disambiguate_upos` /
+`tr::cumle_upos`, `AnalyzerBuilder::with_lemma_model_bytes`,
+`AnalyzerBuilder::with_upos_model_bytes`) tamamen derleme dışında kalır:
 
-data/zemberek/*.dict: Zemberek-NLP sözlük dosyaları, değiştirilmeden.
+data/zemberek/*.dict (derlenmiş ikililer: data/lexicon.kkl1, data/lexicon_slim.kkl1):
+  Zemberek-NLP sözlük dosyaları, değiştirilmeden (`crates/kokek-compiler` ile derlenir).
   Copyright 2018 Ahmet A. Akın, Mehmet D. Akın
   Apache License, Version 2.0 (data/zemberek/LICENSE)
   https://github.com/ahmetaa/zemberek-nlp
@@ -20,24 +24,33 @@ dosyasındaki noktalı kısaltmalardan türetilmiştir (aynı lisans; birkaç İ
 Kök öznitelik çıkarımı (yumuşama vb.) ve ek kalıpları Zemberek'in
 TurkishDictionaryLoader ve TurkishMorphotactics sınıflarına dayanır.
 
-data/secim.bin: belirsizlik giderme modeli, TrMor2018 eğitim bölümünden
-(examples/egit.rs) eğitilmiştir.
+data/secim.kkm1 (ve budanmış data/secim_slim.kkm1; eğitim ara dosyası data/secim.bin):
+  belirsizlik giderme modeli, TrMor2018 belge-bölünmüş eğitim katmanından
+  (`crates/kokek-train/src/bin/egit.rs`) eğitilmiş ve `crates/kokek-compiler` ile
+  derlenmiştir.
   Copyright (c) 2018 Koç University AI Lab (ai-ku)
   MIT License, https://github.com/ai-ku/TrMor2018
 
-## İsteğe bağlı `ud` özelliği (`default = ["ud"]`, CC BY-SA 4.0)
+## İsteğe bağlı `ud` özelliği (`--features ud`, CC BY-SA 4.0)
 
-Varsayılan olarak açık olan `ud` Cargo özelliği etkinleştirildiğinde aşağıdaki CC BY-SA 4.0
-model dosyaları ikiliye gömülür. Yalnızca MIT / Apache-2.0 koşullarıyla dağıtım gerektiğinde
-`kokek = { ..., default-features = false }` kullanılmalıdır.
+`ud` Cargo özelliği varsayılan olarak kapalıdır (`default = []`). İsteğe bağlı olarak
+`--features ud` (veya `kokek = { ..., features = ["ud"] }`; ayrıca `python/` bağlayıcısı
+`ud` özelliğini etkinleştirir) açıldığında aşağıdaki CC BY-SA 4.0 model dosyaları ikiliye
+gömülür. Yalnızca MIT / Apache-2.0 koşullarıyla dağıtım için varsayılan derleme (`ud`
+özelliği açılmadan) kullanılmalıdır.
 
-data/lemma.bin: UD tarzı lemma modeli, Universal Dependencies UD_Turkish-BOUN,
-UD_Turkish-Kenet ve UD_Turkish-Penn eğitim ve geliştirme bölümlerinden (examples/egit.rs ud)
-eğitilmiştir. Bu ağaç bankaları CC BY-SA 4.0 lisanslıdır; model dosyası da
-CC BY-SA 4.0 koşullarıyla dağıtılır (kodun MIT/Apache-2.0 lisansından ayrı).
+data/lemma.kkm1 (eğitim ara dosyası data/lemma.bin): UD tarzı lemma modeli, Universal
+Dependencies UD_Turkish-BOUN, UD_Turkish-Kenet ve UD_Turkish-Penn eğitim ve geliştirme
+bölümlerinden (`crates/kokek-train/src/bin/egit.rs`, `ud` kipi) eğitilmiş ve
+`crates/kokek-compiler` ile derlenmiştir. (`UD_Turkish-IMST`, CC BY-NC-SA 3.0 lisansı
+nedeniyle eğitime girmez; yalnız bağımsız değerlendirmede kullanılır.) Bu ağaç bankaları
+CC BY-SA 4.0 lisanslıdır; model dosyası da CC BY-SA 4.0 koşullarıyla dağıtılır (kodun
+MIT/Apache-2.0 lisansından ayrı).
   https://github.com/UniversalDependencies/UD_Turkish-BOUN
   https://github.com/UniversalDependencies/UD_Turkish-Kenet
   https://github.com/UniversalDependencies/UD_Turkish-Penn
 
-data/upos.bin: UPOS etiketleyici modeli, aynı ağaç bankalarının (UD_Turkish-BOUN, Kenet, Penn)
-eğitim ve geliştirme bölümlerinden (examples/egit_upos.rs) eğitilmiştir; CC BY-SA 4.0.
+data/upos.kkm1 (eğitim ara dosyası data/upos.bin): UPOS etiketleyici modeli, aynı ağaç
+bankalarının (UD_Turkish-BOUN, Kenet, Penn) eğitim ve geliştirme bölümlerinden
+(`crates/kokek-train/src/bin/egit_upos.rs`) eğitilmiş ve `crates/kokek-compiler` ile
+derlenmiştir; CC BY-SA 4.0.
