@@ -39,3 +39,7 @@ name = "prob"
 [[bin]]
 name = "j2_olc"
 required-features = ["train"]
+
+[[bin]]
+name = "m1b_kapsam"
+required-features = ["ud"]
