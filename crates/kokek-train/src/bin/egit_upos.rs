@@ -8,6 +8,7 @@
 //! - `ALAN`: tanımlıysa ağaç bankası başına ek ağırlıklar, modele yalnız ortak ağırlıklar yazılır
 //! - `ESIK`: ağırlık budama eşiği (varsayılan: `0.0`; `tools/modelleri-egit.sh` `ESIK=3` geçirir)
 //! - `ESIK_TARA`: `1` ise geliştirme kümesinde aday eşikleri tarar
+//! - `KARISTIRMA_TOHUM`: tur içi karıştırma LCG başlangıç tohumu (varsayılan: `7`)
 //! - `CIKTI`: üretilen `.bin` model dosya yolu
 //! - `UD`: değerlendirilecek ek CoNLL-U dosyaları (virgülle ayrılmış)
 
@@ -24,6 +25,20 @@ const UPOS_N: usize = UPOS.len();
 const BAS: u64 = 0x9e37_79b9_7f4a_7c15;
 const NO_TAG: u8 = u8::MAX;
 const MAX_BEAM: usize = 16;
+const VARSAYILAN_KARISTIRMA_TOHUMU: u64 = 7;
+
+fn karistirma_tohumu_coz(deger: Option<&str>) -> u64 {
+    match deger.map(str::trim) {
+        None | Some("") => VARSAYILAN_KARISTIRMA_TOHUMU,
+        Some(s) => s
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("geçersiz KARISTIRMA_TOHUM değeri: '{s}' (u64 beklenir)")),
+    }
+}
+
+fn karistirma_tohumu() -> u64 {
+    karistirma_tohumu_coz(std::env::var("KARISTIRMA_TOHUM").ok().as_deref())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EgitimModu {
@@ -774,7 +789,7 @@ fn main() {
     let mut g1_p = Vec::with_capacity(8);
     let mut g2_g = Vec::with_capacity(2);
     let mut g2_p = Vec::with_capacity(2);
-    let mut tohum: u64 = 7;
+    let mut tohum: u64 = karistirma_tohumu();
     let mut en_iyi: Option<(f64, usize, Model)> = None;
 
     for tur in 0..turlar {
@@ -1003,5 +1018,24 @@ fn main() {
     }
     if let Ok(cikti) = std::env::var("CIKTI") {
         std::fs::write(cikti, m.bayt()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn karistirma_tohumu_varsayilan_ve_ozel() {
+        assert_eq!(karistirma_tohumu_coz(None), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("")), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("7")), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("13")), 13);
+    }
+
+    #[test]
+    #[should_panic(expected = "KARISTIRMA_TOHUM")]
+    fn karistirma_tohumu_gecersiz_panikler() {
+        let _ = karistirma_tohumu_coz(Some("-1"));
     }
 }

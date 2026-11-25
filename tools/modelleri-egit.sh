@@ -20,9 +20,10 @@
 #   3) upos.bin    : kokek-train --features train --bin egit_upos, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur;
 #                    aynı eğitim/geliştirme dosyaları (yeni secim.kkm1 kokek-core içine yeniden derlenmiş hâlde).
 #   4) KKL1/KKM1   : kokek-compiler build-all --data-dir data --output-dir data --verify-accuracy
-#                    ile lexicon.kkl1, secim.kkm1, lemma.kkm1, upos.kkm1 ve data/BINARY.sha256 üretilir.
-#   5) Denetim     : data/MODELLER.sha256 (varsa; ilk kayıt için MODELLER_SHA_YAZ=1),
-#                    data/BINARY.sha256 ve kokek-compiler verify kontrolleri koşulur.
+#                    ile lexicon.kkl1, secim.kkm1, lemma.kkm1, upos.kkm1 üretilir; depoda kayıtlı
+#                    data/BINARY.sha256 yalnız MODELLER_SHA_YAZ=1 verildiğinde yenilenir.
+#   5) Denetim     : kayıtlı data/BINARY.sha256 ve data/MODELLER.sha256 (varsa; ilk kayıt veya
+#                    kasıtlı yenileme için MODELLER_SHA_YAZ=1) ile kokek-compiler verify koşulur.
 #
 # Gereksinim (tam eğitim): veri/trmor/trmor2018.train ve veri/ud/{BOUN,Kenet,Penn}-{train,dev}.conllu (tools/veri-indir.sh).
 # Kullanım (depo kökünden):
@@ -31,6 +32,16 @@
 #   ./tools/modelleri-egit.sh --verify-only  # Hiçbir dosya yazmadan SHA-256 ve kokek-compiler verify denetimi
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+KAYITLI_BINARY_SHA=""
+temizle_binary_sha() {
+    if [ -n "${KAYITLI_BINARY_SHA:-}" ] && [ -f "$KAYITLI_BINARY_SHA" ]; then
+        cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
+        rm -f "$KAYITLI_BINARY_SHA"
+        KAYITLI_BINARY_SHA=""
+    fi
+}
+trap temizle_binary_sha EXIT
 
 kullanim() {
     cat >&2 <<'EOF'
@@ -87,18 +98,53 @@ derle_ve_dogrula() {
     done
     [ -d data/zemberek ] || { echo "eksik sözlük dizini: data/zemberek" >&2; exit 1; }
 
+    local sha_yaz="${MODELLER_SHA_YAZ:-0}"
+    local binary_sha_vardi=0
+    if [ -f data/BINARY.sha256 ]; then
+        binary_sha_vardi=1
+        if [ "$sha_yaz" != 1 ]; then
+            # build-all data/BINARY.sha256 üzerine yazdığından kayıtlı özeti önceden koru.
+            KAYITLI_BINARY_SHA=$(mktemp)
+            cp data/BINARY.sha256 "$KAYITLI_BINARY_SHA"
+        fi
+    fi
+
     echo "== KKL1 + KKM1 derleme ve nicemleme doğrulaması (kokek-compiler build-all)" >&2
     cargo run --release -p kokek-compiler -- build-all --data-dir data --output-dir data --verify-accuracy
 
-    echo "== SHA-256 bütünlük denetimi (data/BINARY.sha256)" >&2
-    sha256sum -c data/BINARY.sha256
+    if [ "$sha_yaz" = 1 ]; then
+        echo "data/BINARY.sha256 yazıldı" >&2
+    elif [ "$binary_sha_vardi" = 1 ]; then
+        cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
+        rm -f "$KAYITLI_BINARY_SHA"
+        KAYITLI_BINARY_SHA=""
+    else
+        rm -f data/BINARY.sha256
+    fi
+
+    local sha_hata=0
+    if [ -f data/BINARY.sha256 ]; then
+        echo "== SHA-256 bütünlük denetimi (data/BINARY.sha256)" >&2
+        if ! sha256sum -c data/BINARY.sha256; then
+            sha_hata=1
+        fi
+    else
+        echo "uyarı: data/BINARY.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
+        sha256sum data/lexicon.kkl1 data/secim.kkm1 data/lemma.kkm1 data/upos.kkm1
+    fi
 
     if [ -f data/MODELLER.sha256 ]; then
         echo "== SHA-256 bütünlük denetimi (data/MODELLER.sha256)" >&2
-        sha256sum -c data/MODELLER.sha256
+        if ! sha256sum -c data/MODELLER.sha256; then
+            sha_hata=1
+        fi
     else
         echo "uyarı: data/MODELLER.sha256 yok; denetim atlandı" >&2
         sha256sum data/secim.bin data/lemma.bin data/upos.bin
+    fi
+
+    if [ "$sha_hata" != 0 ]; then
+        exit 1
     fi
 
     ikilileri_dogrula
@@ -121,7 +167,7 @@ if [ "$KIP" = "compile" ]; then
 fi
 
 # Tarifi bozabilecek ortam değişkenlerini temizle
-unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR GURULTU GURULTU_DELTA GURULTU_TOHUM GURULTU_MOD
+unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR GURULTU GURULTU_DELTA GURULTU_TOHUM GURULTU_MOD KARISTIRMA_TOHUM
 
 U=veri/ud
 EGITIM="$U/BOUN-train.conllu,$U/BOUN-dev.conllu,$U/Kenet-train.conllu,$U/Kenet-dev.conllu,$U/Penn-train.conllu,$U/Penn-dev.conllu"

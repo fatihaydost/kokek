@@ -8,6 +8,9 @@
 //!
 //! UD lemma modeli: `ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release --example egit -- ud
 //! <train,dev dosyaları> <dev dosyaları> 10` (altın UD LEMMA sütunu; IMST eğitime giremez).
+//!
+//! `KARISTIRMA_TOHUM` ortam değişkeni tur içi karıştırma LCG başlangıç tohumunu belirler
+//! (ayarlı değilse veya boşsa varsayılan `7`).
 
 use kokek_core::disambig::{
     ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2, Cumle, Egitici, Model, ModelKind, OzellikFn,
@@ -17,6 +20,21 @@ use kokek_core::disambig::{
 };
 use kokek_core::tr::{Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};
 use std::collections::HashMap;
+
+const VARSAYILAN_KARISTIRMA_TOHUMU: u64 = 7;
+
+fn karistirma_tohumu_coz(deger: Option<&str>) -> u64 {
+    match deger.map(str::trim) {
+        None | Some("") => VARSAYILAN_KARISTIRMA_TOHUMU,
+        Some(s) => s
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("geçersiz KARISTIRMA_TOHUM değeri: '{s}' (u64 beklenir)")),
+    }
+}
+
+fn karistirma_tohumu() -> u64 {
+    karistirma_tohumu_coz(std::env::var("KARISTIRMA_TOHUM").ok().as_deref())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SemaSecimi {
@@ -1622,6 +1640,7 @@ fn j7_dev_ablasyon_calistir(
         std::fs::create_dir_all(d).expect("J7_OUT_DIR oluşturulamadı");
     }
 
+    let bas_tohum = karistirma_tohumu();
     let sonuclar: Vec<AdaySonuc> = std::thread::scope(|s| {
         let handles: Vec<_> = adaylar
             .iter()
@@ -1634,7 +1653,7 @@ fn j7_dev_ablasyon_calistir(
                     let bos_alan: HashMap<u64, f32> = HashMap::new();
                     let mut f = Vec::new();
                     let mut g = Vec::new();
-                    let mut tohum: u64 = 7;
+                    let mut tohum: u64 = bas_tohum;
                     let mut en_iyi: Option<(f64, usize, Model)> = None;
 
                     for tur in 0..turlar {
@@ -2280,7 +2299,7 @@ fn main() {
     let mut alanlar: Vec<HashMap<u64, f32>> = vec![HashMap::new(); 8];
     let mut f = Vec::new();
     let mut g = Vec::new();
-    let mut tohum: u64 = 7;
+    let mut tohum: u64 = karistirma_tohumu();
     let mut en_iyi: Option<(f64, Model)> = None;
 
     let temiz_altin_var: Vec<Vec<bool>> = if v3_hizli_egitim {
@@ -2765,4 +2784,24 @@ fn main() {
         m.agirlik.len(),
         m.bayt().len()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn karistirma_tohumu_varsayilan_ve_ozel() {
+        assert_eq!(karistirma_tohumu_coz(None), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("")), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("  ")), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("7")), 7);
+        assert_eq!(karistirma_tohumu_coz(Some("19")), 19);
+    }
+
+    #[test]
+    #[should_panic(expected = "KARISTIRMA_TOHUM")]
+    fn karistirma_tohumu_gecersiz_panikler() {
+        let _ = karistirma_tohumu_coz(Some("degil"));
+    }
 }
