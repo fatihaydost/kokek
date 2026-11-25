@@ -79,6 +79,16 @@ pub(crate) fn sayi_temel_koku(kok: &str) -> Option<(&'static str, MorphemeId, &'
 
 /// `kelime`nin lemma adayları (bkz. `Analyzer::lemma_candidates`).
 pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analysis> {
+    lemma_adaylari_ic::<false>(kelime, analizler)
+}
+
+/// `kelime`nin sözcük türü (`pos`) korunan UD lemma adayları (`(root, pos, morphemes)` tekilleştirme).
+#[cfg(feature = "ud")]
+pub(crate) fn lemma_adaylari_pos_koru(kelime: &str, analizler: &[Analysis]) -> Vec<Analysis> {
+    lemma_adaylari_ic::<true>(kelime, analizler)
+}
+
+fn lemma_adaylari_ic<const POS_KORU: bool>(kelime: &str, analizler: &[Analysis]) -> Vec<Analysis> {
     let kucuk = kucult_cow(kelime);
     let kucuk_sapkasiz: Cow<'_, str> = if sapkali_var_mi(kucuk.as_ref()) {
         Cow::Owned(sapkasiz(kucuk.as_ref()))
@@ -99,18 +109,16 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analys
     let govde_kaynagi = duz_tiresiz.as_deref().unwrap_or(duz.as_ref());
     let mut v: Vec<Analysis> = Vec::with_capacity(analizler.len() + 2);
     let ekle = |a: Analysis, v: &mut Vec<Analysis>| {
-        if !v
-            .iter()
-            .any(|b| b.root == a.root && b.morphemes == a.morphemes)
-        {
+        if !v.iter().any(|b| {
+            b.root == a.root && (!POS_KORU || b.pos == a.pos) && b.morphemes == a.morphemes
+        }) {
             v.push(a);
         }
     };
     for a in analizler {
-        if !v
-            .iter()
-            .any(|b| b.root == a.root && b.morphemes == a.morphemes)
-        {
+        if !v.iter().any(|b| {
+            b.root == a.root && (!POS_KORU || b.pos == a.pos) && b.morphemes == a.morphemes
+        }) {
             v.push(a.clone());
         }
         if a.pos == Pos::Question {
@@ -188,7 +196,10 @@ pub(crate) fn lemma_adaylari(kelime: &str, analizler: &[Analysis]) -> Vec<Analys
                 l.push('k');
             }
             let tail = &a.morphemes[j + 1..];
-            if !v.iter().any(|b| b.root == l && b.morphemes == tail) {
+            if !v
+                .iter()
+                .any(|b| b.root == l && (!POS_KORU || b.pos == guncel_tur) && b.morphemes == tail)
+            {
                 v.push(Analysis {
                     root: l,
                     dictionary_form: a.dictionary_form.clone(),

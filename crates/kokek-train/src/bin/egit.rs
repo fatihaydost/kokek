@@ -12,6 +12,7 @@
 //! `KARISTIRMA_TOHUM` ortam değişkeni tur içi karıştırma LCG başlangıç tohumunu belirler
 //! (ayarlı değilse veya boşsa varsayılan `7`).
 
+use kokek_core::UposTag;
 use kokek_core::disambig::{
     ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2, Cumle, Egitici, Model, ModelKind, OzellikFn,
     QuantizedModel, QuantizedUposModel, UPOS, UPOS_SCHEMA_HASH, V3AdayOzeti, ozellikler,
@@ -20,6 +21,7 @@ use kokek_core::disambig::{
 };
 use kokek_core::lexicon::{CompiledLexicon, LexiconView};
 use kokek_core::tr::{Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};
+use kokek_train::ud_feats_sema::{FeatsMap, GozetimSemasi, daralt_altin_kume, parse_feats};
 use std::collections::HashMap;
 
 const VARSAYILAN_KARISTIRMA_TOHUMU: u64 = 7;
@@ -121,6 +123,10 @@ thread_local! {
     /// Lemma adaylarıyla çalış (UD lemma modeli); yoksa kök/çözümleme adayları.
     static LEMMA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SEMA: std::cell::Cell<SemaSecimi> = const { std::cell::Cell::new(SemaSecimi::Varsayilan) };
+    /// UD kipinde POS-korumalı lemma havuzu (`lemma_candidates_preserving_pos`, Havuz 3).
+    static UD_POS_KORU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// UD kipinde simetrik UPOS + normalleştirilmiş FEATS gözetim şeması (`None` = yalnız lemma).
+    static UD_FEATS_SEMA: std::cell::Cell<Option<GozetimSemasi>> = const { std::cell::Cell::new(None) };
 }
 
 fn ozellik_fn() -> OzellikFn {
@@ -135,6 +141,9 @@ struct Altin {
     kok: String,
     tur: Option<Tur>,
     ekler: Vec<&'static str>,
+    ud_upos: Option<UposTag>,
+    ud_feats: FeatsMap,
+    ud_mwt: bool,
 }
 
 struct Ornek {
@@ -395,7 +404,14 @@ fn altin_coz(tam: &str) -> Altin {
         }
         i += 1;
     }
-    Altin { kok, tur, ekler }
+    Altin {
+        kok,
+        tur,
+        ekler,
+        ud_upos: None,
+        ud_feats: FeatsMap::new(),
+        ud_mwt: false,
+    }
 }
 
 /// Yalnız eğitim kümesindeki gümüş (otomatik) TrMor2018 etiketlerinde ünsüzle biten eşsesli
@@ -773,10 +789,13 @@ fn ornek_kur(
     c: &Cozumleyici,
 ) -> Ornek {
     let lemma_kip = LEMMA.with(|l| l.get());
+    let ud_pos_koru = UD_POS_KORU.with(|x| x.get());
+    let ud_feats_sema = UD_FEATS_SEMA.with(|x| x.get());
     let adaylar: Vec<Vec<Analiz>> = kelimeler
         .iter()
         .zip(&altin)
         .map(|(w, g)| match g {
+            Some(_) if lemma_kip && ud_pos_koru => c.lemma_candidates_preserving_pos(w),
             Some(_) if lemma_kip => c.lemma_adaylari(w),
             Some(_) => c.cozumle(w),
             None => Vec::new(),
@@ -791,19 +810,26 @@ fn ornek_kur(
             continue;
         };
         let km: Vec<bool> = ad.iter().map(|a| dogru_kok(a, &g.kok)).collect();
-        let en = ad
-            .iter()
-            .zip(&km)
-            .filter(|(_, uygun)| **uygun)
-            .map(|(a, _)| uyum_puani(a, g))
-            .max();
-        let tm: Vec<bool> = match en {
-            Some(ep) => ad
+        let tm: Vec<bool> = if lemma_kip {
+            match ud_feats_sema {
+                Some(sema) => daralt_altin_kume(ad, &km, g.ud_upos, &g.ud_feats, g.ud_mwt, sema),
+                None => km.clone(),
+            }
+        } else {
+            let en = ad
                 .iter()
                 .zip(&km)
-                .map(|(a, &uygun)| uygun && uyum_puani(a, g) == ep)
-                .collect(),
-            None => vec![false; ad.len()],
+                .filter(|(_, uygun)| **uygun)
+                .map(|(a, _)| uyum_puani(a, g))
+                .max();
+            match en {
+                Some(ep) => ad
+                    .iter()
+                    .zip(&km)
+                    .map(|(a, &uygun)| uygun && uyum_puani(a, g) == ep)
+                    .collect(),
+                None => vec![false; ad.len()],
+            }
         };
         kok_uyum.push(km);
         tam_uyum.push(tm);
@@ -860,8 +886,11 @@ fn oku(yol: &str, c: &Cozumleyici) -> Vec<Ornek> {
 
 /// UD CoNLL-U: çok sözcüklü token yüzeyiyle, ilk alt sözcüğün lemmasıyla (kiyas/olc.py gibi).
 fn oku_ud(yol: &str, c: &Cozumleyici) -> Vec<Ornek> {
+    let ud_feats_aktif = UD_FEATS_SEMA.with(|x| x.get()).is_some();
     let metin = std::fs::read_to_string(yol).expect("ud");
     let mut v = Vec::new();
+    let mut mwt_harf = 0usize;
+    let mut top_harf = 0usize;
     for (sira, blok) in metin.split("\n\n").enumerate() {
         let (mut k, mut a): (Vec<String>, Vec<Option<Altin>>) = (Vec::new(), Vec::new());
         let mut atla_son = 0usize;
@@ -883,11 +912,22 @@ fn oku_ud(yol: &str, c: &Cozumleyici) -> Vec<Ornek> {
             };
             if bekleyen == Some(no) {
                 let son = a.len() - 1;
-                a[son] = harf_mi(&k[son]).then(|| Altin {
-                    kok: norm(p[2]),
-                    tur: None,
-                    ekler: Vec::new(),
-                });
+                if harf_mi(&k[son]) {
+                    top_harf += 1;
+                    mwt_harf += 1;
+                    a[son] = Some(Altin {
+                        kok: norm(p[2]),
+                        tur: None,
+                        ekler: Vec::new(),
+                        ud_upos: p.get(3).and_then(|u| UposTag::parse(u)),
+                        ud_feats: if ud_feats_aktif {
+                            p.get(5).map_or_else(FeatsMap::new, |f| parse_feats(f))
+                        } else {
+                            FeatsMap::new()
+                        },
+                        ud_mwt: true,
+                    });
+                }
                 bekleyen = None;
                 continue;
             }
@@ -895,15 +935,32 @@ fn oku_ud(yol: &str, c: &Cozumleyici) -> Vec<Ornek> {
                 continue;
             }
             k.push(p[1].to_string());
-            a.push(harf_mi(p[1]).then(|| Altin {
-                kok: norm(p[2]),
-                tur: None,
-                ekler: Vec::new(),
-            }));
+            let alt = harf_mi(p[1]).then(|| {
+                top_harf += 1;
+                Altin {
+                    kok: norm(p[2]),
+                    tur: None,
+                    ekler: Vec::new(),
+                    ud_upos: p.get(3).and_then(|u| UposTag::parse(u)),
+                    ud_feats: if ud_feats_aktif {
+                        p.get(5).map_or_else(FeatsMap::new, |f| parse_feats(f))
+                    } else {
+                        FeatsMap::new()
+                    },
+                    ud_mwt: false,
+                }
+            });
+            a.push(alt);
         }
         if !k.is_empty() {
             v.push(ornek_kur(sira, k, a, 0, c));
         }
+    }
+    if ud_feats_aktif || UD_POS_KORU.with(|x| x.get()) {
+        eprintln!(
+            "  UD oku {yol}: {} cümle · {top_harf} harf tokenı · {mwt_harf} MWT (FEATS dışı, yalnız lemma)",
+            v.len()
+        );
     }
     v
 }
@@ -1324,6 +1381,15 @@ fn ud_gurultulu_ornek_kur(
     c: &Cozumleyici,
     lex: LexiconView<'_>,
 ) -> (GurultuluUdOrnek, usize, usize) {
+    let ud_pos_koru = UD_POS_KORU.with(|x| x.get());
+    let ud_feats_sema = UD_FEATS_SEMA.with(|x| x.get());
+    let aday_uret = |w: &str| -> Vec<Analiz> {
+        if ud_pos_koru {
+            c.lemma_candidates_preserving_pos(w)
+        } else {
+            c.lemma_adaylari(w)
+        }
+    };
     let bozuk = cumle_boz(&o.kelimeler, rate, rng);
     let n = bozuk.len();
     let mut kelimeler = Vec::with_capacity(n);
@@ -1355,7 +1421,7 @@ fn ud_gurultulu_ornek_kur(
             } else {
                 let (_pa, y_cow, _, _) = c.flexible_train_candidates(bw, delta_ascii);
                 let y_s = y_cow.into_owned();
-                let a = c.lemma_adaylari(&y_s);
+                let a = aday_uret(&y_s);
                 let yv = vec![y_s.clone(); a.len()];
                 let ev = vec![0.0f32; a.len()];
                 (a, y_s, yv, ev)
@@ -1364,7 +1430,7 @@ fn ud_gurultulu_ornek_kur(
             let (parse_ad, y_cow, _ww3, ek_parse) = c.flexible_train_candidates(bw, delta_ascii);
             let y_s = y_cow.into_owned();
             if parse_ad.is_empty() {
-                let a = c.lemma_adaylari(bw);
+                let a = aday_uret(bw);
                 let yv = vec![bw.clone(); a.len()];
                 let ev = vec![0.0f32; a.len()];
                 (a, y_s, yv, ev)
@@ -1389,10 +1455,11 @@ fn ud_gurultulu_ornek_kur(
                 let mut birlesik_ek: Vec<f32> = Vec::new();
                 for (ys, surf_ek, surf_parses) in &yuzey_gruplar {
                     let mut ekle_aday = |cand: Analiz, yz: &str, ekv: f32| {
-                        if !birlesik_ad
-                            .iter()
-                            .any(|b| b.root == cand.root && b.morphemes == cand.morphemes)
-                        {
+                        if !birlesik_ad.iter().any(|b| {
+                            b.root == cand.root
+                                && (!ud_pos_koru || b.pos == cand.pos)
+                                && b.morphemes == cand.morphemes
+                        }) {
                             birlesik_ad.push(cand);
                             birlesik_yz.push(yz.to_string());
                             birlesik_ek.push(ekv);
@@ -1401,7 +1468,7 @@ fn ud_gurultulu_ornek_kur(
                     let surf_ozel_var = surf_parses
                         .iter()
                         .any(|p| matches!(p.pos, Tur::ProperNoun | Tur::Abbreviation));
-                    for cand in c.lemma_adaylari(ys) {
+                    for cand in aday_uret(ys) {
                         if !kesmeli
                             && kucuk_bas
                             && !surf_ozel_var
@@ -1417,7 +1484,11 @@ fn ud_gurultulu_ornek_kur(
         };
 
         let temiz_var = o.tam_uyum[i].iter().any(|&x| x);
-        let tm: Vec<bool> = ad.iter().map(|a| dogru_kok(a, &g.kok)).collect();
+        let lm: Vec<bool> = ad.iter().map(|a| dogru_kok(a, &g.kok)).collect();
+        let tm: Vec<bool> = match ud_feats_sema {
+            Some(sema) => daralt_altin_kume(&ad, &lm, g.ud_upos, &g.ud_feats, g.ud_mwt, sema),
+            None => lm,
+        };
         if temiz_var {
             temiz_altin_tok += 1;
             if tm.iter().any(|&x| x) {
@@ -2795,12 +2866,14 @@ fn main() {
         return;
     }
 
-    // İsteğe bağlı J1 gürültü-artırımlı eğitim bayraklarını ayıkla (`--noise-mix`, `--noise-delta`, `--noise-seed`, `--noise-mode`).
+    // İsteğe bağlı gürültü ve M1b UD FEATS eğitim bayraklarını ayıkla.
     let mut a: Vec<String> = vec![ham_args[0].clone()];
     let mut cli_noise_mix: Option<String> = None;
     let mut cli_noise_delta: Option<f32> = None;
     let mut cli_noise_seed: Option<u64> = None;
     let mut cli_noise_mode: Option<GurultuModu> = None;
+    let mut cli_ud_pos_preserve = false;
+    let mut cli_ud_feats: Option<GozetimSemasi> = None;
     let mut idx = 1usize;
     while idx < ham_args.len() {
         let arg = ham_args[idx].as_str();
@@ -2853,6 +2926,23 @@ fn main() {
                 "fixed" => GurultuModu::Fixed,
                 other => panic!("geçersiz --noise-mode: {other} (rotate|fixed)"),
             });
+        } else if arg == "--ud-pos-preserve" {
+            cli_ud_pos_preserve = true;
+        } else if let Some(val) = arg.strip_prefix("--ud-feats=") {
+            cli_ud_feats = Some(
+                GozetimSemasi::parse(val)
+                    .unwrap_or_else(|| panic!("geçersiz --ud-feats: {val} (sema_a|sema_b)")),
+            );
+        } else if arg == "--ud-feats" {
+            idx += 1;
+            let val = ham_args
+                .get(idx)
+                .expect("--ud-feats bir değer bekler")
+                .as_str();
+            cli_ud_feats = Some(
+                GozetimSemasi::parse(val)
+                    .unwrap_or_else(|| panic!("geçersiz --ud-feats: {val} (sema_a|sema_b)")),
+            );
         } else {
             a.push(ham_args[idx].clone());
         }
@@ -2863,7 +2953,13 @@ fn main() {
     let c = Cozumleyici::new();
     // UD lemma modeli: `egit ud egitim1,egitim2 gelistirme1,gelistirme2 [tur]` (test yok, UD ile ölç).
     let ud_mod = a[1] == "ud";
+    assert!(
+        ud_mod || (!cli_ud_pos_preserve && cli_ud_feats.is_none()),
+        "--ud-pos-preserve ve --ud-feats yalnız `egit ud` kipinde kullanılabilir"
+    );
     LEMMA.with(|l| l.set(ud_mod));
+    UD_POS_KORU.with(|x| x.set(cli_ud_pos_preserve));
+    UD_FEATS_SEMA.with(|x| x.set(cli_ud_feats));
     let sema = if ud_mod {
         SemaSecimi::Varsayilan
     } else {
@@ -3511,7 +3607,20 @@ fn main() {
         } else {
             (r.acgozlu_kok, r.acgozlu_tam)
         };
-        let olcut = if ud_mod {
+        let olcut = if ud_mod && cli_ud_feats.is_some() {
+            eprintln!(
+                "tur {tur}: geliştirme lemma ilk %{:.2} · açgözlü %{:.2} · viterbi %{:.2} | tam ilk %{:.2} · açgözlü %{:.2} · viterbi %{:.2} · tavan %{:.2} · {} özellik",
+                r.ilk_kok,
+                r.acgozlu_kok,
+                r.viterbi_kok,
+                r.ilk_tam,
+                r.acgozlu_tam,
+                r.viterbi_tam,
+                r.tavan,
+                m.agirlik.len()
+            );
+            aktif_kok + aktif_tam
+        } else if ud_mod {
             eprintln!(
                 "tur {tur}: geliştirme ilk %{:.2} · açgözlü %{:.2} · viterbi %{:.2} · tavan %{:.2} · {} özellik",
                 r.ilk_kok,
@@ -3565,7 +3674,16 @@ fn main() {
         .map_or(0.8, |s| s.parse().unwrap());
     m.agirlik.retain(|_, w| w.abs() >= esik);
     let gr = olc(&m, &gelistirme);
-    if ud_mod {
+    if ud_mod && cli_ud_feats.is_some() {
+        eprintln!(
+            "eşik {esik} (en iyi tur {en_iyi_tur}): {} özellik, geliştirme lemma açg %{:.2} · vit %{:.2} | tam açg %{:.2} · vit %{:.2}",
+            m.agirlik.len(),
+            gr.acgozlu_kok,
+            gr.viterbi_kok,
+            gr.acgozlu_tam,
+            gr.viterbi_tam
+        );
+    } else if ud_mod {
         eprintln!(
             "eşik {esik} (en iyi tur {en_iyi_tur}): {} özellik, geliştirme açg %{:.2} · vit %{:.2}",
             m.agirlik.len(),

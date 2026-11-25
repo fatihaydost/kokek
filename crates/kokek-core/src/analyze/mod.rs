@@ -556,6 +556,84 @@ impl Analyzer {
         )
     }
 
+    /// Generates POS-preserving UD lemma candidates for `word`, deduplicating by
+    /// `(root, pos, morphemes)` instead of `(root, morphemes)` so lexical POS homonyms
+    /// (e.g., `bir[Det]` vs `bir[Adj]`, `yaz[Verb]+dı` vs `yaz[Noun]+dı`) remain distinct.
+    ///
+    /// Opt-in path for joint lemma+UPOS+FEATS UD models; default [`Self::lemma_candidates`]
+    /// and [`Self::disambiguate_lemma`] remain unchanged.
+    #[cfg(feature = "ud")]
+    pub fn lemma_candidates_preserving_pos(&self, word: &str) -> Vec<Analysis> {
+        crate::ud::lemma_adaylari_pos_koru(word, &self.analyze_strict_shared(word))
+    }
+
+    /// Opt-in POS-preserving counterpart to [`Self::disambiguate_lemma`] using
+    /// [`Self::lemma_candidates_preserving_pos`] as the candidate pool and context source.
+    #[cfg(feature = "ud")]
+    pub fn disambiguate_lemma_preserving_pos(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        let adaylar: Vec<Vec<Analysis>> = words
+            .iter()
+            .map(|w| self.lemma_candidates_preserving_pos(w))
+            .collect();
+        crate::ud::lemma::cumle_lemma(
+            words,
+            adaylar,
+            self.lexicon_view(),
+            self.lemma_model.as_model(),
+        )
+    }
+
+    /// Opt-in POS-preserving counterpart to [`Self::disambiguate_full`] whose `lemma` reading is
+    /// selected from [`Self::lemma_candidates_preserving_pos`] while leaving the default UPOS
+    /// context unchanged.
+    #[cfg(feature = "ud")]
+    pub fn disambiguate_full_preserving_pos(&self, words: &[&str]) -> Vec<Reading> {
+        match self.mode {
+            AnalysisMode::Strict => {
+                let adaylar: Vec<Vec<Analysis>> =
+                    words.iter().map(|w| self.analyze_strict(w)).collect();
+                crate::ud::upos::cumle_tam_sec_pos_koru(
+                    words,
+                    adaylar,
+                    self.lexicon_view(),
+                    self.analysis_model.as_model(),
+                    self.lemma_model.as_model(),
+                    self.upos_model.as_model(),
+                )
+            }
+            AnalysisMode::Flexible | AnalysisMode::Informal => {
+                let lex = self.lexicon_view();
+                let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(words);
+                let uyumlu_adaylar: Vec<Vec<Analysis>> = (0..words.len())
+                    .map(|i| {
+                        if !ascii_onarildi[i] {
+                            adaylar[i].clone()
+                        } else {
+                            let hedef = yuzeyler[i].as_ref();
+                            adaylar[i]
+                                .iter()
+                                .filter(|a| {
+                                    crate::normalize::analiz_yuzeyi(lex, words[i], a) == hedef
+                                })
+                                .cloned()
+                                .collect()
+                        }
+                    })
+                    .collect();
+                let dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
+                crate::ud::upos::cumle_tam_esnek_sec_pos_koru(
+                    &dilimler,
+                    &adaylar,
+                    &ks,
+                    uyumlu_adaylar,
+                    lex,
+                    self.lemma_model.as_model(),
+                    self.upos_model.as_model(),
+                )
+            }
+        }
+    }
+
     #[cfg(feature = "ud")]
     pub(crate) fn disambiguate_full_strict(&self, words: &[&str]) -> Vec<Reading> {
         let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
@@ -1363,6 +1441,83 @@ mod testler {
             custom_a.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"]),
             default_a.cumle_tam_esnek(&["yeni", "urun", "fiyatlari"])
         );
+    }
+
+    #[cfg(feature = "ud")]
+    #[test]
+    fn lemma_candidates_preserving_pos_keeps_homonyms_without_changing_default() {
+        let a = Analyzer::new();
+
+        // Varsayılan lemma_candidates tekilleştirmesi (root, morphemes) korunur;
+        // opt-in lemma_candidates_preserving_pos ise farklı POS eşadlarını ayırır.
+        let bir_def = a.lemma_candidates("bir");
+        let bir_pos = a.lemma_candidates_preserving_pos("bir");
+        assert!(
+            bir_pos.len() > bir_def.len(),
+            "bir için POS-korumalı havuz birden fazla tür tutmalı: def={} pos={}",
+            bir_def.len(),
+            bir_pos.len()
+        );
+        assert!(
+            bir_pos
+                .iter()
+                .any(|x| x.root == "bir" && x.pos == Pos::Determiner)
+                && bir_pos
+                    .iter()
+                    .any(|x| x.root == "bir" && x.pos == Pos::Numeral),
+            "bir için Determiner ve Numeral adayları korunmalı"
+        );
+
+        let yazdi_pos = a.lemma_candidates_preserving_pos("yazdı");
+        assert!(
+            yazdi_pos
+                .iter()
+                .any(|x| x.root == "yaz" && x.pos == Pos::Verb)
+                && yazdi_pos
+                    .iter()
+                    .any(|x| x.root == "yaz" && x.pos == Pos::Noun),
+            "yazdı için Verb ve Noun eşadları korunmalı"
+        );
+
+        // Strict analizlerin tamamı ve varsayılan lemma adaylarının tamamı POS-korumalı havuzun alt kümesidir.
+        for w in [
+            "bir",
+            "o",
+            "yazdı",
+            "evini",
+            "gerçekleşir",
+            "hazırlanan",
+            "ikinci",
+        ] {
+            let strict = a.analyze(w);
+            let def = a.lemma_candidates(w);
+            let pos = a.lemma_candidates_preserving_pos(w);
+            for s in &strict {
+                assert!(
+                    pos.iter()
+                        .any(|p| p.root == s.root && p.pos == s.pos && p.morphemes == s.morphemes),
+                    "{w}: Strict aday POS-korumalı havuzda eksik: {s:?}"
+                );
+            }
+            for d in &def {
+                assert!(
+                    pos.iter()
+                        .any(|p| p.root == d.root && p.pos == d.pos && p.morphemes == d.morphemes),
+                    "{w}: Varsayılan lemma adayı POS-korumalı havuzda eksik: {d:?}"
+                );
+            }
+        }
+
+        // Opt-in çıkarım yolları paniksiz çalışır ve varsayılan UPOS çıktısını bozmaz.
+        let sent = &["Bu", "bir", "kitap", "."];
+        let full_def = a.disambiguate_full(sent);
+        let full_pos = a.disambiguate_full_preserving_pos(sent);
+        assert_eq!(full_def.len(), full_pos.len());
+        for (d, p) in full_def.iter().zip(&full_pos) {
+            assert_eq!(d.upos, p.upos, "UPOS bağlamı varsayılanla birebir kalmalı");
+            assert_eq!(d.analysis, p.analysis);
+        }
+        assert_eq!(a.disambiguate_lemma_preserving_pos(sent).len(), sent.len());
     }
 
     #[test]

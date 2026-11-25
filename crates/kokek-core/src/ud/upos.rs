@@ -16,7 +16,7 @@ pub use crate::disambig::{
     upos_ozellikleri_emisyon, upos_ozellikleri_gecis1, upos_ozellikleri_gecis2,
 };
 
-use super::{lemma_adaylari, upos_uyumlu_sec};
+use super::{lemma_adaylari, lemma_adaylari_pos_koru, upos_uyumlu_sec};
 
 /// Static 8-byte aligned embedded `data/upos.kkm1` image (CC BY-SA 4.0, zero heap allocs).
 static EMBEDDED_UPOS_BYTES: AlignedBytes<{ include_bytes!("../../../../data/upos.kkm1").len() }> =
@@ -151,4 +151,113 @@ pub(crate) fn cumle_tam_esnek_sec(
         .map(|(a, k)| k.map(|k| a[k].clone()))
         .collect();
     okumalar_olustur(&c, kok, uyumlu_adaylar, lemma, lemma_model, upos_model)
+}
+
+fn okumalar_olustur_ayri_baglam(
+    c_upos: &Cumle<'_>,
+    c_lemma: &Cumle<'_>,
+    kok: Vec<Option<Analysis>>,
+    hizalama_adaylari: Vec<Vec<Analysis>>,
+    lemma: Vec<Vec<Analysis>>,
+    lemma_model: &QuantizedModel,
+    upos_model: &QuantizedUposModel,
+) -> Vec<Reading> {
+    let ls = lemma_model.sec_ile(c_lemma, &lemma, ozellikler_lemma);
+    let up = upos_model.sec(c_upos, &kok);
+    kok.into_iter()
+        .zip(hizalama_adaylari)
+        .zip(lemma.into_iter().zip(ls))
+        .zip(up)
+        .map(|(((k, ad), (mut l, s)), y)| {
+            let upos = UposTag::from_index(y).unwrap_or(UposTag::X);
+            let analysis = k.map(|k| upos_uyumlu_sec(k, ad, upos));
+            Reading {
+                analysis,
+                lemma: s.map(|s| l.swap_remove(s)),
+                upos,
+            }
+        })
+        .collect()
+}
+
+/// Seçmeli POS-korumalı lemma havuzuyla (`lemma_adaylari_pos_koru`) normal (`Strict`) tam cümle
+/// okuması; `upos_model` mevcut `lemma_adaylari` bağlamını korur.
+pub(crate) fn cumle_tam_sec_pos_koru(
+    kelimeler: &[&str],
+    adaylar: Vec<Vec<Analysis>>,
+    lex: LexiconView<'_>,
+    analysis_model: &QuantizedModel,
+    lemma_model: &QuantizedModel,
+    upos_model: &QuantizedUposModel,
+) -> Vec<Reading> {
+    let lemma_upos: Vec<Vec<Analysis>> = kelimeler
+        .iter()
+        .zip(&adaylar)
+        .map(|(w, a)| lemma_adaylari(w, a))
+        .collect();
+    let lemma_pos: Vec<Vec<Analysis>> = kelimeler
+        .iter()
+        .zip(&adaylar)
+        .map(|(w, a)| lemma_adaylari_pos_koru(w, a))
+        .collect();
+    let mut c_upos = Cumle::new(kelimeler);
+    c_upos.turleri_kur_sozluk(&lemma_upos, lex);
+    let mut c_lemma = Cumle::new(kelimeler);
+    c_lemma.turleri_kur_sozluk(&lemma_pos, lex);
+    let ks = analysis_model.sec(&c_upos, &adaylar);
+    let kok: Vec<Option<Analysis>> = adaylar
+        .iter()
+        .zip(&ks)
+        .map(|(a, k)| k.map(|k| a[k].clone()))
+        .collect();
+    okumalar_olustur_ayri_baglam(
+        &c_upos,
+        &c_lemma,
+        kok,
+        adaylar,
+        lemma_pos,
+        lemma_model,
+        upos_model,
+    )
+}
+
+/// Seçmeli POS-korumalı lemma havuzuyla (`lemma_adaylari_pos_koru`) esnek tam cümle okuması;
+/// `upos_model` mevcut `lemma_adaylari` bağlamını korur.
+pub(crate) fn cumle_tam_esnek_sec_pos_koru(
+    dilimler: &[&str],
+    adaylar: &[Vec<Analysis>],
+    ks: &[Option<usize>],
+    uyumlu_adaylar: Vec<Vec<Analysis>>,
+    lex: LexiconView<'_>,
+    lemma_model: &QuantizedModel,
+    upos_model: &QuantizedUposModel,
+) -> Vec<Reading> {
+    let lemma_upos: Vec<Vec<Analysis>> = dilimler
+        .iter()
+        .zip(&uyumlu_adaylar)
+        .map(|(w, a)| lemma_adaylari(w, a))
+        .collect();
+    let lemma_pos: Vec<Vec<Analysis>> = dilimler
+        .iter()
+        .zip(&uyumlu_adaylar)
+        .map(|(w, a)| lemma_adaylari_pos_koru(w, a))
+        .collect();
+    let mut c_upos = Cumle::new(dilimler);
+    c_upos.turleri_kur_sozluk(&lemma_upos, lex);
+    let mut c_lemma = Cumle::new(dilimler);
+    c_lemma.turleri_kur_sozluk(&lemma_pos, lex);
+    let kok: Vec<Option<Analysis>> = adaylar
+        .iter()
+        .zip(ks)
+        .map(|(a, k)| k.map(|k| a[k].clone()))
+        .collect();
+    okumalar_olustur_ayri_baglam(
+        &c_upos,
+        &c_lemma,
+        kok,
+        uyumlu_adaylar,
+        lemma_pos,
+        lemma_model,
+        upos_model,
+    )
 }
