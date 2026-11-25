@@ -7,3 +7,6 @@
 //! - `olc_kume`: Zemberek 0.17.1 golden candidate-set parity checker
 //! - `makale_analiz`: Feature-group ablation, leakage splits, and error taxonomy
 //! - `prob`: Interactive word analysis probe
+
+#[cfg(feature = "ud")]
+pub mod ud_feats_sema;
