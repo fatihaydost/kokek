@@ -12,7 +12,7 @@ Altın kök Oflazer çözümlemesinin kökü; Zemberek sözlüğüyle kök adlan
 Alan dışı: `python3 kiyas/olc.py ud veri/ud/BOUN-test.conllu [...]` UD ağaç bankalarının LEMMA
 sütunuyla ölçer (seçim bütün cümlelerde; çok sözcüklü token yüzeyiyle, ilk alt sözcüğün lemmasıyla).
 Kullanım: python3 kiyas/olc.py  (önce: cd kiyas && cargo build --release)"""
-import os, re, subprocess, sys, time
+import atexit, os, re, shutil, subprocess, sys, tempfile, time
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERI = os.path.join(KOK, "veri", "kiyas", os.environ.get("KOSU", ""))  # paralel koşu başına ayrı
@@ -105,7 +105,70 @@ def ikili_bul(varsayilan):
 
 
 KIYAS_BIN = ikili_bul("kiyas/target/release/kiyas")
-Z018_DIR = os.path.expanduser("~/.cache/kokek-deney/zemberek-0.18.0")
+ONBELLEK_DIZIN = os.path.expanduser(
+    os.environ.get("KOKEK_DENEY_ONBELLEK") or "~/.cache/kokek-deney"
+)
+Z018_DIR = os.path.join(ONBELLEK_DIZIN, "zemberek-0.18.0")
+_ZEMBEREK_SINIF_CACHE = {}
+_ZEMBEREK_ARACLAR = {
+    "Zemberek 0.17.1 (Java)": ("0.17.1", False),
+    "Zemberek 0.17.1 (Önbellekli)": ("0.17.1", True),
+    "Zemberek 0.18.0 (Java)": ("0.18.0", False),
+    "Zemberek 0.18.0 (Önbellekli)": ("0.18.0", True),
+}
+
+
+def zemberek_jar_cp(surum):
+    if surum == "0.17.1":
+        return os.path.join(KOK, "veri", "lib", "*")
+    if surum == "0.18.0":
+        return os.path.join(Z018_DIR, "*")
+    raise ValueError(f"bilinmeyen Zemberek sürümü: {surum}")
+
+
+def zemberek_derle(surum, sinif_adi="Zemberek", hedef_dizin=None):
+    """`kiyas/<sinif_adi>.java` dosyasını ilgili Zemberek sürümü için ayrı dizine `javac` ile derler."""
+    jar_cp = zemberek_jar_cp(surum)
+    if hedef_dizin is None:
+        anahtar = (surum, sinif_adi)
+        if anahtar in _ZEMBEREK_SINIF_CACHE:
+            return _ZEMBEREK_SINIF_CACHE[anahtar]
+        sinif_dizini = tempfile.mkdtemp(prefix=f"kokek-zemberek-{surum}-{sinif_adi}-")
+        atexit.register(shutil.rmtree, sinif_dizini, True)
+    else:
+        sinif_dizini = hedef_dizin
+        os.makedirs(sinif_dizini, exist_ok=True)
+    kaynak = os.path.join(KOK, "kiyas", f"{sinif_adi}.java")
+    subprocess.run(
+        ["javac", "-cp", jar_cp, "-d", sinif_dizini, kaynak],
+        cwd=KOK,
+        check=True,
+    )
+    cp = f"{sinif_dizini}:{jar_cp}"
+    if hedef_dizin is None:
+        _ZEMBEREK_SINIF_CACHE[(surum, sinif_adi)] = (sinif_dizini, cp)
+    return sinif_dizini, cp
+
+
+def zemberek_komutu(
+    surum,
+    kip,
+    girdi,
+    *,
+    onbellekli=False,
+    heap="-Xmx2g",
+    kaynak_baslatici=False,
+    sinif_dizini=None,
+):
+    """Önceden derlenmiş sınıf (`javac`) veya eski kaynak-başlatıcı (`Zemberek.java`) komutu döndürür."""
+    ek = ["cached"] if onbellekli else []
+    if kaynak_baslatici:
+        return ["java", heap, "-cp", zemberek_jar_cp(surum), "kiyas/Zemberek.java", kip, girdi, *ek]
+    if sinif_dizini is not None:
+        cp = f"{sinif_dizini}:{zemberek_jar_cp(surum)}"
+    else:
+        _, cp = zemberek_derle(surum, "Zemberek")
+    return ["java", heap, "-cp", cp, "Zemberek", kip, girdi, *ek]
 
 ARACLAR = {
     "kokek": [KIYAS_BIN, "{kip}", "kokek", "{girdi}"],
@@ -145,10 +208,23 @@ ARACLAR = {
 PYTHON = {"VNLP 0.2.4 (evaluate)", "Trankit 1.1 (UD IMST)", "trnlp 0.2.3", "lemmaturk 0.1","zemberek-python", "zeyrek", "Stanza 1.15 (UD IMST)", "spaCy tr_core_news_md"}
 
 
-def calistir(arac, kip, girdi):
-    cekirdek = os.environ.get("CEKIRDEK", "3")  # paralel koşularda her veri seti ayrı çekirdekte
-    komut = ["/usr/bin/time", "-f", "BELLEK_KB=%M", "taskset", "-c", cekirdek]
-    komut += [x.format(kip=kip, girdi=girdi) for x in ARACLAR[arac]]
+def calistir(arac, kip, girdi, cekirdek=None, kaynak_baslatici=None):
+    if cekirdek is None:
+        cekirdek = os.environ.get("CEKIRDEK", "3")  # paralel koşularda her veri seti ayrı çekirdekte
+    komut = ["/usr/bin/time", "-f", "BELLEK_KB=%M"]
+    if cekirdek:
+        komut += ["taskset", "-c", str(cekirdek)]
+    if arac in _ZEMBEREK_ARACLAR:
+        surum, onb = _ZEMBEREK_ARACLAR[arac]
+        kb = (
+            os.environ.get("ZEMBEREK_KAYNAK_BASLATICI") == "1"
+            if kaynak_baslatici is None
+            else bool(kaynak_baslatici)
+        )
+        heap = os.environ.get("ZEMBEREK_HEAP", "-Xmx2g")
+        komut += zemberek_komutu(surum, kip, girdi, onbellekli=onb, heap=heap, kaynak_baslatici=kb)
+    else:
+        komut += [x.format(kip=kip, girdi=girdi) for x in ARACLAR[arac]]
     # spaCy model tekerleğinin adı (1.0) içindeki sürümle (3.4.2) tutmuyor.
     env = dict(os.environ, NLTK_DATA=os.path.join(KOK, "veri", "nltk"), UV_SKIP_WHEEL_FILENAME_CHECK="1")
     r = subprocess.run(komut, cwd=KOK, capture_output=True, text=True, env=env)
