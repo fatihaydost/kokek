@@ -10,9 +10,9 @@
 //! - `ud-root`       : `lemma.kkm1` sıfır-atış + esnek havuz (`ascii_ayni_kosul.py` eşleniği) kökü
 //! - `ud-lemma`      : `lemma.kkm1` sıfır-atış + esnek havuz onarılmış yüzeyde `disambiguate_lemma`
 //!
-//! `ayarlar.tsv` satır biçimi (11 sütun, `#` ve boş satırlar atlanır):
+//! `ayarlar.tsv` satır biçimi (8 sütun, `#` ve boş satırlar atlanır):
 //!   ad \t rho_clean \t delta \t tau_0 \t tau_slope \t tau_evidence \t evidence_overrides_clean
-//!      \t proper_guard \t pos_guard \t evidence_flag \t redecode
+//!      \t evidence_flag
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -85,7 +85,7 @@ fn ayarlari_oku(yol: &str) -> Vec<Ayar> {
             continue;
         }
         let p: Vec<&str> = s.split('\t').collect();
-        assert_eq!(p.len(), 11, "ayar satırı 11 sütun olmalı: {satir}");
+        assert_eq!(p.len(), 8, "ayar satırı 8 sütun olmalı: {satir}");
         out.push(Ayar {
             ad: p[0].to_string(),
             policy: FlexiblePolicy {
@@ -97,10 +97,7 @@ fn ayarlari_oku(yol: &str) -> Vec<Ayar> {
                 evidence_overrides_clean: parse_bool(p[6]),
             },
             guards: FlexibleGuards {
-                proper_guard: parse_bool(p[7]),
-                pos_guard: parse_bool(p[8]),
-                evidence_flag: parse_bool(p[9]),
-                redecode: parse_bool(p[10]),
+                evidence_flag: parse_bool(p[7]),
             },
         });
     }
@@ -241,22 +238,12 @@ fn zs_esnek(
         aday_yuzey.push(ay);
         ek.push(e);
     }
-    let mut secim = zs_sec(model, &yuzeyler, &havuz, &aday_yuzey, &onarildi, &ek);
-    let mut degisti = false;
+    let secim = zs_sec(model, &yuzeyler, &havuz, &aday_yuzey, &onarildi, &ek);
     for i in 0..n {
         if let (true, Some(s)) = (onarildi[i], secim[i])
             && aday_yuzey[i][s] != yuzeyler[i]
         {
             yuzeyler[i] = aday_yuzey[i][s].clone();
-            degisti = true;
-        }
-    }
-    if guards.redecode && n > 1 && degisti {
-        secim = zs_sec(model, &yuzeyler, &havuz, &aday_yuzey, &onarildi, &ek);
-        for i in 0..n {
-            if let (true, Some(s)) = (onarildi[i], secim[i]) {
-                yuzeyler[i] = aday_yuzey[i][s].clone();
-            }
         }
     }
     if lemma_kipi {

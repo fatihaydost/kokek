@@ -1,4 +1,4 @@
-//! ASCII/diacritic-tolerant two-pass flexible sentence disambiguation with word-level
+//! ASCII/diacritic-tolerant single-pass flexible sentence disambiguation with word-level
 //! confidence-gated asymmetric restoration ([`FlexiblePolicy`]).
 
 use std::borrow::Cow;
@@ -23,17 +23,18 @@ pub(crate) const LEGACY_DELTA_ASCII: f32 = 0.75;
 /// [`Analyzer::restore_diacritics`].
 ///
 /// Replaces the legacy sentence-level binary switch (`cumle_turkce_harfli`) with continuous
-/// sentence diacritic density `rho` (`tr_tokens / max(1, potential_tokens)`), Pass-0 strict-failure
-/// ASCII evidence detection, structural guards (verified capitalized proper nouns and uncorroborated
-/// open-to-closed POS shifts), a `V3Pruned` unigram margin gate `s*_ascii - s*_exact > tau(rho)`,
+/// sentence diacritic density `rho` (`tr_tokens / max(1, potential_tokens)`), a clean-sentence
+/// efficiency short-circuit (`rho >= rho_clean` bypassing `analyze_ascii`), Pass-0 strict-failure
+/// ASCII evidence detection, a `V3Pruned` unigram margin gate `s*_ascii - s*_exact > tau(rho)`,
 /// and a calibrated Viterbi clean-surface prior `delta`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlexiblePolicy {
-    /// Upper sentence diacritic density threshold `rho_clean` (`0.0..=1.0`): when no Pass-0
-    /// strict-failure ASCII repair was observed, sentences with `rho >= rho_clean` stay under
-    /// strict asymmetric protection with zero extra `analyze_ascii` calls.
+    /// Upper sentence diacritic density threshold `rho_clean` (`0.0..=1.0`): efficiency
+    /// short-circuit; when no Pass-0 strict-failure ASCII repair was observed, sentences with
+    /// `rho >= rho_clean` stay under strict asymmetric protection with zero extra `analyze_ascii`
+    /// calls.
     pub rho_clean: f32,
-    /// Clean-surface prior `delta` added to exact parses in two-pass Viterbi decoding (both for
+    /// Clean-surface prior `delta` added to exact parses in single-pass Viterbi decoding (both for
     /// zero-diacritic `rho == 0.0` sentences and for admitted mixed-noise candidates).
     pub delta: f32,
     /// Base unigram margin threshold `tau_0` in `tau(rho) = tau_0 + tau_slope * rho` when no
@@ -95,32 +96,21 @@ impl Default for FlexiblePolicy {
     }
 }
 
-/// Ablation toggles for [`FlexiblePolicy`] structural guards, Pass-0 ASCII evidence flag, and
-/// second-pass Viterbi redecoding (`train-hooks` evaluation only; default runtime always keeps
-/// all switches enabled).
+/// Ablation toggles for [`FlexiblePolicy`] Pass-0 ASCII evidence flag (`train-hooks` evaluation
+/// only; default runtime always keeps all switches enabled).
 #[cfg(any(test, feature = "train-hooks"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlexibleGuards {
-    /// Verified capitalized proper-noun guard (`exact_ozel_koru`).
-    pub proper_guard: bool,
-    /// Open-to-closed POS shift guard when `!kanit_var && !exact_kapali_var`.
-    pub pos_guard: bool,
     /// Pass-0 strict-failure ASCII evidence flag (`kanit_var`): when `false`, Pass-0 repairs do
-    /// not override `rho_clean`, do not switch `tau` to `tau_evidence`, and do not relax
-    /// `pos_guard`.
+    /// not override `rho_clean` and do not switch `tau` to `tau_evidence`.
     pub evidence_flag: bool,
-    /// Second-pass contextual Viterbi redecode after Pass-1 surface restoration.
-    pub redecode: bool,
 }
 
 #[cfg(any(test, feature = "train-hooks"))]
 impl FlexibleGuards {
-    /// Production default with every structural guard, evidence flag, and redecoding enabled.
+    /// Production default with the evidence flag enabled.
     pub const ALL_ON: Self = Self {
-        proper_guard: true,
-        pos_guard: true,
         evidence_flag: true,
-        redecode: true,
     };
 }
 
@@ -135,28 +125,19 @@ impl Default for FlexibleGuards {
 /// İç ablasyon anahtarları (`train-hooks` kapalıyken yalnız `ALL_ON` sabitiyle çağrılır).
 #[derive(Clone, Copy)]
 struct EsnekAnahtar {
-    proper_guard: bool,
-    pos_guard: bool,
     evidence_flag: bool,
-    redecode: bool,
 }
 
 impl EsnekAnahtar {
     const ALL_ON: Self = Self {
-        proper_guard: true,
-        pos_guard: true,
         evidence_flag: true,
-        redecode: true,
     };
 
     #[cfg(any(test, feature = "train-hooks"))]
     #[inline]
     const fn from_guards(g: FlexibleGuards) -> Self {
         Self {
-            proper_guard: g.proper_guard,
-            pos_guard: g.pos_guard,
             evidence_flag: g.evidence_flag,
-            redecode: g.redecode,
         }
     }
 }
@@ -421,7 +402,7 @@ impl Analyzer {
         self.esnek_cumle_coz_politika(kelimeler, FlexiblePolicy::DEFAULT)
     }
 
-    /// Belirtilen [`FlexiblePolicy`] ile kelime düzeyi güven kapılı iki geçişli esnek cümle çözümlemesi.
+    /// Belirtilen [`FlexiblePolicy`] ile kelime düzeyi güven kapılı tek geçişli esnek cümle çözümlemesi.
     #[allow(clippy::type_complexity)]
     pub(crate) fn esnek_cumle_coz_politika<'a>(
         &self,
@@ -470,15 +451,14 @@ impl Analyzer {
                 aday_w_w3.push(ww3);
                 aday_ek_puan.push(ek);
             }
-            return self.iki_gecisli_viterbi(
+            return self.tek_gecisli_viterbi(
                 kelimeler,
                 adaylar,
                 yuzeyler,
                 onarildi,
-                aday_w_w3,
-                Some(aday_ek_puan),
+                &aday_w_w3,
+                Some(&aday_ek_puan),
                 None,
-                anahtar.redecode,
             );
         }
 
@@ -531,15 +511,8 @@ impl Analyzer {
 
         // Yüksek yoğunluklu temiz cümle (rho >= rho_clean, Pass-0 ASCII kanıtı yok): ek `analyze_ascii` yok.
         if !karisik_rejim {
-            return self.iki_gecisli_viterbi(
-                kelimeler,
-                adaylar,
-                yuzeyler,
-                onarildi,
-                aday_w_w3,
-                None,
-                None,
-                anahtar.redecode,
+            return self.tek_gecisli_viterbi(
+                kelimeler, adaylar, yuzeyler, onarildi, &aday_w_w3, None, None,
             );
         }
 
@@ -568,27 +541,6 @@ impl Analyzer {
                 let kucuk_bas = w.chars().next().is_some_and(char::is_lowercase);
                 let kesmeli = w.chars().any(kesme_mi);
                 let buyuk_i = w.as_bytes().contains(&b'I');
-                // Büyük harfli doğrulanmış özel ad koruması (`Ali`, `Yasin`, `Sami` gibi temiz özel
-                // adları cins isim ASCII adaylarına (`Alı`, `Yaşın`, `Samı`) ezdirme).
-                let exact_ozel_koru = anahtar.proper_guard
-                    && !kucuk_bas
-                    && !kesmeli
-                    && adaylar[i].iter().any(|a| {
-                        matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
-                            && self.sozluk_katmani(a) == 2
-                    })
-                    && (i > 0
-                        || adaylar[i]
-                            .iter()
-                            .all(|a| matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)));
-                // Kanıt yokken açık-sınıf temiz kelimeleri kapalı-sınıf (`Determiner`/`Pronoun`/
-                // `Question`, ör. `su -> şu`) ağırlık enflasyonuyla ezme.
-                let exact_kapali_var = adaylar[i].iter().any(|a| {
-                    matches!(
-                        a.pos,
-                        Pos::Determiner | Pos::Pronoun(_) | Pos::Question | Pos::Conjunction
-                    )
-                });
 
                 let esnek = self.analyze_ascii_shared(w);
                 let mut yeni_adaylar: Vec<Analysis> = Vec::new();
@@ -601,16 +553,6 @@ impl Analyzer {
                         continue;
                     }
                     if !kesmeli && kucuk_bas && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
-                    {
-                        continue;
-                    }
-                    if exact_ozel_koru && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation) {
-                        continue;
-                    }
-                    if anahtar.pos_guard
-                        && !kanit_var
-                        && !exact_kapali_var
-                        && matches!(a.pos, Pos::Determiner | Pos::Pronoun(_) | Pos::Question)
                     {
                         continue;
                     }
@@ -651,30 +593,27 @@ impl Analyzer {
             model.sec_aday_yuzeyli(&c1, &adaylar, &aday_w_w3, aday_ek_puan.as_deref())
         };
 
-        self.iki_gecisli_viterbi_devam(
+        self.yuzeyleri_esitle(
             kelimeler,
-            adaylar,
-            yuzeyler,
-            onarildi,
-            aday_w_w3,
-            aday_ek_puan,
+            &adaylar,
+            &mut yuzeyler,
+            &onarildi,
             Some(&exact_say),
-            secilen_ilk,
-            anahtar.redecode,
-        )
+            &secilen_ilk,
+        );
+        (adaylar, yuzeyler, onarildi, secilen_ilk)
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-    fn iki_gecisli_viterbi<'a>(
+    fn tek_gecisli_viterbi<'a>(
         &self,
         kelimeler: &[&'a str],
         adaylar: Vec<Vec<Analysis>>,
-        yuzeyler: Vec<Cow<'a, str>>,
+        mut yuzeyler: Vec<Cow<'a, str>>,
         onarildi: Vec<bool>,
-        aday_w_w3: Vec<Vec<(u64, u64)>>,
-        aday_ek_puan: Option<Vec<Vec<f32>>>,
+        aday_w_w3: &[Vec<(u64, u64)>],
+        aday_ek_puan: Option<&[Vec<f32>]>,
         exact_say: Option<&[usize]>,
-        redecode: bool,
     ) -> (
         Vec<Vec<Analysis>>,
         Vec<Cow<'a, str>>,
@@ -684,48 +623,31 @@ impl Analyzer {
         let secilen = {
             let ilk_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
             let c1 = Cumle::new(&ilk_dilimler);
-            self.analysis_model.as_model().sec_aday_yuzeyli(
-                &c1,
-                &adaylar,
-                &aday_w_w3,
-                aday_ek_puan.as_deref(),
-            )
+            self.analysis_model
+                .as_model()
+                .sec_aday_yuzeyli(&c1, &adaylar, aday_w_w3, aday_ek_puan)
         };
-        self.iki_gecisli_viterbi_devam(
+        self.yuzeyleri_esitle(
             kelimeler,
-            adaylar,
-            yuzeyler,
-            onarildi,
-            aday_w_w3,
-            aday_ek_puan,
+            &adaylar,
+            &mut yuzeyler,
+            &onarildi,
             exact_say,
-            secilen,
-            redecode,
-        )
+            &secilen,
+        );
+        (adaylar, yuzeyler, onarildi, secilen)
     }
 
-    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-    fn iki_gecisli_viterbi_devam<'a>(
+    fn yuzeyleri_esitle<'a>(
         &self,
         kelimeler: &[&'a str],
-        adaylar: Vec<Vec<Analysis>>,
-        mut yuzeyler: Vec<Cow<'a, str>>,
-        onarildi: Vec<bool>,
-        aday_w_w3: Vec<Vec<(u64, u64)>>,
-        aday_ek_puan: Option<Vec<Vec<f32>>>,
+        adaylar: &[Vec<Analysis>],
+        yuzeyler: &mut [Cow<'a, str>],
+        onarildi: &[bool],
         exact_say: Option<&[usize]>,
-        mut secilen: Vec<Option<usize>>,
-        redecode: bool,
-    ) -> (
-        Vec<Vec<Analysis>>,
-        Vec<Cow<'a, str>>,
-        Vec<bool>,
-        Vec<Option<usize>>,
+        secilen: &[Option<usize>],
     ) {
         let lex = self.lexicon_view();
-        let ek_dilim = aday_ek_puan.as_deref();
-
-        let mut degisti = false;
         for i in 0..kelimeler.len() {
             if !onarildi[i] {
                 continue;
@@ -735,48 +657,16 @@ impl Analyzer {
                 if korunan_exact {
                     if yuzeyler[i].as_ref() != kelimeler[i] {
                         yuzeyler[i] = Cow::Borrowed(kelimeler[i]);
-                        degisti = true;
                     }
                 } else {
                     let secilen_yuzey =
                         analiz_yuzeyi(lex, kelimeler[i], &adaylar[i][secilen_dizin]);
                     if yuzeyler[i].as_ref() != secilen_yuzey {
                         yuzeyler[i] = Cow::Owned(secilen_yuzey);
-                        degisti = true;
                     }
                 }
             }
         }
-
-        if redecode && kelimeler.len() > 1 && degisti {
-            let yeni_dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
-            let c2 = Cumle::new(&yeni_dilimler);
-            secilen = self
-                .analysis_model
-                .as_model()
-                .sec_aday_yuzeyli(&c2, &adaylar, &aday_w_w3, ek_dilim);
-            for i in 0..kelimeler.len() {
-                if !onarildi[i] {
-                    continue;
-                }
-                if let Some(secilen_dizin) = secilen[i] {
-                    let korunan_exact = exact_say.is_some_and(|ex| secilen_dizin < ex[i]);
-                    if korunan_exact {
-                        if yuzeyler[i].as_ref() != kelimeler[i] {
-                            yuzeyler[i] = Cow::Borrowed(kelimeler[i]);
-                        }
-                    } else {
-                        let secilen_yuzey =
-                            analiz_yuzeyi(lex, kelimeler[i], &adaylar[i][secilen_dizin]);
-                        if yuzeyler[i].as_ref() != secilen_yuzey {
-                            yuzeyler[i] = Cow::Owned(secilen_yuzey);
-                        }
-                    }
-                }
-            }
-        }
-
-        (adaylar, yuzeyler, onarildi, secilen)
     }
 
     /// Eski ikili cümle kapısı (`cumle_turkce_harfli`) — yalnız kıyaslama/ablasyon için.
@@ -827,8 +717,14 @@ impl Analyzer {
         }
 
         let ek_puan = (!turkce_harfli).then_some(aday_ek_puan);
-        self.iki_gecisli_viterbi(
-            kelimeler, adaylar, yuzeyler, onarildi, aday_w_w3, ek_puan, None, true,
+        self.tek_gecisli_viterbi(
+            kelimeler,
+            adaylar,
+            yuzeyler,
+            onarildi,
+            &aday_w_w3,
+            ek_puan.as_deref(),
+            None,
         )
     }
 
@@ -1061,7 +957,7 @@ impl Analyzer {
     }
 
     /// Restores missing Turkish diacritics (`ç, ğ, ı, İ, ö, ş, ü`) across arbitrary text via
-    /// word-level confidence-gated two-pass Viterbi surface disambiguation, preserving exact
+    /// word-level confidence-gated single-pass Viterbi surface disambiguation, preserving exact
     /// original casing, apostrophes, hyphens, dotted abbreviations, addresses/URLs, whitespace,
     /// and punctuation verbatim.
     ///
@@ -1279,14 +1175,15 @@ mod tests {
         };
         let kanitsiz_anahtar = EsnekAnahtar::from_guards(FlexibleGuards {
             evidence_flag: false,
-            ..FlexibleGuards::ALL_ON
         });
         assert_eq!(
             c.restore_diacritics_ic(kanitli, kanitsiz_pol, kanitsiz_anahtar),
             "Öğrencilerimiz bugün çok güzel şenlikler düzenledi, gecen yıl eğlendi."
         );
 
-        // `pos_guard = false` + `tau = -inf`: `su` için kapalı-sınıf `şu` adayı havuza girebilir.
+        // `pos_guard` ve `proper_guard` sadeleştirme ile kaldırıldığından `tau = -inf` koşulunda
+        // `su -> şu` ve `Yasin -> yaş` adayları havuza girer; ancak varsayılan `tau(rho)` + `delta`
+        // temiz cümleyi (`"Ali ve Yasin su içti, sonra eve gitti."`) aynen korur.
         let marjsiz = FlexiblePolicy {
             tau_0: f32::NEG_INFINITY,
             tau_slope: 0.0,
@@ -1294,47 +1191,33 @@ mod tests {
             ..FlexiblePolicy::DEFAULT
         };
         let cumle = ["Ali", "ve", "Yasin", "su", "içti", "."];
-        let (aday_korumali, _, _, _) = c.esnek_cumle_coz_ic(
+        let (aday_varsayilan, _, _, _) = c.esnek_cumle_coz_ic(
+            &cumle,
+            FlexiblePolicy::DEFAULT,
+            EsnekAnahtar::from_guards(FlexibleGuards::ALL_ON),
+        );
+        let (aday_marjsiz, _, _, _) = c.esnek_cumle_coz_ic(
             &cumle,
             marjsiz,
             EsnekAnahtar::from_guards(FlexibleGuards::ALL_ON),
         );
-        let (aday_pos_kapali, _, _, _) = c.esnek_cumle_coz_ic(
-            &cumle,
-            marjsiz,
-            EsnekAnahtar::from_guards(FlexibleGuards {
-                pos_guard: false,
-                ..FlexibleGuards::ALL_ON
-            }),
-        );
         assert!(
-            !aday_korumali[3].iter().any(|a| a.root == "şu"
+            !aday_varsayilan[3].iter().any(|a| a.root == "şu"
                 && matches!(a.pos, crate::Pos::Determiner | crate::Pos::Pronoun(_))),
-            "POS koruyucusu açıkken `su` havuzuna kapalı-sınıf `şu` (Det/Pron) girmemeli"
+            "Varsayılan marj kapısı açıkken `su` havuzuna kapalı-sınıf `şu` girmemeli"
         );
         assert!(
-            aday_pos_kapali[3].iter().any(|a| a.root == "şu"
+            aday_marjsiz[3].iter().any(|a| a.root == "şu"
                 && matches!(a.pos, crate::Pos::Determiner | crate::Pos::Pronoun(_))),
-            "POS koruyucusu kapalıyken `su` havuzuna kapalı-sınıf `şu` (Det/Pron) girmeli"
-        );
-
-        // `proper_guard = false` + `tau = -inf`: büyük harfli doğrulanmış özel ad `Yasin` için
-        // cins isim ASCII adayı (`yaşın` / `yaş`) havuza girebilir.
-        let (aday_ozel_kapali, _, _, _) = c.esnek_cumle_coz_ic(
-            &cumle,
-            marjsiz,
-            EsnekAnahtar::from_guards(FlexibleGuards {
-                proper_guard: false,
-                ..FlexibleGuards::ALL_ON
-            }),
+            "Marj kapısı kapalıyken `su` havuzuna `şu` (Det/Pron) girebilmeli"
         );
         assert!(
-            !aday_korumali[2].iter().any(|a| a.root == "yaş"),
-            "Özel ad koruyucusu açıkken `Yasin` havuzuna `yaş` girmemeli"
+            !aday_varsayilan[2].iter().any(|a| a.root == "yaş"),
+            "Varsayılan marj kapısı açıkken `Yasin` havuzuna `yaş` girmemeli"
         );
         assert!(
-            aday_ozel_kapali[2].iter().any(|a| a.root == "yaş"),
-            "Özel ad koruyucusu kapalıyken `Yasin` havuzuna `yaş` girmeli"
+            aday_marjsiz[2].iter().any(|a| a.root == "yaş"),
+            "Marj kapısı kapalıyken `Yasin` havuzuna `yaş` girebilmeli"
         );
     }
 }
