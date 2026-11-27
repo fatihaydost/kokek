@@ -531,9 +531,9 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
             "lemma.bin",
             ModelKind::Lemma,
             LEMMA_SCHEMA_HASH,
-            117_386u32,
-            1_074_296usize,
-            5.56e-4f64,
+            60_836u32,
+            621_896usize,
+            7.0e-4f64,
         ),
     ] {
         let raw = fs::read(data_dir.join(filename)).expect("read legacy bin");
@@ -978,11 +978,11 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     assert_eq!(secim.header().entry_count, 165_529);
 
     let lemma_bytes = fs::read(root.join("data/lemma.kkm1")).expect("read lemma.kkm1");
-    assert_eq!(lemma_bytes.len(), 1_074_296);
+    assert_eq!(lemma_bytes.len(), 621_896);
     let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
         .expect("validate lemma.kkm1");
     assert_eq!(lemma.header().quant_type, QuantType::I16Linear);
-    assert_eq!(lemma.header().entry_count, 117_386);
+    assert_eq!(lemma.header().entry_count, 60_836);
 
     let upos_bytes = fs::read(root.join("data/upos.kkm1")).expect("read upos.kkm1");
     assert_eq!(upos_bytes.len(), 1_624_584);

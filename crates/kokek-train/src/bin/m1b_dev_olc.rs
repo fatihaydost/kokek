@@ -22,7 +22,8 @@ use kokek_core::{FlexiblePolicy, UposTag};
 use kokek_train::ud_feats_sema::{
     FeatsMap, GozetimSemasi, RAPOR_OZELLIKLERI, aday_upos_feats_uyumu, daralt_altin_kume,
     dogru_kok_str, feats_canonical_str, harf_mi, norm, normalize_feats, parse_feats,
-    strict_ud_lemma_uyumlu, ud_feats_to_map, upos_uyumlu_kaba, yasak_denetle,
+    strict_ud_lemma_uyumlu, ud_feats_to_map, upos_uyumlu_kaba, upos_uyumlu_mevcut,
+    upos_uyumlu_siki_derived, yasak_denetle,
 };
 
 const DELTA_ASCII: f32 = FlexiblePolicy::DEFAULT.delta;
@@ -1049,16 +1050,287 @@ fn cmd_oracle(args: &[String]) {
     std::fs::write(cikti_yol, json).expect("oracle JSON yazılamadı");
 }
 
+#[derive(Default)]
+struct UposCelismeSayac {
+    n: usize,
+    n_mwt: usize,
+    lemma_none: usize,
+    siki_celisme: usize,
+    mevcut_celisme: usize,
+    kaba_celisme: usize,
+    kaba_celisme_upos_dogru: usize,
+    kaba_celisme_lemma_dogru: usize,
+    kaba_celisme_ikisi_dogru: usize,
+    kaba_celisme_ikisi_yanlis: usize,
+    siki_celisme_upos_dogru: usize,
+    siki_celisme_lemma_dogru: usize,
+    siki_celisme_ikisi_yanlis: usize,
+    upos_model_dogru: usize,
+    lemma_kaba_gold_dogru: usize,
+    lemma_siki_gold_dogru: usize,
+    lemma_dogru: usize,
+    uclu_a_lemma_pos: usize,
+    uclu_a_reading_upos: usize,
+    kaba_ciftler: BTreeMap<(String, String), usize>,
+    siki_ciftler: BTreeMap<(String, String), usize>,
+}
+
+impl UposCelismeSayac {
+    fn ekle(&mut self, diger: &Self) {
+        self.n += diger.n;
+        self.n_mwt += diger.n_mwt;
+        self.lemma_none += diger.lemma_none;
+        self.siki_celisme += diger.siki_celisme;
+        self.mevcut_celisme += diger.mevcut_celisme;
+        self.kaba_celisme += diger.kaba_celisme;
+        self.kaba_celisme_upos_dogru += diger.kaba_celisme_upos_dogru;
+        self.kaba_celisme_lemma_dogru += diger.kaba_celisme_lemma_dogru;
+        self.kaba_celisme_ikisi_dogru += diger.kaba_celisme_ikisi_dogru;
+        self.kaba_celisme_ikisi_yanlis += diger.kaba_celisme_ikisi_yanlis;
+        self.siki_celisme_upos_dogru += diger.siki_celisme_upos_dogru;
+        self.siki_celisme_lemma_dogru += diger.siki_celisme_lemma_dogru;
+        self.siki_celisme_ikisi_yanlis += diger.siki_celisme_ikisi_yanlis;
+        self.upos_model_dogru += diger.upos_model_dogru;
+        self.lemma_kaba_gold_dogru += diger.lemma_kaba_gold_dogru;
+        self.lemma_siki_gold_dogru += diger.lemma_siki_gold_dogru;
+        self.lemma_dogru += diger.lemma_dogru;
+        self.uclu_a_lemma_pos += diger.uclu_a_lemma_pos;
+        self.uclu_a_reading_upos += diger.uclu_a_reading_upos;
+        for (k, &v) in &diger.kaba_ciftler {
+            *self.kaba_ciftler.entry(k.clone()).or_default() += v;
+        }
+        for (k, &v) in &diger.siki_ciftler {
+            *self.siki_ciftler.entry(k.clone()).or_default() += v;
+        }
+    }
+
+    fn yazdir(&self, ad: &str) {
+        let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+        println!(
+            "{ad}: n={} (MWT={}, lemma_none={}) | çelişme: derived_pos={}/{} ({:.4}%) · mevcut(derived|pos)={}/{} ({:.4}%) · kaba_UD={}/{} ({:.4}%)",
+            self.n,
+            self.n_mwt,
+            self.lemma_none,
+            self.siki_celisme,
+            self.n,
+            pct(self.siki_celisme, self.n),
+            self.mevcut_celisme,
+            self.n,
+            pct(self.mevcut_celisme, self.n),
+            self.kaba_celisme,
+            self.n,
+            pct(self.kaba_celisme, self.n),
+        );
+        println!(
+            "  kaba çelişme kırılımı (n={}): yalnız Reading.upos doğru={} ({:.2}%) · yalnız lemma POS doğru={} ({:.2}%) · ikisi doğru={} · ikisi yanlış={} ({:.2}%)",
+            self.kaba_celisme,
+            self.kaba_celisme_upos_dogru,
+            pct(self.kaba_celisme_upos_dogru, self.kaba_celisme),
+            self.kaba_celisme_lemma_dogru,
+            pct(self.kaba_celisme_lemma_dogru, self.kaba_celisme),
+            self.kaba_celisme_ikisi_dogru,
+            self.kaba_celisme_ikisi_yanlis,
+            pct(self.kaba_celisme_ikisi_yanlis, self.kaba_celisme),
+        );
+        println!(
+            "  derived_pos çelişme kırılımı (n={}): Reading.upos doğru={} ({:.2}%) · lemma derived_pos doğru={} ({:.2}%) · ikisi yanlış={} ({:.2}%)",
+            self.siki_celisme,
+            self.siki_celisme_upos_dogru,
+            pct(self.siki_celisme_upos_dogru, self.siki_celisme),
+            self.siki_celisme_lemma_dogru,
+            pct(self.siki_celisme_lemma_dogru, self.siki_celisme),
+            self.siki_celisme_ikisi_yanlis,
+            pct(self.siki_celisme_ikisi_yanlis, self.siki_celisme),
+        );
+        println!(
+            "  genel API doğruluk: Reading.upos={}/{} ({:.4}%) · lemma_kaba_UPOS={}/{} ({:.4}%) · lemma_derived_UPOS={}/{} ({:.4}%) · lemma={}/{} ({:.4}%) · Şema A üçlü(lemma POS)={}/{} ({:.4}%) · Şema A üçlü(Reading.upos)={}/{} ({:.4}%)",
+            self.upos_model_dogru,
+            self.n,
+            pct(self.upos_model_dogru, self.n),
+            self.lemma_kaba_gold_dogru,
+            self.n,
+            pct(self.lemma_kaba_gold_dogru, self.n),
+            self.lemma_siki_gold_dogru,
+            self.n,
+            pct(self.lemma_siki_gold_dogru, self.n),
+            self.lemma_dogru,
+            self.n,
+            pct(self.lemma_dogru, self.n),
+            self.uclu_a_lemma_pos,
+            self.n,
+            pct(self.uclu_a_lemma_pos, self.n),
+            self.uclu_a_reading_upos,
+            self.n,
+            pct(self.uclu_a_reading_upos, self.n),
+        );
+        let mut en_cok: Vec<(&(String, String), &usize)> = self.kaba_ciftler.iter().collect();
+        en_cok.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let ozet: Vec<String> = en_cok
+            .into_iter()
+            .take(12)
+            .map(|((u, p), c)| format!("{u}/{p}={c}"))
+            .collect();
+        println!(
+            "  en sık kaba çelişme çiftleri (Reading.upos / lemma.derived_pos): {}",
+            ozet.join(", ")
+        );
+        let mut en_cok_siki: Vec<(&(String, String), &usize)> = self.siki_ciftler.iter().collect();
+        en_cok_siki.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let ozet_siki: Vec<String> = en_cok_siki
+            .into_iter()
+            .take(12)
+            .map(|((u, p), c)| format!("{u}/{p}={c}"))
+            .collect();
+        println!(
+            "  en sık derived_pos çelişme çiftleri (Reading.upos / lemma.derived_pos): {}",
+            ozet_siki.join(", ")
+        );
+    }
+}
+
+fn cmd_upos_celisme(args: &[String]) {
+    let mut lemma_kkm1_yol: Option<&str> = None;
+    let mut dosyalar: Vec<&str> = Vec::new();
+    let mut i = 2usize;
+    while i < args.len() {
+        if args[i] == "--lemma-kkm1" {
+            i += 1;
+            lemma_kkm1_yol = Some(args.get(i).expect("--lemma-kkm1 yol bekliyor").as_str());
+        } else {
+            dosyalar.push(args[i].as_str());
+        }
+        i += 1;
+    }
+    assert!(
+        !dosyalar.is_empty(),
+        "kullanım: m1b_dev_olc upos-celisme [--lemma-kkm1 <yol>] <dev.conllu>..."
+    );
+
+    let c = match lemma_kkm1_yol {
+        Some(yol) => {
+            let bytes = std::fs::read(yol).expect("lemma.kkm1 okunamadı");
+            Cozumleyici::builder()
+                .with_lemma_model_bytes(bytes)
+                .expect("lemma.kkm1 geçersiz")
+                .build()
+                .expect("Analyzer kurulamadı")
+        }
+        None => Cozumleyici::new(),
+    };
+
+    let mut mikro = UposCelismeSayac::default();
+    for yol in &dosyalar {
+        let cumleler = conllu_cumle_oku(yol);
+        let mut s = UposCelismeSayac::default();
+        for cum in &cumleler {
+            let ham: Vec<&str> = cum.iter().map(|t| t.surface.as_str()).collect();
+            let okumalar = c.disambiguate_full(&ham);
+            for (tok, okuma) in cum.iter().zip(&okumalar) {
+                let Some(g) = &tok.altin else {
+                    continue;
+                };
+                s.n += 1;
+                if g.is_mwt {
+                    s.n_mwt += 1;
+                }
+                let upos_gold_ok = Some(okuma.upos) == g.upos;
+                s.upos_model_dogru += usize::from(upos_gold_ok);
+
+                let Some(la) = okuma.lemma.as_ref() else {
+                    s.lemma_none += 1;
+                    s.siki_celisme += 1;
+                    s.mevcut_celisme += 1;
+                    s.kaba_celisme += 1;
+                    if upos_gold_ok {
+                        s.kaba_celisme_upos_dogru += 1;
+                        s.siki_celisme_upos_dogru += 1;
+                    } else {
+                        s.kaba_celisme_ikisi_yanlis += 1;
+                        s.siki_celisme_ikisi_yanlis += 1;
+                    }
+                    *s.kaba_ciftler
+                        .entry((okuma.upos.as_str().to_string(), "NONE".to_string()))
+                        .or_default() += 1;
+                    *s.siki_ciftler
+                        .entry((okuma.upos.as_str().to_string(), "NONE".to_string()))
+                        .or_default() += 1;
+                    continue;
+                };
+
+                let uf = la.to_ud_feats();
+                let siki_ok = upos_uyumlu_siki_derived(la, Some(okuma.upos));
+                let mevcut_ok = upos_uyumlu_mevcut(la, Some(okuma.upos));
+                let kaba_ok = upos_uyumlu_kaba(la, &uf, Some(okuma.upos));
+
+                let lemma_kaba_gold = upos_uyumlu_kaba(la, &uf, g.upos);
+                let lemma_siki_gold = upos_uyumlu_siki_derived(la, g.upos);
+                s.lemma_kaba_gold_dogru += usize::from(lemma_kaba_gold);
+                s.lemma_siki_gold_dogru += usize::from(lemma_siki_gold);
+
+                let lem_ok = dogru_kok_str(&la.root, &g.lemma_norm);
+                s.lemma_dogru += usize::from(lem_ok);
+                let gold_a = normalize_feats(&g.feats_raw, GozetimSemasi::SemaA);
+                let (ua, da) = aday_upos_feats_uyumu(la, g.upos, &gold_a, GozetimSemasi::SemaA);
+                if lem_ok && ua && da == 0 {
+                    s.uclu_a_lemma_pos += 1;
+                }
+                if lem_ok && upos_gold_ok && da == 0 {
+                    s.uclu_a_reading_upos += 1;
+                }
+
+                if !siki_ok {
+                    s.siki_celisme += 1;
+                    if upos_gold_ok && !lemma_siki_gold {
+                        s.siki_celisme_upos_dogru += 1;
+                    } else if lemma_siki_gold && !upos_gold_ok {
+                        s.siki_celisme_lemma_dogru += 1;
+                    } else if !upos_gold_ok && !lemma_siki_gold {
+                        s.siki_celisme_ikisi_yanlis += 1;
+                    }
+                    *s.siki_ciftler
+                        .entry((
+                            okuma.upos.as_str().to_string(),
+                            la.derived_pos().as_str().to_string(),
+                        ))
+                        .or_default() += 1;
+                }
+                if !mevcut_ok {
+                    s.mevcut_celisme += 1;
+                }
+                if !kaba_ok {
+                    s.kaba_celisme += 1;
+                    match (upos_gold_ok, lemma_kaba_gold) {
+                        (true, false) => s.kaba_celisme_upos_dogru += 1,
+                        (false, true) => s.kaba_celisme_lemma_dogru += 1,
+                        (true, true) => s.kaba_celisme_ikisi_dogru += 1,
+                        (false, false) => s.kaba_celisme_ikisi_yanlis += 1,
+                    }
+                    *s.kaba_ciftler
+                        .entry((
+                            okuma.upos.as_str().to_string(),
+                            la.derived_pos().as_str().to_string(),
+                        ))
+                        .or_default() += 1;
+                }
+            }
+        }
+        s.yazdir(yol);
+        mikro.ekle(&s);
+    }
+    mikro.yazdir("MIKRO");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     assert!(
         args.len() >= 2,
-        "kullanım: m1b_dev_olc <lemma|strict-full|oracle> ..."
+        "kullanım: m1b_dev_olc <lemma|strict-full|oracle|upos-celisme> ..."
     );
     match args[1].as_str() {
         "lemma" => cmd_lemma(&args),
         "strict-full" => cmd_strict_full(&args),
         "oracle" => cmd_oracle(&args),
+        "upos-celisme" => cmd_upos_celisme(&args),
         other => panic!("bilinmeyen alt komut: {other}"),
     }
 }

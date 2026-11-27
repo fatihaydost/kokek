@@ -1339,7 +1339,7 @@ mod tests {
         let lemma_bytes = std::fs::read(data_dir.join("lemma.kkm1")).expect("read lemma.kkm1");
         let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
             .expect("validate lemma.kkm1");
-        assert_eq!(lemma.header().entry_count, 117_386);
+        assert_eq!(lemma.header().entry_count, 60_836);
 
         let upos_bytes = std::fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
         let upos =

@@ -165,8 +165,25 @@ mod testler {
         assert_eq!(l[3].as_ref().unwrap().root, "kapat");
 
         let l2 = c.disambiguate_lemma(&["Yapılan", "açıklama", "raporda", "belirtildi", "."]);
-        assert_eq!(l2[1].as_ref().unwrap().root, "açıklama");
+        // M1b-B1 (Şema A FEATS gözetimli) "açıklama"yı fiilimsisiyle (açıkla+ma, Vnoun) çözer.
+        assert_eq!(l2[1].as_ref().unwrap().root, "açıkla");
+        assert_eq!(l2[2].as_ref().unwrap().root, "rapor");
         assert_eq!(l2[3].as_ref().unwrap().root, "belirt");
+
+        // Sözlükleşmiş türev ad/sıfat lemmaları (vade+li, sat+ış) korunur.
+        let l3 = c.disambiguate_lemma(&[
+            "Kısa",
+            "vadeli",
+            "anlaşma",
+            "önemli",
+            "satış",
+            "sağladı",
+            ".",
+        ]);
+        assert_eq!(l3[1].as_ref().unwrap().root, "vadeli");
+        assert_eq!(l3[2].as_ref().unwrap().root, "anlaşma");
+        assert_eq!(l3[3].as_ref().unwrap().root, "önemli");
+        assert_eq!(l3[4].as_ref().unwrap().root, "satış");
     }
 
     #[test]

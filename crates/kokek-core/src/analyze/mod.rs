@@ -544,33 +544,10 @@ impl Analyzer {
     }
 
     /// Selects the most likely UD-style lexicalized lemma per token in a sentence (`data/lemma.kkm1`,
-    /// CC BY-SA 4.0). The chosen candidate's `root` field holds the UD lemma.
+    /// CC BY-SA 4.0) using the POS-preserving candidate pool ([`Self::lemma_candidates_preserving_pos`]).
+    /// The chosen candidate's `root` field holds the UD lemma.
     #[cfg(feature = "ud")]
     pub fn disambiguate_lemma(&self, words: &[&str]) -> Vec<Option<Analysis>> {
-        let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.lemma_candidates(w)).collect();
-        crate::ud::lemma::cumle_lemma(
-            words,
-            adaylar,
-            self.lexicon_view(),
-            self.lemma_model.as_model(),
-        )
-    }
-
-    /// Generates POS-preserving UD lemma candidates for `word`, deduplicating by
-    /// `(root, pos, morphemes)` instead of `(root, morphemes)` so lexical POS homonyms
-    /// (e.g., `bir[Det]` vs `bir[Adj]`, `yaz[Verb]+dı` vs `yaz[Noun]+dı`) remain distinct.
-    ///
-    /// Opt-in path for joint lemma+UPOS+FEATS UD models; default [`Self::lemma_candidates`]
-    /// and [`Self::disambiguate_lemma`] remain unchanged.
-    #[cfg(feature = "ud")]
-    pub fn lemma_candidates_preserving_pos(&self, word: &str) -> Vec<Analysis> {
-        crate::ud::lemma_adaylari_pos_koru(word, &self.analyze_strict_shared(word))
-    }
-
-    /// Opt-in POS-preserving counterpart to [`Self::disambiguate_lemma`] using
-    /// [`Self::lemma_candidates_preserving_pos`] as the candidate pool and context source.
-    #[cfg(feature = "ud")]
-    pub fn disambiguate_lemma_preserving_pos(&self, words: &[&str]) -> Vec<Option<Analysis>> {
         let adaylar: Vec<Vec<Analysis>> = words
             .iter()
             .map(|w| self.lemma_candidates_preserving_pos(w))
@@ -583,61 +560,35 @@ impl Analyzer {
         )
     }
 
-    /// Opt-in POS-preserving counterpart to [`Self::disambiguate_full`] whose `lemma` reading is
-    /// selected from [`Self::lemma_candidates_preserving_pos`] while leaving the default UPOS
-    /// context unchanged.
+    /// Generates POS-preserving UD lemma candidates for `word`, deduplicating by
+    /// `(root, pos, morphemes)` instead of `(root, morphemes)` so lexical POS homonyms
+    /// (e.g., `bir[Det]` vs `bir[Adj]`, `yaz[Verb]+dı` vs `yaz[Noun]+dı`) remain distinct.
+    ///
+    /// Used by default in [`Self::disambiguate_lemma`] and [`Self::disambiguate_full`];
+    /// [`Self::lemma_candidates`] keeps `(root, morphemes)` deduplication for UPOS context parity.
+    #[cfg(feature = "ud")]
+    pub fn lemma_candidates_preserving_pos(&self, word: &str) -> Vec<Analysis> {
+        crate::ud::lemma_adaylari_pos_koru(word, &self.analyze_strict_shared(word))
+    }
+
+    /// Backward-compatible alias for [`Self::disambiguate_lemma`], which uses
+    /// [`Self::lemma_candidates_preserving_pos`] by default.
+    #[cfg(feature = "ud")]
+    pub fn disambiguate_lemma_preserving_pos(&self, words: &[&str]) -> Vec<Option<Analysis>> {
+        self.disambiguate_lemma(words)
+    }
+
+    /// Backward-compatible alias for [`Self::disambiguate_full`], which selects `lemma` readings
+    /// from [`Self::lemma_candidates_preserving_pos`] by default while preserving the UPOS context.
     #[cfg(feature = "ud")]
     pub fn disambiguate_full_preserving_pos(&self, words: &[&str]) -> Vec<Reading> {
-        match self.mode {
-            AnalysisMode::Strict => {
-                let adaylar: Vec<Vec<Analysis>> =
-                    words.iter().map(|w| self.analyze_strict(w)).collect();
-                crate::ud::upos::cumle_tam_sec_pos_koru(
-                    words,
-                    adaylar,
-                    self.lexicon_view(),
-                    self.analysis_model.as_model(),
-                    self.lemma_model.as_model(),
-                    self.upos_model.as_model(),
-                )
-            }
-            AnalysisMode::Flexible | AnalysisMode::Informal => {
-                let lex = self.lexicon_view();
-                let (adaylar, yuzeyler, ascii_onarildi, ks) = self.esnek_cumle_coz(words);
-                let uyumlu_adaylar: Vec<Vec<Analysis>> = (0..words.len())
-                    .map(|i| {
-                        if !ascii_onarildi[i] {
-                            adaylar[i].clone()
-                        } else {
-                            let hedef = yuzeyler[i].as_ref();
-                            adaylar[i]
-                                .iter()
-                                .filter(|a| {
-                                    crate::normalize::analiz_yuzeyi(lex, words[i], a) == hedef
-                                })
-                                .cloned()
-                                .collect()
-                        }
-                    })
-                    .collect();
-                let dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
-                crate::ud::upos::cumle_tam_esnek_sec_pos_koru(
-                    &dilimler,
-                    &adaylar,
-                    &ks,
-                    uyumlu_adaylar,
-                    lex,
-                    self.lemma_model.as_model(),
-                    self.upos_model.as_model(),
-                )
-            }
-        }
+        self.disambiguate_full(words)
     }
 
     #[cfg(feature = "ud")]
     pub(crate) fn disambiguate_full_strict(&self, words: &[&str]) -> Vec<Reading> {
         let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
-        crate::ud::upos::cumle_tam_sec(
+        crate::ud::upos::cumle_tam_sec_pos_koru(
             words,
             adaylar,
             self.lexicon_view(),
@@ -666,7 +617,7 @@ impl Analyzer {
             })
             .collect();
         let dilimler: Vec<&str> = yuzeyler.iter().map(Cow::as_ref).collect();
-        crate::ud::upos::cumle_tam_esnek_sec(
+        crate::ud::upos::cumle_tam_esnek_sec_pos_koru(
             &dilimler,
             &adaylar,
             &ks,
@@ -1345,7 +1296,7 @@ mod testler {
                 .unwrap()
                 .header()
                 .entry_count,
-            117_386
+            60_836
         );
         assert_eq!(
             crate::ud::upos::try_embedded_upos()
@@ -1508,16 +1459,17 @@ mod testler {
             }
         }
 
-        // Opt-in çıkarım yolları paniksiz çalışır ve varsayılan UPOS çıktısını bozmaz.
+        // Varsayılan çıkarım yolları (disambiguate_lemma / disambiguate_full) POS-korumalı
+        // eşleriyle birebir aynıdır; UPOS bağlamı Havuz 2'de korunur.
         let sent = &["Bu", "bir", "kitap", "."];
         let full_def = a.disambiguate_full(sent);
         let full_pos = a.disambiguate_full_preserving_pos(sent);
-        assert_eq!(full_def.len(), full_pos.len());
-        for (d, p) in full_def.iter().zip(&full_pos) {
-            assert_eq!(d.upos, p.upos, "UPOS bağlamı varsayılanla birebir kalmalı");
-            assert_eq!(d.analysis, p.analysis);
-        }
-        assert_eq!(a.disambiguate_lemma_preserving_pos(sent).len(), sent.len());
+        assert_eq!(full_def, full_pos);
+        assert_eq!(
+            a.disambiguate_lemma(sent),
+            a.disambiguate_lemma_preserving_pos(sent)
+        );
+        assert_eq!(a.disambiguate_lemma(sent).len(), sent.len());
     }
 
     #[test]
