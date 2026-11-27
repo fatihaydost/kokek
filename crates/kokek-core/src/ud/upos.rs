@@ -77,82 +77,6 @@ pub(crate) fn upos_modeli() -> &'static QuantizedUposModel {
     }
 }
 
-fn okumalar_olustur(
-    c: &Cumle<'_>,
-    kok: Vec<Option<Analysis>>,
-    hizalama_adaylari: Vec<Vec<Analysis>>,
-    lemma: Vec<Vec<Analysis>>,
-    lemma_model: &QuantizedModel,
-    upos_model: &QuantizedUposModel,
-) -> Vec<Reading> {
-    let ls = lemma_model.sec_ile(c, &lemma, ozellikler_lemma);
-    let up = upos_model.sec(c, &kok);
-    kok.into_iter()
-        .zip(hizalama_adaylari)
-        .zip(lemma.into_iter().zip(ls))
-        .zip(up)
-        .map(|(((k, ad), (mut l, s)), y)| {
-            let upos = UposTag::from_index(y).unwrap_or(UposTag::X);
-            let analysis = k.map(|k| upos_uyumlu_sec(k, ad, upos));
-            Reading {
-                analysis,
-                lemma: s.map(|s| l.swap_remove(s)),
-                upos,
-            }
-        })
-        .collect()
-}
-
-/// Normal (`Strict`) tam cümle okuması (kök + UD lemma + UPOS).
-pub(crate) fn cumle_tam_sec(
-    kelimeler: &[&str],
-    adaylar: Vec<Vec<Analysis>>,
-    lex: LexiconView<'_>,
-    analysis_model: &QuantizedModel,
-    lemma_model: &QuantizedModel,
-    upos_model: &QuantizedUposModel,
-) -> Vec<Reading> {
-    let lemma: Vec<Vec<Analysis>> = kelimeler
-        .iter()
-        .zip(&adaylar)
-        .map(|(w, a)| lemma_adaylari(w, a))
-        .collect();
-    let mut c = Cumle::new(kelimeler);
-    c.turleri_kur_sozluk(&lemma, lex); // aday türleri lemma ve UPOS modellerinin girdisi
-    let ks = analysis_model.sec(&c, &adaylar);
-    let kok: Vec<Option<Analysis>> = adaylar
-        .iter()
-        .zip(&ks)
-        .map(|(a, k)| k.map(|k| a[k].clone()))
-        .collect();
-    okumalar_olustur(&c, kok, adaylar, lemma, lemma_model, upos_model)
-}
-
-/// Onarılmış yüzeyler ve önceden seçilmiş kök dizinleri üzerinden tam cümle okuması.
-pub(crate) fn cumle_tam_esnek_sec(
-    dilimler: &[&str],
-    adaylar: &[Vec<Analysis>],
-    ks: &[Option<usize>],
-    uyumlu_adaylar: Vec<Vec<Analysis>>,
-    lex: LexiconView<'_>,
-    lemma_model: &QuantizedModel,
-    upos_model: &QuantizedUposModel,
-) -> Vec<Reading> {
-    let lemma: Vec<Vec<Analysis>> = dilimler
-        .iter()
-        .zip(&uyumlu_adaylar)
-        .map(|(w, a)| lemma_adaylari(w, a))
-        .collect();
-    let mut c = Cumle::new(dilimler);
-    c.turleri_kur_sozluk(&lemma, lex);
-    let kok: Vec<Option<Analysis>> = adaylar
-        .iter()
-        .zip(ks)
-        .map(|(a, k)| k.map(|k| a[k].clone()))
-        .collect();
-    okumalar_olustur(&c, kok, uyumlu_adaylar, lemma, lemma_model, upos_model)
-}
-
 fn okumalar_olustur_ayri_baglam(
     c_upos: &Cumle<'_>,
     c_lemma: &Cumle<'_>,
@@ -180,7 +104,7 @@ fn okumalar_olustur_ayri_baglam(
         .collect()
 }
 
-/// Seçmeli POS-korumalı lemma havuzuyla (`lemma_adaylari_pos_koru`) normal (`Strict`) tam cümle
+/// POS-korumalı lemma havuzuyla (`lemma_adaylari_pos_koru`) normal (`Strict`) tam cümle
 /// okuması; `upos_model` mevcut `lemma_adaylari` bağlamını korur.
 pub(crate) fn cumle_tam_sec_pos_koru(
     kelimeler: &[&str],
@@ -221,7 +145,7 @@ pub(crate) fn cumle_tam_sec_pos_koru(
     )
 }
 
-/// Seçmeli POS-korumalı lemma havuzuyla (`lemma_adaylari_pos_koru`) esnek tam cümle okuması;
+/// POS-korumalı lemma havuzuyla (`lemma_adaylari_pos_koru`) esnek tam cümle okuması;
 /// `upos_model` mevcut `lemma_adaylari` bağlamını korur.
 pub(crate) fn cumle_tam_esnek_sec_pos_koru(
     dilimler: &[&str],

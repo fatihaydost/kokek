@@ -14,7 +14,9 @@
 #                    UPOS eğitimi (`egit_upos`) `Analyzer::new().disambiguate()` üzerinden gömülü
 #                    `data/secim.kkm1` dosyasını (`include_bytes!`) okuduğundan, adım 3 öncesinde
 #                    yeni `secim.kkm1` mutlaka derlenmelidir.
-#   2) lemma.bin   : kokek-train --features train --bin egit ud kipi, ALAN=1 ESIK=2, 10 tur;
+#   2) lemma.bin   : kokek-train --features train --bin egit ud kipi, ALAN=1 ESIK=2, 4 tur, M1b-B1
+#                    POS-korumalı Şema A (--ud-pos-preserve --ud-feats sema_a) + gürültü-artırımlı
+#                    (--noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate);
 #                    eğitim = BOUN, Kenet, Penn (ağaç bankası alfabetik, her birinde train sonra dev);
 #                    geliştirme = üçünün dev bölümü. UD_Turkish-IMST kesinlikle yasaktır.
 #   3) upos.bin    : kokek-train --features train --bin egit_upos, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur;
@@ -194,8 +196,11 @@ CIKTI=data/secim.bin cargo run --release -p kokek-train --features train --bin e
 echo "== 1b/4 secim.kkm1 ara derlemesi (egit_upos yeni gömülü secim.kkm1 ile çalışsın)" >&2
 cargo run --release -p kokek-compiler -- kkm1 --kind analysis --input data/secim.bin --output data/secim.kkm1
 
-echo "== 2/4 lemma.bin (UD BOUN/Kenet/Penn train+dev, ALAN=1 ESIK=2, 10 tur; IMST hariç)" >&2
-ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features train --bin egit -- ud "$EGITIM" "$GELISTIRME" 10
+echo "== 2/4 lemma.bin (UD BOUN/Kenet/Penn train+dev, ALAN=1 ESIK=2, 4 tur, M1b-B1 POS-korumalı Şema A + 80/10/10 rotate; IMST hariç)" >&2
+ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features train --bin egit -- \
+  ud "$EGITIM" "$GELISTIRME" 4 \
+  --ud-pos-preserve --ud-feats sema_a \
+  --noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate
 
 echo "== 3/4 upos.bin (yeni secim.kkm1 gömülü derlenmiş hâlde, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur; IMST hariç)" >&2
 MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 10

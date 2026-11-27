@@ -3707,7 +3707,7 @@ impl Analyzer {
             })
             .collect();
         let dilimler: Vec<&str> = res.exp_yuzeyler.iter().map(Cow::as_ref).collect();
-        crate::ud::upos::cumle_tam_esnek_sec(
+        crate::ud::upos::cumle_tam_esnek_sec_pos_koru(
             &dilimler,
             &res.exp_adaylar,
             &res.exp_secilen,
