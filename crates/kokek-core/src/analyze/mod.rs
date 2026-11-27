@@ -294,7 +294,7 @@ impl Analyzer {
             .collect()
     }
 
-    /// Two-pass surface-restoring flexible Viterbi sentence disambiguation.
+    /// Single-pass surface-restoring flexible Viterbi sentence disambiguation.
     pub(crate) fn disambiguate_flexible(&self, words: &[&str]) -> Vec<Option<Analysis>> {
         let (adaylar, _, _, secilen) = self.esnek_cumle_coz(words);
         adaylar
