@@ -9,12 +9,14 @@ pub mod kkl1;
 pub mod overlay;
 
 pub use kkl1::{
-    CompiledLexicon, Kkl1Header, KokRef, LexiconSource, LexiconView, StemHitRef, StemRecord,
+    CompiledLexicon, Kkl1Header, KokRef, LexiconSource, LexiconView, PronIter, StemHitRef,
+    StemRecord,
 };
 pub use overlay::{OverlayLexicon, OverlayStemRecord};
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{KokekError, Result};
@@ -155,20 +157,132 @@ pub struct Oznitelik {
     pub ettirgen_t: bool,
 }
 
+/// Sparse extended lexical attributes stored in `KKL2` Section 16 (`extra_attrs`) and
+/// [`OverlayLexicon`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ExtRootFlags(u16);
+
+impl ExtRootFlags {
+    pub const EMPTY: Self = Self(0);
+    pub const VULGAR: Self = Self(1 << 0);
+    pub const LOCALE_EN: Self = Self(1 << 1);
+    pub const NO_QUOTE: Self = Self(1 << 2);
+    pub const FAMILY_MEMBER: Self = Self(1 << 3);
+    pub const NO_SUFFIX: Self = Self(1 << 4);
+    pub const OPT_LAST_VOWEL_DROP: Self = Self(1 << 5);
+    pub const NOUN_CONS_INSERT_N: Self = Self(1 << 6);
+    pub const IMPLICIT_P1SG: Self = Self(1 << 7);
+    pub const IMPLICIT_P2SG: Self = Self(1 << 8);
+    pub const IMPLICIT_DATIVE: Self = Self(1 << 9);
+    pub const RECIPROCAL: Self = Self(1 << 10);
+    pub const NON_RECIPROCAL: Self = Self(1 << 11);
+    pub const REFLEXIVE: Self = Self(1 << 12);
+    pub const INFORMAL_ROOT: Self = Self(1 << 13);
+
+    /// Bitmask of all defined extended attribute bits (`bits 0..=13`; `bits 14..=15` reserved).
+    pub const VALID_MASK: u16 = (1 << 14) - 1;
+
+    #[inline]
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    #[inline]
+    pub const fn from_bits(bits: u16) -> Option<Self> {
+        if (bits & !Self::VALID_MASK) == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub const fn from_bits_truncate(bits: u16) -> Self {
+        Self(bits & Self::VALID_MASK)
+    }
+
+    #[inline]
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl BitOr for ExtRootFlags {
+    type Output = Self;
+
+    #[inline]
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl BitOrAssign for ExtRootFlags {
+    #[inline]
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl BitAnd for ExtRootFlags {
+    type Output = Self;
+
+    #[inline]
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+impl BitAndAssign for ExtRootFlags {
+    #[inline]
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Kok {
     /// Şapkasız küçük harf kök; bölütlemede bu yazılır.
     pub kok: String,
     /// Sözlükteki yazım, küçük harf, şapkalar korunur (kâğıt).
     pub ham: String,
-    /// Uyum için okunuş (ABD → abede, Renault → reno); yoksa kök.
+    /// Uyum için birincil okunuş (ABD → abede, Renault → reno); yoksa kök.
     pub okunus: Option<String>,
+    /// Birincil okunuş dışındaki ek telaffuzlar (`Pr:a,b,c` → `["b", "c"]`).
+    pub alt_okunuslar: Vec<String>,
     pub tur: Tur,
     pub oz: Oznitelik,
+    /// Seyrek genişletilmiş sözlük öznitelikleri (`KKL2` Bölüm 16 `extra_attrs`).
+    pub ext_flags: ExtRootFlags,
     /// Zaman ismi (dün, hafta): yalın halde `-ki` alır (dünkü, haftaki).
     pub zaman: bool,
     /// Bileşik ismin parçaları birleşik (`Roots:baş-taç` → baştaç).
     pub bilesik_kok: Option<String>,
+}
+
+impl Kok {
+    /// Yields all phonetic pronunciations of this root in dictionary order (primary first).
+    #[inline]
+    pub fn pronunciations(&self) -> impl Iterator<Item = &str> + '_ {
+        self.okunus
+            .as_deref()
+            .into_iter()
+            .chain(self.alt_okunuslar.iter().map(String::as_str))
+    }
 }
 
 /// Bir kökün yüzeyde görünen gövdesi.
@@ -224,7 +338,53 @@ pub fn kisaltma(on: &str, ters_uyum: bool) -> Option<Kok> {
     Some(k)
 }
 
-fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok>> {
+/// ASCII/English lowercase used for `A:LocaleEn` dictionary entries (`I -> i`, `İ -> i`),
+/// preserving lowercase Turkish characters such as `ı` inside explicit pronunciations.
+fn english_lower(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'I' | 'İ' => 'i',
+            c => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect()
+}
+
+pub(crate) struct ParsedDictEntry {
+    pub(crate) kok: Kok,
+    /// Optional Turkish-lowercased surface stem for `LocaleEn` roots when different from `kok`
+    /// (e.g. `Icardi` → `kok = "icardi"`, `tr_stem = Some("ıcardi")`).
+    pub(crate) tr_stem: Option<String>,
+}
+
+fn parse_ext_flags(oz_listesi: &[&str]) -> ExtRootFlags {
+    let mut ext = ExtRootFlags::EMPTY;
+    for &attr in oz_listesi {
+        match attr {
+            "Vulgar" => ext |= ExtRootFlags::VULGAR,
+            "LocaleEn" => ext |= ExtRootFlags::LOCALE_EN,
+            "NoQuote" => ext |= ExtRootFlags::NO_QUOTE,
+            "FamilyMember" => ext |= ExtRootFlags::FAMILY_MEMBER,
+            "NoSuffix" => ext |= ExtRootFlags::NO_SUFFIX,
+            "OptLastVowelDrop" => ext |= ExtRootFlags::OPT_LAST_VOWEL_DROP,
+            "NounConsInsert_n" => ext |= ExtRootFlags::NOUN_CONS_INSERT_N,
+            "ImplicitP1sg" => ext |= ExtRootFlags::IMPLICIT_P1SG,
+            "ImplicitP2sg" => ext |= ExtRootFlags::IMPLICIT_P2SG,
+            "ImplicitDative" => ext |= ExtRootFlags::IMPLICIT_DATIVE,
+            "Reciprocal" => ext |= ExtRootFlags::RECIPROCAL,
+            "NonReciprocal" => ext |= ExtRootFlags::NON_RECIPROCAL,
+            "Reflexive" => ext |= ExtRootFlags::REFLEXIVE,
+            "Informal" => ext |= ExtRootFlags::INFORMAL_ROOT,
+            _ => {}
+        }
+    }
+    ext
+}
+
+fn parse_dict_line_entry_impl(
+    line: usize,
+    s: &str,
+    strict: bool,
+) -> Result<Option<ParsedDictEntry>> {
     let s = s.trim();
     if s.is_empty() || s.starts_with('#') {
         return Ok(None);
@@ -259,7 +419,7 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
     let mut pos = "";
     let mut ikincil = "";
     let mut oz_listesi: Vec<&str> = Vec::new();
-    let mut okunus: Option<String> = None;
+    let mut ham_okunus_parcalari: Option<Vec<&str>> = None;
     let mut parcalar: Option<String> = None;
     for parca in meta.split(';') {
         let p = parca.trim();
@@ -283,7 +443,19 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
                 ikincil = degerler.get(1).copied().unwrap_or("");
             }
             "a" => oz_listesi = degerler,
-            "pr" => okunus = Some(kucult(v.trim())),
+            "pr" => {
+                let pr_vals: Vec<&str> = degerler.into_iter().filter(|x| !x.is_empty()).collect();
+                if pr_vals.is_empty() {
+                    if strict {
+                        return Err(KokekError::InvalidDictionaryLine {
+                            line,
+                            detail: "empty pronunciation metadata".into(),
+                        });
+                    }
+                } else {
+                    ham_okunus_parcalari = Some(pr_vals);
+                }
+            }
             "roots" => parcalar = Some(kucult(v.trim()).replace('-', "")),
             _ => {}
         }
@@ -323,8 +495,12 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
             };
         }
     };
+    let ext_flags = parse_ext_flags(&oz_listesi);
+    let locale_en = ext_flags.contains(ExtRootFlags::LOCALE_EN);
+    let lower_fn = if locale_en { english_lower } else { kucult };
+
     // Zemberek generateRoot: tire ve kesme silinir (e-posta → eposta).
-    let ham: String = kucult(kelime)
+    let ham: String = lower_fn(kelime)
         .chars()
         .filter(|&c| c != '-' && c != '\'' && c != '’')
         .collect();
@@ -345,6 +521,31 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
             Ok(None)
         };
     };
+
+    let tr_stem = if locale_en {
+        let tr_raw: String = kucult(kelime)
+            .chars()
+            .filter(|&c| c != '-' && c != '\'' && c != '’')
+            .collect();
+        let tr_stripped =
+            if tur == Pos::Verb && (tr_raw.ends_with("mak") || tr_raw.ends_with("mek")) {
+                &tr_raw[..tr_raw.len() - 3]
+            } else {
+                tr_raw.as_str()
+            };
+        let tr_norm = sapkasiz(tr_stripped);
+        (tr_norm != kok && !tr_norm.is_empty()).then_some(tr_norm)
+    } else {
+        None
+    };
+
+    let mut okunus: Option<String> = None;
+    let mut alt_okunuslar: Vec<String> = Vec::new();
+    if let Some(pr_vals) = ham_okunus_parcalari {
+        let mut iter = pr_vals.into_iter().map(lower_fn);
+        okunus = iter.next();
+        alt_okunuslar.extend(iter);
+    }
     // Zemberek getItem: okunuşu yazılmamış kısaltma tahminle, ünlüsüz kelime harf harf okunur
     // (Flynn → feleyenene).
     if okunus.is_none() && (tur == Pos::Abbreviation || !kok.chars().any(unlu_mu)) {
@@ -397,23 +598,39 @@ fn parse_dict_line_impl(line: usize, s: &str, strict: bool) -> Result<Option<Kok
         }
     }
     let bilesik_kok = parcalar.filter(|_| oz.bilesik).map(|p| sapkasiz(&p));
-    Ok(Some(Kok {
-        kok,
-        ham,
-        okunus,
-        tur,
-        oz,
-        zaman: ikincil == "Time",
-        bilesik_kok,
+    Ok(Some(ParsedDictEntry {
+        kok: Kok {
+            kok,
+            ham,
+            okunus,
+            alt_okunuslar,
+            tur,
+            oz,
+            ext_flags,
+            zaman: ikincil == "Time",
+            bilesik_kok,
+        },
+        tr_stem,
     }))
 }
 
 pub(crate) fn parse_dict_line_strict(line: usize, s: &str) -> Result<Option<Kok>> {
-    parse_dict_line_impl(line, s, true)
+    Ok(parse_dict_line_entry_strict(line, s)?.map(|e| e.kok))
+}
+
+pub(crate) fn parse_dict_line_entry_strict(
+    line: usize,
+    s: &str,
+) -> Result<Option<ParsedDictEntry>> {
+    parse_dict_line_entry_impl(line, s, true)
+}
+
+pub(crate) fn parse_dict_line_entry_lenient(s: &str) -> Option<ParsedDictEntry> {
+    parse_dict_line_entry_impl(0, s, false).ok().flatten()
 }
 
 pub(crate) fn satir(s: &str) -> Option<Kok> {
-    parse_dict_line_impl(0, s, false).ok().flatten()
+    parse_dict_line_entry_lenient(s).map(|e| e.kok)
 }
 
 /// Zemberek `specialRoots` içindeki son ünlüsü düşen kökler.
@@ -530,7 +747,13 @@ impl Sozluk {
         let mut kokler = Vec::with_capacity(root_count);
         for rid in 0..root_count as u32 {
             if let Some(r) = lex.root_ref(rid) {
-                kokler.push(r.to_owned_kok());
+                let mut owned = r.to_owned_kok();
+                owned.alt_okunuslar = lex
+                    .root_pronunciations(rid)
+                    .skip(1)
+                    .map(str::to_string)
+                    .collect();
+                kokler.push(owned);
             }
         }
         let mut govdeler: HizliMap<String, Vec<Govde>> = HizliMap::default();
@@ -573,7 +796,8 @@ impl Sozluk {
     /// Zemberek `.dict` biçimindeki satırları sözlüğe ekler; yeni eklenen kök sayısını döndürür.
     pub fn ekle(&mut self, satirlar: &str) -> usize {
         let mut eklenen = 0usize;
-        for k in satirlar.lines().filter_map(satir) {
+        for entry in satirlar.lines().filter_map(parse_dict_line_entry_lenient) {
+            let k = entry.kok;
             let zaten_var = self
                 .govdeler
                 .get(&k.kok)
@@ -582,7 +806,7 @@ impl Sozluk {
                 let karma = fx(&k.kok);
                 let bit = 1u32 << tur_no(k.tur);
                 *self.ek_kok_turleri.entry(karma).or_insert(0) |= bit;
-                self.kok_yerlestir(k);
+                self.kok_yerlestir(k, entry.tr_stem.as_deref());
                 eklenen += 1;
             }
         }
@@ -604,7 +828,7 @@ impl Sozluk {
         giris.or_default().push(g);
     }
 
-    fn kok_yerlestir(&mut self, k: Kok) {
+    fn kok_yerlestir(&mut self, k: Kok, tr_stem: Option<&str>) {
         let i = self.kokler.len();
         if k.tur == Pos::Verb {
             for (yuzey, unlu_ister, fiil) in fiil_govdeleri(&k) {
@@ -659,6 +883,28 @@ impl Sozluk {
                 bilesik_govde: false,
                 fiil: FiilGovde::Yok,
             }),
+        }
+        if k.ext_flags.contains(ExtRootFlags::LOCALE_EN) {
+            let mut added_surfaces: Vec<String> = Vec::new();
+            if let Some(tr) = tr_stem
+                && tr != k.kok
+            {
+                added_surfaces.push(tr.to_string());
+            }
+            let dotless = k.kok.replace('i', "ı");
+            if dotless != k.kok && !added_surfaces.iter().any(|s| s == &dotless) {
+                added_surfaces.push(dotless);
+            }
+            for surf in added_surfaces {
+                self.govde_kaydet(Govde {
+                    kok: i,
+                    yuzey: surf,
+                    unlu_ister: None,
+                    degisik_zamir: false,
+                    bilesik_govde: false,
+                    fiil: FiilGovde::Yok,
+                });
+            }
         }
         // Zemberek `StemTransitionsBase.handleSpecialRoots`.
         let ozel = match (k.tur, k.kok.as_str()) {

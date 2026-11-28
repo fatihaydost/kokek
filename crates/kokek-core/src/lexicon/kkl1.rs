@@ -6,11 +6,14 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::fmt;
+use std::iter::FusedIterator;
 use std::sync::{Arc, OnceLock};
 
 use crate::error::{KokekError, Result};
 use crate::phonology::ascii_harf;
 
+pub use super::ExtRootFlags;
 use super::binutil::{
     AlignedBytes, crc32_update, offset_2l_byte_len, offset_2l_range, offset_2l_range_256,
     offset_2l_rel_base_256, read_u16_le, read_u32_le, read_u64_le, validate_offset_2l,
@@ -19,9 +22,9 @@ use super::overlay::OverlayLexicon;
 use super::{FiilGovde, Kok, Oznitelik, Pos, PronounKind, next_lexicon_version, tur_no};
 
 pub const KKL1_MAGIC: [u8; 4] = *b"KKL1";
-pub const KKL1_VERSION: u16 = 1;
-pub const KKL1_HEADER_SIZE: usize = 192;
-pub const KKL1_SECTION_COUNT: usize = 16;
+pub const KKL1_VERSION: u16 = 2;
+pub const KKL1_HEADER_SIZE: usize = 208;
+pub const KKL1_SECTION_COUNT: usize = 17;
 pub const KKL1_OFFSET_BLOCK: usize = 256;
 
 /// Header flag bit 0: `1` for full 6-dict build, `0` for verified-only 5-dict slim build.
@@ -37,7 +40,7 @@ const MAX_ROOT_COUNT: usize = 0x003F_FFFF;
 const NUM_PREFIX2_BUCKETS: usize = 1_320;
 const R2: usize = 41;
 
-/// Canonical section indices inside the 192-byte `KKL1` header directory.
+/// Canonical section indices inside the 208-byte `KKL2` (`version = 2`) header directory.
 pub const SEC_STRING_POOL: usize = 0;
 pub const SEC_G_PREFIX2: usize = 1;
 pub const SEC_G_STR_OFF_2L: usize = 2;
@@ -54,6 +57,7 @@ pub const SEC_EXTRA_PRON: usize = 12;
 pub const SEC_EXTRA_COMP: usize = 13;
 pub const SEC_EXTRA_VSTEM: usize = 14;
 pub const SEC_ABBREVIATIONS: usize = 15;
+pub const SEC_EXTRA_ATTRS: usize = 16;
 
 // `RootFlags` bit definitions (`u16`).
 pub const FLAG_VOICING: u16 = 1 << 0;
@@ -90,7 +94,7 @@ const _: () = {
     let b = EMBEDDED_LEXICON_BYTES.as_bytes();
     assert!(b.len() >= KKL1_HEADER_SIZE);
     assert!(b[0] == b'K' && b[1] == b'K' && b[2] == b'L' && b[3] == b'1');
-    assert!(b[4] == 1 && b[5] == 0);
+    assert!(u16::from_le_bytes([b[4], b[5]]) == KKL1_VERSION);
     #[cfg(not(feature = "slim"))]
     assert!(b[6] == 1 && b[7] == 0);
     #[cfg(feature = "slim")]
@@ -280,7 +284,7 @@ pub fn oznitelik_from_flags(flags: u16) -> Oznitelik {
     }
 }
 
-/// Parsed `KKL1` 192-byte header.
+/// Parsed `KKL2` (`version = 2`) 208-byte header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kkl1Header {
     pub version: u16,
@@ -298,6 +302,7 @@ pub struct Kkl1Header {
     pub extra_pron_count: u32,
     pub extra_comp_count: u32,
     pub extra_vstem_count: u32,
+    pub extra_attr_count: u32,
     pub sections: [(u32, u32); KKL1_SECTION_COUNT],
 }
 
@@ -319,6 +324,7 @@ impl Kkl1Header {
             extra_pron_count: 0,
             extra_comp_count: 0,
             extra_vstem_count: 0,
+            extra_attr_count: 0,
             sections: [(0, 0); KKL1_SECTION_COUNT],
         }
     }
@@ -370,6 +376,122 @@ impl StemRecord {
     }
 }
 
+/// Zero-allocation stack iterator over all phonetic pronunciations of a lexicon root
+/// (primary first, followed by alternatives in dictionary order).
+#[derive(Clone)]
+pub struct PronIter<'a> {
+    inner: PronIterInner<'a>,
+}
+
+#[derive(Clone)]
+enum PronIterInner<'a> {
+    Empty,
+    Compiled {
+        lex: &'a CompiledLexicon,
+        sec: &'a [u8],
+        cur: usize,
+        end: usize,
+    },
+    Overlay {
+        primary: Option<&'a str>,
+        alts: std::slice::Iter<'a, String>,
+    },
+}
+
+impl<'a> PronIter<'a> {
+    #[inline]
+    pub(crate) const fn empty() -> Self {
+        Self {
+            inner: PronIterInner::Empty,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_compiled(
+        lex: &'a CompiledLexicon,
+        sec: &'a [u8],
+        cur: usize,
+        end: usize,
+    ) -> Self {
+        if cur >= end {
+            Self::empty()
+        } else {
+            Self {
+                inner: PronIterInner::Compiled { lex, sec, cur, end },
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_overlay(primary: Option<&'a str>, alts: &'a [String]) -> Self {
+        if primary.is_none() && alts.is_empty() {
+            Self::empty()
+        } else {
+            Self {
+                inner: PronIterInner::Overlay {
+                    primary,
+                    alts: alts.iter(),
+                },
+            }
+        }
+    }
+}
+
+impl<'a> Iterator for PronIter<'a> {
+    type Item = &'a str;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.inner {
+            PronIterInner::Empty => None,
+            PronIterInner::Compiled { lex, sec, cur, end } => {
+                while *cur < *end {
+                    let idx = *cur;
+                    *cur += 1;
+                    let off = read_u32_le(sec, idx * 12 + 4)? as usize;
+                    let len = read_u16_le(sec, idx * 12 + 8)? as usize;
+                    if let Some(s) = lex.pool_str(off, off.checked_add(len)?) {
+                        return Some(s);
+                    }
+                }
+                None
+            }
+            PronIterInner::Overlay { primary, alts } => {
+                if let Some(p) = primary.take() {
+                    Some(p)
+                } else {
+                    alts.next().map(String::as_str)
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.len();
+        (n, Some(n))
+    }
+}
+
+impl ExactSizeIterator for PronIter<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        match &self.inner {
+            PronIterInner::Empty => 0,
+            PronIterInner::Compiled { cur, end, .. } => end.saturating_sub(*cur),
+            PronIterInner::Overlay { primary, alts } => usize::from(primary.is_some()) + alts.len(),
+        }
+    }
+}
+
+impl FusedIterator for PronIter<'_> {}
+
+impl fmt::Debug for PronIter<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.clone()).finish()
+    }
+}
+
 /// Zero-allocation borrowed view of a lexicon root (backed either by `CompiledLexicon` or
 /// `OverlayLexicon` / temporary OOV `Kok`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,23 +501,32 @@ pub struct KokRef<'a> {
     pub okunus: Option<&'a str>,
     pub tur: Pos,
     pub oz: Oznitelik,
+    pub ext_flags: ExtRootFlags,
     pub zaman: bool,
     pub bilesik_kok: Option<&'a str>,
     pub verified: bool,
+    pub root_id: Option<u32>,
 }
 
 impl<'a> KokRef<'a> {
     #[inline]
     pub fn from_kok(k: &'a Kok, verified: bool) -> Self {
+        Self::from_kok_with_id(k, verified, None)
+    }
+
+    #[inline]
+    pub fn from_kok_with_id(k: &'a Kok, verified: bool, root_id: Option<u32>) -> Self {
         Self {
             kok: k.kok.as_str(),
             ham: k.ham.as_str(),
             okunus: k.okunus.as_deref(),
             tur: k.tur,
             oz: k.oz,
+            ext_flags: k.ext_flags,
             zaman: k.zaman,
             bilesik_kok: k.bilesik_kok.as_deref(),
             verified,
+            root_id,
         }
     }
 
@@ -406,6 +537,7 @@ impl<'a> KokRef<'a> {
             && self.okunus == k.okunus.as_deref()
             && self.tur == k.tur
             && self.oz == k.oz
+            && self.ext_flags == k.ext_flags
             && self.zaman == k.zaman
             && self.bilesik_kok == k.bilesik_kok.as_deref()
     }
@@ -416,8 +548,10 @@ impl<'a> KokRef<'a> {
             kok: self.kok.to_string(),
             ham: self.ham.to_string(),
             okunus: self.okunus.map(str::to_string),
+            alt_okunuslar: Vec::new(),
             tur: self.tur,
             oz: self.oz,
+            ext_flags: self.ext_flags,
             zaman: self.zaman,
             bilesik_kok: self.bilesik_kok.map(str::to_string),
         }
@@ -500,8 +634,9 @@ fn static_pool_str(bytes: &'static [u8], header: &Kkl1Header) -> Result<&'static
 }
 
 fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header> {
-    // Step 1: minimum header length.
-    if bytes.len() < KKL1_HEADER_SIZE {
+    // Step 1: check magic + version first so even a bare 192-byte v1 header reports
+    // `UnsupportedVersion` cleanly while shorter slices report `TruncatedData`.
+    if bytes.len() < 8 {
         return Err(KokekError::TruncatedData {
             format: "KKL1",
             expected_min: KKL1_HEADER_SIZE,
@@ -526,6 +661,13 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
             format: "KKL1",
             found: version,
             supported: KKL1_VERSION,
+        });
+    }
+    if bytes.len() < KKL1_HEADER_SIZE {
+        return Err(KokekError::TruncatedData {
+            format: "KKL1",
+            expected_min: KKL1_HEADER_SIZE,
+            actual: bytes.len(),
         });
     }
     // Step 4: flags.
@@ -577,6 +719,14 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
     let extra_pron_count = u32_at(52)?;
     let extra_comp_count = u32_at(56)?;
     let extra_vstem_count = u32_at(60)?;
+    let extra_attr_count = u32_at(64)?;
+    let reserved = u32_at(68)?;
+    if reserved != 0 {
+        return Err(KokekError::InvalidLayout {
+            format: "KKL1",
+            detail: "non-zero reserved header field",
+        });
+    }
 
     // Step 6: count invariants.
     if verified_root_count > root_count || (root_count as usize) > MAX_ROOT_COUNT || stem_count == 0
@@ -589,7 +739,7 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
 
     let mut sections = [(0u32, 0u32); KKL1_SECTION_COUNT];
     for (idx, slot) in sections.iter_mut().enumerate() {
-        let base = 64 + idx * 8;
+        let base = 72 + idx * 8;
         let off = u32_at(base)?;
         let len = u32_at(base + 4)?;
         // Step 7: section alignment and bounds.
@@ -631,6 +781,7 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
         extra_pron_count,
         extra_comp_count,
         extra_vstem_count,
+        extra_attr_count,
         sections,
     };
 
@@ -725,6 +876,11 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
         SEC_ABBREVIATIONS,
         (abbr_count as usize).checked_mul(8),
         "abbreviations byte length mismatch",
+    )?;
+    check_len(
+        SEC_EXTRA_ATTRS,
+        (extra_attr_count as usize).checked_mul(8),
+        "extra_attrs byte length mismatch",
     )?;
 
     if !full_verify {
@@ -889,7 +1045,7 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
         Ok(())
     };
 
-    for idx in [SEC_EXTRA_HAM, SEC_EXTRA_PRON, SEC_EXTRA_COMP] {
+    for idx in [SEC_EXTRA_HAM, SEC_EXTRA_COMP] {
         let s = sec(idx);
         let count = s.len() / 12;
         let mut prev_rid: Option<u32> = None;
@@ -902,6 +1058,27 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
                 return Err(KokekError::InvalidLayout {
                     format: "KKL1",
                     detail: "invalid sparse extra string entry",
+                });
+            }
+            check_str_ref(off, len)?;
+            prev_rid = Some(rid);
+        }
+    }
+    // Section 12 (`extra_pron`) allows contiguous duplicate `root_id` records for
+    // multi-pronunciation entries, so `root_id` must be monotonically non-decreasing.
+    {
+        let s = sec(SEC_EXTRA_PRON);
+        let count = s.len() / 12;
+        let mut prev_rid: Option<u32> = None;
+        for i in 0..count {
+            let rid = read_u32_le(s, i * 12).unwrap_or(u32::MAX);
+            let off = read_u32_le(s, i * 12 + 4).unwrap_or(u32::MAX);
+            let len = read_u16_le(s, i * 12 + 8).unwrap_or(u16::MAX);
+            let pad = read_u16_le(s, i * 12 + 10).unwrap_or(1);
+            if rid >= root_count || pad != 0 || prev_rid.is_some_and(|p| rid < p) {
+                return Err(KokekError::InvalidLayout {
+                    format: "KKL1",
+                    detail: "invalid extra_pron entry",
                 });
             }
             check_str_ref(off, len)?;
@@ -939,6 +1116,27 @@ fn parse_and_validate_kkl1(bytes: &[u8], full_verify: bool) -> Result<Kkl1Header
                 });
             }
             check_str_ref(off, len)?;
+        }
+    }
+    {
+        let s = sec(SEC_EXTRA_ATTRS);
+        let count = s.len() / 8;
+        let mut prev_rid: Option<u32> = None;
+        for i in 0..count {
+            let rid = read_u32_le(s, i * 8).unwrap_or(u32::MAX);
+            let ext = read_u16_le(s, i * 8 + 4).unwrap_or(u16::MAX);
+            let pad = read_u16_le(s, i * 8 + 6).unwrap_or(1);
+            if rid >= root_count
+                || ExtRootFlags::from_bits(ext).is_none()
+                || pad != 0
+                || prev_rid.is_some_and(|p| rid <= p)
+            {
+                return Err(KokekError::InvalidLayout {
+                    format: "KKL1",
+                    detail: "invalid extra_attrs entry",
+                });
+            }
+            prev_rid = Some(rid);
         }
     }
 
@@ -1394,7 +1592,7 @@ impl CompiledLexicon {
             let okunus = if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
                 None
             } else {
-                self.lookup_extra_str(SEC_EXTRA_PRON, root_id)
+                self.root_pronunciation(root_id)
             };
             let ham_diff = ((flags & FLAG_HAS_HAM_DIFF) != 0).then_some(root_id);
             let kok = KokRef {
@@ -1403,9 +1601,11 @@ impl CompiledLexicon {
                 okunus,
                 tur,
                 oz: oznitelik_from_flags(flags),
+                ext_flags: self.root_ext_flags(root_id),
                 zaman: (flags & FLAG_TIME) != 0,
                 bilesik_kok: None,
                 verified: root_id < verified_count,
+                root_id: Some(root_id),
             };
             visitor(
                 StemHitRef {
@@ -1621,14 +1821,75 @@ impl CompiledLexicon {
         }
     }
 
+    /// Returns the sparse extended lexical attributes for `root_id` from Section 16 (`extra_attrs`)
+    /// via `O(log k)` binary search (`ExtRootFlags::EMPTY` when absent or out of bounds).
+    #[inline]
+    pub fn root_ext_flags(&self, root_id: u32) -> ExtRootFlags {
+        if root_id >= self.header.root_count || self.header.extra_attr_count == 0 {
+            return ExtRootFlags::EMPTY;
+        }
+        let s = self.section(SEC_EXTRA_ATTRS);
+        let count = s.len() / 8;
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(rid) = read_u32_le(s, mid * 8) else {
+                return ExtRootFlags::EMPTY;
+            };
+            match rid.cmp(&root_id) {
+                Ordering::Less => lo = mid + 1,
+                Ordering::Greater => hi = mid,
+                Ordering::Equal => {
+                    return read_u16_le(s, mid * 8 + 4)
+                        .map_or(ExtRootFlags::EMPTY, ExtRootFlags::from_bits_truncate);
+                }
+            }
+        }
+        ExtRootFlags::EMPTY
+    }
+
+    /// Returns `true` iff `root_id` carries [`ExtRootFlags::VULGAR`].
+    #[inline]
+    pub fn is_vulgar(&self, root_id: u32) -> bool {
+        self.root_ext_flags(root_id).contains(ExtRootFlags::VULGAR)
+    }
+
+    /// Returns a zero-allocation stack iterator over all phonetic pronunciations of `root_id`
+    /// (primary first, followed by alternatives in dictionary order).
+    #[inline]
+    pub fn root_pronunciations(&self, root_id: u32) -> PronIter<'_> {
+        let Some(flags) = self.root_flags(root_id) else {
+            return PronIter::empty();
+        };
+        if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
+            return PronIter::empty();
+        }
+        let s = self.section(SEC_EXTRA_PRON);
+        let count = s.len() / 12;
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(rid) = read_u32_le(s, mid * 12) else {
+                return PronIter::empty();
+            };
+            if rid < root_id {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut end = lo;
+        while end < count && read_u32_le(s, end * 12) == Some(root_id) {
+            end += 1;
+        }
+        PronIter::from_compiled(self, s, lo, end)
+    }
+
     #[inline]
     pub fn root_pronunciation(&self, root_id: u32) -> Option<&str> {
-        let flags = self.root_flags(root_id)?;
-        if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
-            None
-        } else {
-            self.lookup_extra_str(SEC_EXTRA_PRON, root_id)
-        }
+        self.root_pronunciations(root_id).next()
     }
 
     #[inline]
@@ -1691,7 +1952,7 @@ impl CompiledLexicon {
         let okunus = if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
             None
         } else {
-            self.lookup_extra_str(SEC_EXTRA_PRON, root_id)
+            self.root_pronunciation(root_id)
         };
         let bilesik_kok = if (flags & FLAG_HAS_COMPOUND_ROOT) == 0 {
             None
@@ -1704,9 +1965,11 @@ impl CompiledLexicon {
             okunus,
             tur,
             oz: oznitelik_from_flags(flags),
+            ext_flags: self.root_ext_flags(root_id),
             zaman: (flags & FLAG_TIME) != 0,
             bilesik_kok,
             verified: root_id < self.header.verified_root_count,
+            root_id: Some(root_id),
         })
     }
 
@@ -1724,7 +1987,7 @@ impl CompiledLexicon {
         let okunus = if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
             None
         } else {
-            self.lookup_extra_str(SEC_EXTRA_PRON, root_id)
+            self.root_pronunciation(root_id)
         };
         let bilesik_kok = if (flags & FLAG_HAS_COMPOUND_ROOT) == 0 {
             None
@@ -1737,9 +2000,11 @@ impl CompiledLexicon {
             okunus,
             tur,
             oz: oznitelik_from_flags(flags),
+            ext_flags: self.root_ext_flags(root_id),
             zaman: (flags & FLAG_TIME) != 0,
             bilesik_kok,
             verified: root_id < self.header.verified_root_count,
+            root_id: Some(root_id),
         })
     }
 
@@ -1749,10 +2014,10 @@ impl CompiledLexicon {
             return false;
         };
         for rec in self.stem_records(stem_id) {
+            let rid = rec.root_id();
             if rec.is_canonical_root()
-                && self
-                    .root_ref(rec.root_id())
-                    .is_some_and(|r| r.matches_kok(k))
+                && self.root_ref(rid).is_some_and(|r| r.matches_kok(k))
+                && self.root_pronunciations(rid).eq(k.pronunciations())
             {
                 return true;
             }
@@ -1977,6 +2242,40 @@ impl<'a> LexiconView<'a> {
         self.base.root_count() + self.overlay.map_or(0, OverlayLexicon::root_count)
     }
 
+    /// Returns the sparse extended lexical attributes for logical `root_id` across `base` and
+    /// `overlay` (`0..base.root_count()` in `base`, `base.root_count()..` in `overlay`).
+    #[inline]
+    pub fn root_ext_flags(&self, root_id: u32) -> ExtRootFlags {
+        let base_count = self.base.header.root_count;
+        if root_id < base_count {
+            self.base.root_ext_flags(root_id)
+        } else if let Some(ov) = self.overlay {
+            ov.root_ext_flags(root_id - base_count)
+        } else {
+            ExtRootFlags::EMPTY
+        }
+    }
+
+    /// Returns a zero-allocation stack iterator over all phonetic pronunciations of logical
+    /// `root_id` across `base` and `overlay`.
+    #[inline]
+    pub fn root_pronunciations(&self, root_id: u32) -> PronIter<'a> {
+        let base_count = self.base.header.root_count;
+        if root_id < base_count {
+            self.base.root_pronunciations(root_id)
+        } else if let Some(ov) = self.overlay {
+            ov.root_pronunciations(root_id - base_count)
+        } else {
+            PronIter::empty()
+        }
+    }
+
+    /// Returns `true` iff logical `root_id` carries [`ExtRootFlags::VULGAR`].
+    #[inline]
+    pub fn is_vulgar(&self, root_id: u32) -> bool {
+        self.root_ext_flags(root_id).contains(ExtRootFlags::VULGAR)
+    }
+
     /// Visits every canonical `(KokRef, Option<vowel_stem>)` matching `root` across `base` and `overlay`.
     #[inline]
     pub fn for_each_canonical_root(
@@ -1986,7 +2285,11 @@ impl<'a> LexiconView<'a> {
     ) {
         self.base.for_each_canonical_root(root, &mut visitor);
         if let Some(ov) = self.overlay {
-            ov.for_each_canonical_root(root, &mut visitor);
+            let base_count = self.base.header.root_count;
+            ov.for_each_canonical_root(root, |mut kok, vstem| {
+                kok.root_id = kok.root_id.map(|id| base_count + id);
+                visitor(kok, vstem);
+            });
         }
     }
 
@@ -1995,7 +2298,11 @@ impl<'a> LexiconView<'a> {
     pub fn for_each_stem(&self, stem: &str, mut visitor: impl FnMut(StemHitRef<'a>)) {
         self.base.for_each_stem(stem, &mut visitor);
         if let Some(ov) = self.overlay {
-            ov.for_each_stem(stem, &mut visitor);
+            let base_count = self.base.header.root_count;
+            ov.for_each_stem(stem, |mut hit| {
+                hit.kok.root_id = hit.kok.root_id.map(|id| base_count + id);
+                visitor(hit);
+            });
         }
     }
 
@@ -2015,9 +2322,13 @@ impl<'a> LexiconView<'a> {
                 }
             });
         if let Some(ov) = self.overlay {
+            let base_count = self.base.header.root_count;
             ov.for_each_ascii_target_stem(ascii_stem, |surf| {
                 if filter(surf) {
-                    ov.for_each_stem(surf, &mut visitor);
+                    ov.for_each_stem(surf, |mut hit| {
+                        hit.kok.root_id = hit.kok.root_id.map(|id| base_count + id);
+                        visitor(hit);
+                    });
                 }
             });
         }
@@ -2088,21 +2399,24 @@ mod tests {
         assert_send_sync_clone::<CompiledLexicon>();
         assert_send_sync_clone::<LexiconSource>();
 
-        let emb = CompiledLexicon::try_embedded().expect("embedded KKL1 valid");
+        let emb = CompiledLexicon::try_embedded().expect("embedded KKL2 valid");
         assert_eq!(emb.base_id(), 1);
+        assert_eq!(emb.header().version, 2);
         #[cfg(not(feature = "slim"))]
         {
             assert_eq!(emb.header().flags, FLAG_INCLUDES_CORPUS_PROPER);
-            assert_eq!(emb.root_count(), 66_770);
-            assert_eq!(emb.verified_root_count(), 40_080);
-            assert_eq!(emb.stem_count(), 68_499);
+            assert_eq!(emb.root_count(), 67_465);
+            assert_eq!(emb.verified_root_count(), 40_815);
+            assert_eq!(emb.stem_count(), 69_065);
+            assert_eq!(emb.header().extra_attr_count, 410);
         }
         #[cfg(feature = "slim")]
         {
             assert_eq!(emb.header().flags, 0);
-            assert_eq!(emb.root_count(), 40_080);
-            assert_eq!(emb.verified_root_count(), 40_080);
-            assert_eq!(emb.stem_count(), 42_671);
+            assert_eq!(emb.root_count(), 40_815);
+            assert_eq!(emb.verified_root_count(), 40_815);
+            assert_eq!(emb.stem_count(), 43_319);
+            assert_eq!(emb.header().extra_attr_count, 401);
         }
 
         // Full CRC-32 + UTF-8 + bounds validation on embedded bytes.
@@ -2212,6 +2526,68 @@ mod tests {
         overflow[16..20].copy_from_slice(&crc.to_le_bytes());
         assert!(matches!(
             CompiledLexicon::from_vec(overflow),
+            Err(KokekError::InvalidLayout { format: "KKL1", .. })
+        ));
+    }
+
+    #[test]
+    fn kkl2_rejects_v1_and_corrupt_section16() {
+        let base = EMBEDDED_LEXICON_BYTES.as_bytes();
+        let recompute = |buf: &mut [u8]| {
+            let crc = crc32_update(crc32_update(0, &buf[0..16]), &buf[20..]);
+            buf[16..20].copy_from_slice(&crc.to_le_bytes());
+        };
+
+        // v1 header rejected with UnsupportedVersion.
+        let mut v1 = base.to_vec();
+        v1[4..6].copy_from_slice(&1u16.to_le_bytes());
+        recompute(&mut v1);
+        assert!(matches!(
+            CompiledLexicon::from_vec(v1),
+            Err(KokekError::UnsupportedVersion {
+                format: "KKL1",
+                found: 1,
+                supported: 2,
+            })
+        ));
+
+        let hdr = CompiledLexicon::embedded().header();
+        let (s16_off, s16_len) = hdr.sections[SEC_EXTRA_ATTRS];
+        assert!(s16_len >= 16);
+
+        // Truncated Section 16 rejected with TruncatedData.
+        let mut trunc_s16 = base[..s16_off as usize + 8].to_vec();
+        recompute(&mut trunc_s16);
+        assert!(matches!(
+            CompiledLexicon::from_vec(trunc_s16),
+            Err(KokekError::TruncatedData { format: "KKL1", .. })
+        ));
+
+        // Unsorted Section 16 rejected with InvalidLayout.
+        let mut unsorted_s16 = base.to_vec();
+        let s16 = s16_off as usize;
+        let r0 = unsorted_s16[s16..s16 + 8].to_vec();
+        let r1 = unsorted_s16[s16 + 8..s16 + 16].to_vec();
+        unsorted_s16[s16..s16 + 8].copy_from_slice(&r1);
+        unsorted_s16[s16 + 8..s16 + 16].copy_from_slice(&r0);
+        recompute(&mut unsorted_s16);
+        assert!(matches!(
+            CompiledLexicon::from_vec(unsorted_s16),
+            Err(KokekError::InvalidLayout { format: "KKL1", .. })
+        ));
+
+        // Unsorted Section 12 (`extra_pron`) rejected with InvalidLayout.
+        let (s12_off, s12_len) = hdr.sections[SEC_EXTRA_PRON];
+        let s12 = s12_off as usize;
+        let last_off = s12 + (s12_len as usize) - 12;
+        let mut unsorted_pron = base.to_vec();
+        let p0 = unsorted_pron[s12..s12 + 12].to_vec();
+        let pn = unsorted_pron[last_off..last_off + 12].to_vec();
+        unsorted_pron[s12..s12 + 12].copy_from_slice(&pn);
+        unsorted_pron[last_off..last_off + 12].copy_from_slice(&p0);
+        recompute(&mut unsorted_pron);
+        assert!(matches!(
+            CompiledLexicon::from_vec(unsorted_pron),
             Err(KokekError::InvalidLayout { format: "KKL1", .. })
         ));
     }

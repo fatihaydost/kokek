@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use crate::automaton::{Durum, MorphemeId};
 use crate::error::{KokekError, Result};
-use crate::lexicon::{KokRef, LexiconView, Oznitelik, Pos, PronounKind, satir};
+use crate::lexicon::{ExtRootFlags, KokRef, LexiconView, Oznitelik, Pos, PronounKind, satir};
 use crate::phonology::{
     Baglam, kisaltma_okunusu, kucult, sapkasiz, sayi_okunusu, turkce_buyut_harf,
 };
@@ -274,9 +274,11 @@ fn attach_numeral(word: &str, reading: &str, spec: &SuffixSpec<'_>) -> Option<St
         okunus: None,
         tur: Pos::Numeral,
         oz: Oznitelik::default(),
+        ext_flags: ExtRootFlags::EMPTY,
         zaman: false,
         bilesik_kok: None,
         verified: true,
+        root_id: None,
     };
     let morphemes = spec.morphemes();
     let suffix = generate_suffix_only(kok, b, Durum::SayiKok, morphemes)
@@ -322,9 +324,11 @@ fn attach_abbreviation(
             ters_uyum,
             ..Oznitelik::default()
         },
+        ext_flags: ExtRootFlags::EMPTY,
         zaman: false,
         bilesik_kok: None,
         verified: true,
+        root_id: None,
     };
     let suffix = generate_suffix_only(abbr_kok, b, Durum::Kok, morphemes).or_else(|| {
         let fallback_kok = KokRef {
@@ -378,9 +382,11 @@ fn attach_proper_noun(
             ters_uyum,
             ..Oznitelik::default()
         },
+        ext_flags: ExtRootFlags::EMPTY,
         zaman: false,
         bilesik_kok: None,
         verified: true,
+        root_id: None,
     };
     let suffix = generate_suffix_only(kok, b, Durum::Kok, spec.morphemes())?;
     Some(join_suffix(

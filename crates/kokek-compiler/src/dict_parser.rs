@@ -44,6 +44,23 @@ pub const FLAG_HAS_PRONUNCIATION: u16 = 1 << 13;
 pub const FLAG_HAS_COMPOUND_ROOT: u16 = 1 << 14;
 pub const FLAG_HAS_VOWEL_STEM: u16 = 1 << 15;
 
+// `ExtRootFlags` sparse extended attribute bit definitions (`u16`, `KKL2` Section 16).
+pub const EXT_VULGAR: u16 = 1 << 0;
+pub const EXT_LOCALE_EN: u16 = 1 << 1;
+pub const EXT_NO_QUOTE: u16 = 1 << 2;
+pub const EXT_FAMILY_MEMBER: u16 = 1 << 3;
+pub const EXT_NO_SUFFIX: u16 = 1 << 4;
+pub const EXT_OPT_LAST_VOWEL_DROP: u16 = 1 << 5;
+pub const EXT_NOUN_CONS_INSERT_N: u16 = 1 << 6;
+pub const EXT_IMPLICIT_P1SG: u16 = 1 << 7;
+pub const EXT_IMPLICIT_P2SG: u16 = 1 << 8;
+pub const EXT_IMPLICIT_DATIVE: u16 = 1 << 9;
+pub const EXT_RECIPROCAL: u16 = 1 << 10;
+pub const EXT_NON_RECIPROCAL: u16 = 1 << 11;
+pub const EXT_REFLEXIVE: u16 = 1 << 12;
+pub const EXT_INFORMAL_ROOT: u16 = 1 << 13;
+pub const EXT_VALID_MASK: u16 = (1 << 14) - 1;
+
 // `VerbStemKind` codes (4 bits, 0..=9).
 pub const VSTEM_NONE: u8 = 0;
 pub const VSTEM_ROOT: u8 = 1;
@@ -61,16 +78,28 @@ pub const VOWEL_REQ_NONE: u8 = 0;
 pub const VOWEL_REQ_CONSONANT: u8 = 1;
 pub const VOWEL_REQ_VOWEL: u8 = 2;
 
-/// Parsed dictionary root record (deduplication key matches `kokek-core::sozluk::Kok` `Eq`/`Hash`).
+/// Parsed dictionary root record (deduplication key matches `kokek-core::lexicon::Kok` `Eq`/`Hash`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ParsedRoot {
     pub kok: String,
     pub ham: String,
-    pub okunus: Option<String>,
+    /// Ordered phonetic pronunciations (primary first, then alternatives).
+    pub okunuslar: Vec<String>,
     pub pos: u8,
     /// Low 12 bits (`0..=11`) set during parsing; high 4 bits (`12..=15`) set during encoding.
     pub flags: u16,
+    /// Sparse extended lexical attribute bitset (`ExtRootFlags`, `KKL2` Section 16).
+    pub ext_flags: u16,
     pub bilesik_kok: Option<String>,
+}
+
+/// Parsed `.dict` line carrying transient build metadata (`tr_stem` for `LocaleEn`, `ref_target`
+/// for optional `LastVowelDrop` inference).
+#[derive(Clone, Debug)]
+pub struct ParsedDictLine {
+    pub root: ParsedRoot,
+    pub tr_stem: Option<String>,
+    pub ref_target: Option<String>,
 }
 
 /// Generated surface stem belonging to a parsed root.
@@ -99,6 +128,17 @@ pub fn turkish_lower(s: &str) -> String {
         .map(|c| match c {
             'I' => 'ı',
             'İ' => 'i',
+            c => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect()
+}
+
+/// English/ASCII lowercase used for `A:LocaleEn` dictionary entries (`I -> i`, `İ -> i`),
+/// preserving lowercase Turkish characters such as `ı` inside explicit pronunciations.
+pub fn english_lower(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'I' | 'İ' => 'i',
             c => c.to_lowercase().next().unwrap_or(c),
         })
         .collect()
@@ -203,8 +243,37 @@ fn guess_abbreviation_pronunciation(k: &str) -> String {
         .collect()
 }
 
-/// Parses one Zemberek `.dict` line into a [`ParsedRoot`], mirroring `sozluk::satir` exactly.
+fn parse_ext_flags(attrs: &[&str]) -> u16 {
+    let mut ext = 0u16;
+    for &attr in attrs {
+        match attr {
+            "Vulgar" => ext |= EXT_VULGAR,
+            "LocaleEn" => ext |= EXT_LOCALE_EN,
+            "NoQuote" => ext |= EXT_NO_QUOTE,
+            "FamilyMember" => ext |= EXT_FAMILY_MEMBER,
+            "NoSuffix" => ext |= EXT_NO_SUFFIX,
+            "OptLastVowelDrop" => ext |= EXT_OPT_LAST_VOWEL_DROP,
+            "NounConsInsert_n" => ext |= EXT_NOUN_CONS_INSERT_N,
+            "ImplicitP1sg" => ext |= EXT_IMPLICIT_P1SG,
+            "ImplicitP2sg" => ext |= EXT_IMPLICIT_P2SG,
+            "ImplicitDative" => ext |= EXT_IMPLICIT_DATIVE,
+            "Reciprocal" => ext |= EXT_RECIPROCAL,
+            "NonReciprocal" => ext |= EXT_NON_RECIPROCAL,
+            "Reflexive" => ext |= EXT_REFLEXIVE,
+            "Informal" => ext |= EXT_INFORMAL_ROOT,
+            _ => {}
+        }
+    }
+    ext
+}
+
+/// Parses one Zemberek `.dict` line into a [`ParsedRoot`], mirroring `lexicon::satir` exactly.
 pub fn parse_dict_line(line: &str) -> Option<ParsedRoot> {
+    parse_dict_line_with_meta(line).map(|entry| entry.root)
+}
+
+/// Parses one Zemberek `.dict` line together with transient `LocaleEn` / `Ref:` metadata.
+pub fn parse_dict_line_with_meta(line: &str) -> Option<ParsedDictLine> {
     let s = line.trim();
     if s.is_empty() || s.starts_with('#') {
         return None;
@@ -219,8 +288,9 @@ pub fn parse_dict_line(line: &str) -> Option<ParsedRoot> {
     let mut pos_str = "";
     let mut sub_pos = "";
     let mut attrs: Vec<&str> = Vec::new();
-    let mut pron: Option<String> = None;
+    let mut raw_prons: Option<Vec<&str>> = None;
     let mut roots_attr: Option<String> = None;
+    let mut ref_target: Option<String> = None;
     for part in meta.split(';') {
         let Some((k, v)) = part.split_once(':') else {
             continue;
@@ -232,8 +302,19 @@ pub fn parse_dict_line(line: &str) -> Option<ParsedRoot> {
                 sub_pos = vals.get(1).copied().unwrap_or("");
             }
             "a" => attrs = vals,
-            "pr" => pron = Some(turkish_lower(v.trim())),
+            "pr" => {
+                let pr_vals: Vec<&str> = vals.into_iter().filter(|x| !x.is_empty()).collect();
+                if !pr_vals.is_empty() {
+                    raw_prons = Some(pr_vals);
+                }
+            }
             "roots" => roots_attr = Some(turkish_lower(v.trim()).replace('-', "")),
+            "ref" => {
+                let r = v.trim();
+                if !r.is_empty() {
+                    ref_target = Some(r.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -264,7 +345,15 @@ pub fn parse_dict_line(line: &str) -> Option<ParsedRoot> {
         _ => return None,
     };
 
-    let ham_raw: String = turkish_lower(word)
+    let ext_flags = parse_ext_flags(&attrs);
+    let locale_en = (ext_flags & EXT_LOCALE_EN) != 0;
+    let lower_fn = if locale_en {
+        english_lower
+    } else {
+        turkish_lower
+    };
+
+    let ham_raw: String = lower_fn(word)
         .chars()
         .filter(|&c| c != '-' && c != '\'' && c != '’')
         .collect();
@@ -277,8 +366,30 @@ pub fn parse_dict_line(line: &str) -> Option<ParsedRoot> {
     if kok.is_empty() {
         return None;
     }
-    if pron.is_none() && (pos == POS_ABBREVIATION || !kok.chars().any(is_vowel)) {
-        pron = Some(guess_abbreviation_pronunciation(&kok));
+
+    let tr_stem = if locale_en {
+        let tr_raw: String = turkish_lower(word)
+            .chars()
+            .filter(|&c| c != '-' && c != '\'' && c != '’')
+            .collect();
+        let tr_stripped = if pos == POS_VERB && (tr_raw.ends_with("mak") || tr_raw.ends_with("mek"))
+        {
+            &tr_raw[..tr_raw.len() - 3]
+        } else {
+            tr_raw.as_str()
+        };
+        let tr_norm = strip_circumflex(tr_stripped);
+        (tr_norm != kok && !tr_norm.is_empty()).then_some(tr_norm)
+    } else {
+        None
+    };
+
+    let mut okunuslar: Vec<String> = match raw_prons {
+        Some(vals) => vals.into_iter().map(lower_fn).collect(),
+        None => Vec::new(),
+    };
+    if okunuslar.is_empty() && (pos == POS_ABBREVIATION || !kok.chars().any(is_vowel)) {
+        okunuslar.push(guess_abbreviation_pronunciation(&kok));
     }
 
     let has = |a: &str| attrs.contains(&a);
@@ -352,13 +463,18 @@ pub fn parse_dict_line(line: &str) -> Option<ParsedRoot> {
         .filter(|_| (flags & FLAG_COMPOUND_P3SG) != 0)
         .map(|p| strip_circumflex(&p));
 
-    Some(ParsedRoot {
-        kok,
-        ham,
-        okunus: pron,
-        pos,
-        flags,
-        bilesik_kok,
+    Some(ParsedDictLine {
+        root: ParsedRoot {
+            kok,
+            ham,
+            okunuslar,
+            pos,
+            flags,
+            ext_flags,
+            bilesik_kok,
+        },
+        tr_stem,
+        ref_target,
     })
 }
 
@@ -504,8 +620,14 @@ fn modified_nominal_stem(kok: &str, flags: u16) -> Option<String> {
     Some(h.into_iter().collect())
 }
 
-/// Generates all surface stems for a single root, mirroring `sozluk::Sozluk::kok_yerlestir`.
+/// Generates all surface stems for a single root, mirroring `lexicon::Sozluk::kok_yerlestir`.
 pub fn generate_stems(k: &ParsedRoot) -> Vec<GeneratedStem> {
+    generate_stems_with_tr(k, None)
+}
+
+/// Generates all surface stems for a single root, including `LocaleEn` Turkish-lowercased and
+/// dotless variants matching Zemberek `StemTransitionsBase.generate`.
+pub fn generate_stems_with_tr(k: &ParsedRoot, tr_stem: Option<&str>) -> Vec<GeneratedStem> {
     if k.pos == POS_VERB {
         return verb_stems(k);
     }
@@ -574,6 +696,27 @@ pub fn generate_stems(k: &ParsedRoot) -> Vec<GeneratedStem> {
             compound_stem: false,
             verb_stem_kind: VSTEM_NONE,
         });
+    }
+    if (k.ext_flags & EXT_LOCALE_EN) != 0 {
+        let mut extra_surfaces: Vec<String> = Vec::new();
+        if let Some(tr) = tr_stem
+            && tr != k.kok
+        {
+            extra_surfaces.push(tr.to_string());
+        }
+        let dotless = k.kok.replace('i', "ı");
+        if dotless != k.kok && !extra_surfaces.iter().any(|s| s == &dotless) {
+            extra_surfaces.push(dotless);
+        }
+        for surface in extra_surfaces {
+            out.push(GeneratedStem {
+                surface,
+                vowel_req: VOWEL_REQ_NONE,
+                modified_pronoun: false,
+                compound_stem: false,
+                verb_stem_kind: VSTEM_NONE,
+            });
+        }
     }
     out
 }

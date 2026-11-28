@@ -870,10 +870,10 @@ mod testler {
             assert_eq!(fallback_root(girdi), beklenen, "{girdi} yedek kök hatası");
         }
 
-        assert!(c.analyze("finteklerden").is_empty());
-        assert_eq!(c.sozluk_ekle("fintek\nKur’an-ı [P:Prop]"), 2);
-        assert_eq!(c.root("finteklerden"), "fintek");
-        assert_eq!(c.stem("fintekçilikten"), "fintekçilik");
+        assert!(c.analyze("blokteklerden").is_empty());
+        assert_eq!(c.sozluk_ekle("bloktek\nKur’an-ı [P:Prop]"), 2);
+        assert_eq!(c.root("blokteklerden"), "bloktek");
+        assert_eq!(c.stem("bloktekçilikten"), "bloktekçilik");
     }
 
     #[test]
@@ -1017,28 +1017,31 @@ mod testler {
         let base = Analyzer::new();
         let base_roots = base.root_count();
         #[cfg(feature = "slim")]
-        assert_eq!(base_roots, 40_080);
+        assert_eq!(base_roots, 40_815);
         #[cfg(not(feature = "slim"))]
-        assert_eq!(base_roots, 66_770);
+        assert_eq!(base_roots, 67_465);
 
         // Clone + copy-on-write mutation does not affect original instance.
         let mut cloned = base.clone();
-        assert_eq!(cloned.add_dictionary("fintek\nTogg [P:Prop]\n").unwrap(), 2);
+        assert_eq!(
+            cloned.add_dictionary("bloktek\nTogg [P:Prop]\n").unwrap(),
+            2
+        );
         assert_eq!(cloned.root_count(), base_roots + 2);
         assert_eq!(base.root_count(), base_roots);
-        assert!(!cloned.analyze("finteklerden").is_empty());
-        assert!(base.analyze("finteklerden").is_empty());
+        assert!(!cloned.analyze("blokteklerden").is_empty());
+        assert!(base.analyze("blokteklerden").is_empty());
 
         // O(1) reset_dictionary clears overlay and immediately invalidates cache.
         cloned.reset_dictionary();
         assert_eq!(cloned.root_count(), base_roots);
-        assert!(cloned.analyze("finteklerden").is_empty());
+        assert!(cloned.analyze("blokteklerden").is_empty());
 
         // Concurrent lock-free reads across threads.
         let shared = Arc::new(
             Analyzer::builder()
                 .cache(CacheConfig::Bounded(64))
-                .add_dictionary("fintek\n")
+                .add_dictionary("bloktek\n")
                 .unwrap()
                 .build()
                 .unwrap(),
@@ -1049,7 +1052,7 @@ mod testler {
                 std::thread::spawn(move || {
                     for _ in 0..32 {
                         assert_eq!(a.root("kitaplarımızdan"), "kitap");
-                        assert_eq!(a.root("finteklerden"), "fintek");
+                        assert_eq!(a.root("blokteklerden"), "bloktek");
                         assert_eq!(a.stem("gözlüğüm"), "gözlük");
                     }
                 })

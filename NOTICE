@@ -12,9 +12,12 @@ ve ilgili API'ler (`Reading` / `tr::Okuma`, `disambiguate_lemma` / `tr::cumle_le
 `tr::cumle_upos`, `AnalyzerBuilder::with_lemma_model_bytes`,
 `AnalyzerBuilder::with_upos_model_bytes`) tamamen derleme dışında kalır:
 
-data/zemberek/*.dict (derlenmiş ikililer: data/lexicon.kkl1, data/lexicon_slim.kkl1):
-  Zemberek-NLP sözlük dosyaları, değiştirilmeden (`crates/kokek-compiler` ile derlenir).
-  Copyright 2018 Ahmet A. Akın, Mehmet D. Akın
+data/zemberek/*.dict (derlenmiş KKL2 v2 ikilileri: data/lexicon.kkl1, data/lexicon_slim.kkl1):
+  Zemberek-NLP sözlük dosyaları (6 dosya: master-dictionary, non-tdk, person-names,
+  proper, proper-from-corpus, abbreviations; locations-tr.dict hariç; 67.511 sözlük
+  kaydı / 67.561 satır), değiştirilmeden (`crates/kokek-compiler` ile derlenir).
+  Sabitlenen sürüm (pinned commit): 4ff1701951f6c145813da2f24da1a758c1028874
+  Copyright 2018-2026 Ahmet A. Akın, Mehmet D. Akın ve Zemberek-NLP katkıcıları
   Apache License, Version 2.0 (data/zemberek/LICENSE)
   https://github.com/ahmetaa/zemberek-nlp
 

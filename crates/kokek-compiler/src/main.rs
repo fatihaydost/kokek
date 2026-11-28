@@ -25,8 +25,8 @@ use kokek_compiler::kkm1::{
     verify_upos_quant_accuracy,
 };
 
-const EXPECTED_FULL_KKL1_BYTES: usize = 1_799_760;
-const EXPECTED_SLIM_VERIFIED_ROOTS: u32 = 40_080;
+const EXPECTED_FULL_KKL1_BYTES: usize = 1_828_200;
+const EXPECTED_SLIM_VERIFIED_ROOTS: u32 = 40_815;
 const DEFAULT_SLIM_PRUNE_THRESHOLD: f32 = 1.45;
 const ACCURACY_GROUPS: usize = 2_000;
 const ACCURACY_SCALAR_CANDIDATES: usize = 4;

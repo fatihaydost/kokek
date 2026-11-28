@@ -1,8 +1,8 @@
-# Binary Formats Specification (`KKL1` & `KKM1`)
+# Binary Formats Specification (`KKL2` & `KKM1`)
 
-> **Status:** Wave 1 Architecture Specification (`v0.3-arch`)  
-> **Scope:** Byte-exact, zero-copy, zero-dependency binary storage formats for `kokek-core` (`crates/kokek-core`), produced offline by `kokek-compiler` (`KKL1`) and `kokek-train` (`KKM1`).  
-> **Baseline Commit:** `430af6a` (`sigturk-2027-taslak`)
+> **Status:** v0.4 Architecture Specification (`KKL2` `version = 2` via [ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md), extending [ADR-0002](../adr/0002-versioned-zero-copy-binary-formats.md))  
+> **Scope:** Byte-exact, zero-copy, zero-dependency binary storage formats for `kokek-core` (`crates/kokek-core`), produced offline by `kokek-compiler` (`KKL2`, magic `b"KKL1"`, `version = 2`) and `kokek-train` (`KKM1`).  
+> **Lexicon Source:** Pinned Zemberek-NLP commit `4ff1701951f6c145813da2f24da1a758c1028874` (6 `.dict` files, `67,511` non-empty/non-comment entries across `67,561` lines; `locations-tr.dict` excluded).
 
 ---
 
@@ -131,7 +131,7 @@ Aligned 100% with `ARCHITECTURE.md` and `docs/specs/core-engine.md`:
 | `KokekError` Variant | Trigger Condition |
 |---|---|
 | `InvalidMagic { expected: [u8; 4], found: [u8; 4] }` | Header bytes `0..4` do not match `b"KKL1"` or `b"KKM1"`. |
-| `UnsupportedVersion { format: &'static str, found: u16, supported: u16 }` | `version != 1`. |
+| `UnsupportedVersion { format: &'static str, found: u16, supported: u16 }` | `version != 2` for `KKL2` (`b"KKL1"`) or `version != 1` for `KKM1`. |
 | `TruncatedData { format: &'static str, expected_min: usize, actual: usize }` | Slice shorter than header or any declared section `[offset..offset+len]` exceeds `bytes.len()`. |
 | `CorruptChecksum { format: &'static str, expected: u32, actual: u32 }` | Computed IEEE CRC-32 does not match header `crc32`. |
 | `InvalidLayout { format: &'static str, detail: &'static str }` | Alignment violation, non-zero reserved bytes, non-monotonic offsets, invalid `quant_type`/`pos`/`flags`, non-finite or `<= 0.0` `scale`, invalid UTF-8 in `string_pool`, or out-of-range `root_id`/`stem_id`/`posting_offset`. |
@@ -164,58 +164,61 @@ Both `KKL1` and `KKM1` use two zero-copy primitives:
 
 ---
 
-## 3. `KKL1` — Zero-Copy Compiled Lexicon Binary Format
+## 3. `KKL2` (`version = 2`) — Zero-Copy Compiled Lexicon Binary Format
 
-Canonical filename: `lexicon.kkl1` (generated offline by `crates/kokek-compiler` from `data/zemberek/*.dict` and `data/zemberek/noktali-kisaltmalar.txt`).
+Canonical filenames: `lexicon.kkl1` (full 6-dict) and `lexicon_slim.kkl1` (verified 5-dict), generated offline by `crates/kokek-compiler` from pinned Zemberek-NLP commit `4ff1701951f6c145813da2f24da1a758c1028874` (`data/zemberek/*.dict` and `data/zemberek/noktali-kisaltmalar.txt`; `locations-tr.dict` excluded). See [ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md) for the v1 → v2 rationale.
 
-### 3.1 Exact 192-Byte Header Layout
+### 3.1 Exact 208-Byte Header Layout (`version = 2`)
 
-All offsets are relative to byte `0` of the file. Total header size = **192 bytes** (8-byte aligned).
+All offsets are relative to byte `0` of the file. Total header size = **208 bytes** (8-byte aligned).
 
 | Byte Offset | Size | Field | Type | Value / Semantics |
 |---:|---:|---|---|---|
 | `0..4` | 4 | `magic` | `[u8; 4]` | `b"KKL1"` (`0x4B, 0x4B, 0x4C, 0x31`) |
-| `4..6` | 2 | `version` | `u16` | `1` |
+| `4..6` | 2 | `version` | `u16` | `2` (`KKL2`; v1 files fail fast with `UnsupportedVersion { format: "KKL1", found: 1, supported: 2 }`) |
 | `6..8` | 2 | `flags` | `u16` | Bit `0`: `FLAG_INCLUDES_CORPUS_PROPER` (`1` for full 6-dict build, `0` for verified-only 5-dict slim build). Bits `1..15`: reserved (`0`). |
 | `8..16` | 8 | `lexicon_hash` | `u64` | First 8 bytes (LE `u64`) of SHA-256 over the canonical ordered source input stream (`master-dictionary.dict`, `non-tdk.dict`, `proper.dict`, `person-names.dict`, `abbreviations.dict`, [`proper-from-corpus.dict`], `noktali-kisaltmalar.txt`). |
-| `16..20` | 4 | `crc32` | `u32` | IEEE CRC-32 over header bytes `0..16` ‖ header bytes `20..192` ‖ all payload bytes `192..file_len`. |
-| `20..24` | 4 | `root_count` | `u32` | Total unique roots `R` (`66_770` full; `40_080` slim). |
-| `24..28` | 4 | `verified_root_count` | `u32` | Verified 5-dict root boundary `V` (`40_080`). Roots `0..V` are tier-2 (verified); roots `V..R` are tier-1 (`proper-from-corpus.dict`). |
-| `28..32` | 4 | `stem_count` | `u32` | Unique surface stems `S` (`68_499`). |
-| `32..36` | 4 | `stem_record_count` | `u32` | Total `StemRecord` entries `G_N` (`74_211`). |
-| `36..40` | 4 | `ascii_stem_count` | `u32` | Unique ASCII-folded stem keys `A_K` (`23_924`). |
-| `40..44` | 4 | `ascii_target_count` | `u32` | Total target `StemId` entries `A_N` (`24_450`). |
+| `16..20` | 4 | `crc32` | `u32` | IEEE CRC-32 over header bytes `0..16` ‖ header bytes `20..208` ‖ all payload bytes `208..file_len`. |
+| `20..24` | 4 | `root_count` | `u32` | Total unique roots `R` (`67_465` full; `40_815` slim). |
+| `24..28` | 4 | `verified_root_count` | `u32` | Verified 5-dict root boundary `V` (`40_815`). Roots `0..V` are tier-2 (verified); roots `V..R` are tier-1 (`proper-from-corpus.dict`). |
+| `28..32` | 4 | `stem_count` | `u32` | Unique surface stems `S` (`69_065` full; `43_319` slim). |
+| `32..36` | 4 | `stem_record_count` | `u32` | Total `StemRecord` entries `G_N` (`74_917` full; `48_254` slim). |
+| `36..40` | 4 | `ascii_stem_count` | `u32` | Unique ASCII-folded stem keys `A_K` (`23_983` full; `18_480` slim). |
+| `40..44` | 4 | `ascii_target_count` | `u32` | Total target `StemId` entries `A_N` (`24_511` full; `18_888` slim). |
 | `44..48` | 4 | `abbr_count` | `u32` | Tokenizer abbreviations count `T_A` (`193`). |
-| `48..52` | 4 | `extra_ham_count` | `u32` | Roots with `ham != kok` (`1_442`). |
-| `52..56` | 4 | `extra_pron_count` | `u32` | Roots with explicit/guessed pronunciation (`1_540`). |
-| `56..60` | 4 | `extra_comp_count` | `u32` | Roots with `bilesik_kok` (`935`). |
-| `60..64` | 4 | `extra_vstem_count` | `u32` | Roots with non-`DusmeDegisik` vowel-requiring stem (`4_717`). |
-| `64..192` | 128 | `sections` | `[(u32, u32); 16]` | 16 section descriptors `(offset: u32, byte_len: u32)`, each 4-byte aligned. |
+| `48..52` | 4 | `extra_ham_count` | `u32` | Roots with `ham != kok` (`1_441`). |
+| `52..56` | 4 | `extra_pron_count` | `u32` | Total pronunciation records in Section 12, including multi-pronunciation alternatives (`2_197` full across `2_119` roots / `75` multi-pron roots; `1_792` slim). |
+| `56..60` | 4 | `extra_comp_count` | `u32` | Roots with `bilesik_kok` (`928`). |
+| `60..64` | 4 | `extra_vstem_count` | `u32` | Roots with non-`DusmeDegisik` vowel-requiring stem (`4_641`). |
+| `64..68` | 4 | `extra_attr_count` | `u32` | Roots with non-empty `ExtRootFlags` in Section 16 (`410` full; `401` slim). |
+| `68..72` | 4 | `reserved` | `u32` | Must be `0` (`InvalidLayout` otherwise). |
+| `72..208` | 136 | `sections` | `[(u32, u32); 17]` | 17 section descriptors `(offset: u32, byte_len: u32)`, each 4-byte aligned. |
 
-### 3.2 Section Directory & Exact Measured Byte Sizes (Full 6-Dict Zemberek Lexicon)
+### 3.2 Section Directory & Exact Measured Byte Sizes (Full 6-Dict 2026 Zemberek Lexicon)
 
-Measured directly on `data/zemberek/*` at commit `430af6a`:
+Measured directly on `data/zemberek/*` pinned at Zemberek commit `4ff1701951f6c145813da2f24da1a758c1028874`:
 
 | Sec # | Name | File Offset | Byte Length | Alignment | Description |
 |---:|---|---:|---:|---:|---|
-| 0 | `string_pool` | `192` | `516,295` | 4 | Contiguous UTF-8 arena: first `S` sorted surface stems (`498,396 B`), followed by deduplicated extra strings (`ham`, `okunus`, `bilesik_kok`, `abbr`: `17,899 B`). |
-| 1 | `g_prefix2` | `516,488` | `5,284` | 4 | `[u32; 1321]` monotonic 2-char Turkish prefix index over `G`. |
-| 2 | `g_str_off_2l` | `521,772` | `138,074` | 4 | `Offset2L<256>` (`269 × u32` + `68,499 × u16`) mapping `stem_id -> (offset: u32, len: u16)` in `string_pool`. |
-| 3 | `g_rec_start_2l` | `659,848` | `138,074` | 4 | `Offset2L<256>` (`269 × u32` + `68,499 × u16`) mapping `stem_id -> range` in `g_records`. |
-| 4 | `g_records` | `797,924` | `296,844` | 4 | `[u32; 74_211]` bitpacked `StemRecord` (`GovdeRecord`) values. |
-| 5 | `a_prefix2` | `1,094,768` | `5,284` | 4 | `[u32; 1321]` monotonic 2-char prefix index over sorted ASCII keys `A`. |
-| 6 | `a_tgt_start_2l` | `1,100,052` | `48,228` | 4 | `Offset2L<256>` (`95 × u32` + `23,924 × u16`) mapping `ascii_id -> range` in `a_targets`. |
-| 7 | `a_targets` | `1,148,280` | `97,800` | 4 | `[u32; 24_450]` target `StemId` indices into `G` (sorted ascending per ASCII key). |
-| 8 | `root_stem_id` | `1,246,080` | `267,080` | 4 | `[u32; 66_770]` canonical surface `StemId` of `root.kok` (avoids duplicating `kok` `(u32, u16)` slices). |
-| 9 | `root_flags` | `1,513,160` | `133,540` | 2 | `[u16; 66_770]` bitpacked `RootFlags` (11 `Oznitelik` bits + `zaman` + 4 sparse-extra bits). |
-| 10 | `root_pos` | `1,646,700` | `66,770` | 1 | `[u8; 66_770]` canonical POS tag (`1..=19`, matching `secim::tur_no`). |
-| 11 | `extra_ham` | `1,713,472` | `17,304` | 4 | `[(root_id: u32, str_off: u32, str_len: u16, pad: u16); 1_442]`, sorted by `root_id`. |
-| 12 | `extra_pron` | `1,730,776` | `18,480` | 4 | `[(root_id: u32, str_off: u32, str_len: u16, pad: u16); 1_540]`, sorted by `root_id`. |
-| 13 | `extra_comp` | `1,749,256` | `11,220` | 4 | `[(root_id: u32, str_off: u32, str_len: u16, pad: u16); 935]`, sorted by `root_id`. |
-| 14 | `extra_vstem` | `1,760,476` | `37,736` | 4 | `[(root_id: u32, vowel_stem_id: u32); 4_717]`, sorted by `root_id`. |
-| 15 | `abbreviations` | `1,798,212` | `1,544` | 4 | `[(str_off: u32, str_len: u16, flags: u8, pad: u8); 193]`, sorted by UTF-8 bytes. |
-| — | *Tail pad (to 8B)* | `1,799,756` | `4` | — | Zero padding (`0x00 * 4`). |
-| **Total** | **`lexicon.kkl1`** | **0** | **`1,799,760`** | **8** | **1.72 MiB raw / `647,005 B` (0.62 MiB) gzip-9** |
+| 0 | `string_pool` | `208` | `523,928` | 4 | Contiguous UTF-8 arena: first `S` sorted surface stems, followed by deduplicated extra strings (`ham`, `okunus`, `bilesik_kok`, `abbr`). |
+| 1 | `g_prefix2` | `524,136` | `5,284` | 4 | `[u32; 1321]` monotonic 2-char Turkish prefix index over `G`. |
+| 2 | `g_str_off_2l` | `529,420` | `139,214` | 4 | `Offset2L<256>` mapping `stem_id -> (offset: u32, len: u16)` in `string_pool`. |
+| 3 | `g_rec_start_2l` | `668,636` | `139,214` | 4 | `Offset2L<256>` mapping `stem_id -> range` in `g_records`. |
+| 4 | `g_records` | `807,852` | `299,668` | 4 | `[u32; 74_917]` bitpacked `StemRecord` (`GovdeRecord`) values. |
+| 5 | `a_prefix2` | `1,107,520` | `5,284` | 4 | `[u32; 1321]` monotonic 2-char prefix index over sorted ASCII keys `A`. |
+| 6 | `a_tgt_start_2l` | `1,112,804` | `48,346` | 4 | `Offset2L<256>` mapping `ascii_id -> range` in `a_targets`. |
+| 7 | `a_targets` | `1,161,152` | `98,044` | 4 | `[u32; 24_511]` target `StemId` indices into `G` (sorted ascending per ASCII key). |
+| 8 | `root_stem_id` | `1,259,196` | `269,860` | 4 | `[u32; 67_465]` canonical surface `StemId` of `root.kok`. |
+| 9 | `root_flags` | `1,529,056` | `134,930` | 2 | `[u16; 67_465]` bitpacked `RootFlags` (11 `Oznitelik` bits + `zaman` + 4 sparse-extra bits). |
+| 10 | `root_pos` | `1,663,988` | `67,465` | 1 | `[u8; 67_465]` canonical POS tag (`1..=19`, matching `secim::tur_no`). |
+| 11 | `extra_ham` | `1,731,456` | `17,292` | 4 | `[(root_id: u32, str_off: u32, str_len: u16, pad: u16); 1_441]`, strictly ascending by `root_id`. |
+| 12 | `extra_pron` | `1,748,748` | `26,364` | 4 | `[(root_id: u32, str_off: u32, str_len: u16, pad: u16); 2_197]`, stably sorted **non-decreasing** by `root_id` (allows contiguous duplicate `root_id` records for multi-pronunciation roots; queried via `lower_bound` / `equal_range` → `PronIter<'a>`). |
+| 13 | `extra_comp` | `1,775,112` | `11,136` | 4 | `[(root_id: u32, str_off: u32, str_len: u16, pad: u16); 928]`, strictly ascending by `root_id`. |
+| 14 | `extra_vstem` | `1,786,248` | `37,128` | 4 | `[(root_id: u32, vowel_stem_id: u32); 4_641]`, strictly ascending by `root_id`. |
+| 15 | `abbreviations` | `1,823,376` | `1,544` | 4 | `[(str_off: u32, str_len: u16, flags: u8, pad: u8); 193]`, sorted by UTF-8 bytes. |
+| 16 | `extra_attrs` | `1,824,920` | `3,280` | 4 | `[(root_id: u32, ext_flags: u16, pad: u16); 410]`, strictly ascending by `root_id`, `pad == 0`, `(ext_flags & !0x3FFF) == 0`. |
+| — | *Tail pad (to 8B)* | `1,828,200` | `0` | — | Zero padding (`0` bytes on full; `4` bytes on slim). |
+| **Total** | **`lexicon.kkl1`** | **0** | **`1,828,200`** | **8** | **1.74 MiB raw / `655,784 B` (0.63 MiB) gzip-9** (`lexicon_slim.kkl1`: **`1,209,400 B`** raw / **`440,913 B`** gzip-9) |
 
 ### 3.3 Record Layouts & Bitpacking
 
@@ -260,7 +263,31 @@ Instead of 11 separate `bool`s + `zaman: bool` + four heap `String`/`Option<Stri
 | `14` | `0x4000` | `HAS_COMPOUND_ROOT` | `1` iff `bilesik_kok.is_some()` (entry exists in `extra_comp`; `1.40%` of roots) |
 | `15` | `0x8000` | `HAS_VOWEL_STEM` | `1` iff `unlu_govde.is_some()` (entry exists in `extra_vstem`; `7.06%` of roots) |
 
-- **Fast-path sparse extra resolution:** For `>92%` of roots, the bit check `(flags & HAS_*) == 0` immediately returns `kok` (for `ham`) or `None` (for `okunus`, `bilesik_kok`, `vowel_stem`) in **1 CPU cycle with zero memory reads**. When the bit is `1`, a binary search on the tiny sorted sparse table (`935..4,717` entries, `<= 12` integer comparisons on `root_id`) resolves the `StrRef(u32, u16)` or `vowel_stem_id: u32`.
+- **Sparse `ExtRootFlags` (`Section 16: extra_attrs`, `u16` bitset sorted strictly ascending by `root_id`):**
+  Records have layout `(root_id: u32, ext_flags: u16, pad: u16)` (`pad == 0`). `O(log k)` binary search (`<= 9` comparisons across `410` entries) returns `ExtRootFlags::EMPTY` when absent.
+
+| Bit | Mask | Constant | Zemberek `.dict` Source |
+|---:|---|---|---|
+| `0` | `0x0001` | `VULGAR` | `A:Vulgar` |
+| `1` | `0x0002` | `LOCALE_EN` | `A:LocaleEn` (English lowercase canonical `kok`/`ham`/`Pr:` + dotless/Turkish non-canonical surface stems) |
+| `2` | `0x0004` | `NO_QUOTE` | `A:NoQuote` |
+| `3` | `0x0008` | `FAMILY_MEMBER` | `A:FamilyMember` |
+| `4` | `0x0010` | `NO_SUFFIX` | `A:NoSuffix` |
+| `5` | `0x0020` | `OPT_LAST_VOWEL_DROP` | `A:OptLastVowelDrop` or `Ref:` non-dropped variant of a `LastVowelDrop` root |
+| `6` | `0x0040` | `NOUN_CONS_INSERT_N` | `A:NounConsInsert_n` |
+| `7` | `0x0080` | `IMPLICIT_P1SG` | `A:ImplicitP1sg` |
+| `8` | `0x0100` | `IMPLICIT_P2SG` | `A:ImplicitP2sg` |
+| `9` | `0x0200` | `IMPLICIT_DATIVE` | `A:ImplicitDative` |
+| `10` | `0x0400` | `RECIPROCAL` | `A:Reciprocal` |
+| `11` | `0x0800` | `NON_RECIPROCAL` | `A:NonReciprocal` |
+| `12` | `0x1000` | `REFLEXIVE` | `A:Reflexive` |
+| `13` | `0x2000` | `INFORMAL_ROOT` | `A:Informal` |
+| `14..15` | `0xC000` | *Reserved* | Must be `0` (`InvalidLayout` otherwise) |
+
+- **Multi-pronunciation `equal_range` contract (`Section 12: extra_pron`):**
+  Records `(root_id: u32, str_off: u32, str_len: u16, pad: u16)` are stably ordered by `root_id`, preserving dictionary order across contiguous duplicate `root_id` entries (`75` multi-pronunciation roots add `78` extra records = `936 B`). Lookup finds `start = lower_bound(root_id)` (first index with `rid >= root_id`) and advances `end` while `rid == root_id`, returning a zero-allocation stack `PronIter<'a>` (`ExactSizeIterator + FusedIterator`). `root_pronunciation(root_id)` returns `root_pronunciations(root_id).next()` (guaranteed primary reading).
+
+- **Fast-path sparse extra resolution:** For `>92%` of roots, the bit check `(flags & HAS_*) == 0` immediately returns `kok` (for `ham`) or `None` / empty `PronIter` (for `okunus`, `bilesik_kok`, `vowel_stem`) in **1 CPU cycle with zero memory reads**. When the bit is `1`, binary search on the tiny sorted sparse table resolves the `StrRef(u32, u16)` range or `vowel_stem_id: u32`.
 - **Root ordering invariant (critical for tie-breaking parity):** `kokek-compiler` deduplicates all 6 dicts in Zemberek's exact order (`[master-dictionary, non-tdk, proper, person-names, abbreviations, proper-from-corpus]`), partitioning into verified roots `0..V` and corpus proper nouns `V..R`. Each partition is **stably sorted** by `(kok.as_bytes(), original_index)`. Stable sorting preserves exact dictionary order among homographs (e.g., `avuç` -> `avc` before `avuc`) while making `root_stem_id` monotonic within each partition (saving `~130 KB` gzip-9).
 
 #### 3.3.2 Compact `StemRecord` (`GovdeRecord`) — Single `u32` (4 Bytes)
@@ -638,17 +665,18 @@ Pure uncompressed zero-copy storage has a physical floor for the full 6-dict lex
 
 Every `from_bytes` implementation MUST validate all invariants up front so runtime lookups cannot panic:
 
-### `KKL1::from_bytes(bytes)`
-1. `bytes.len() >= 192` -> else `TruncatedData`.
+### `KKL2::from_bytes(bytes)` (`magic = b"KKL1"`, `version = 2`)
+1. `bytes.len() >= 8` -> else `TruncatedData`.
 2. `bytes[0..4] == *b"KKL1"` -> else `InvalidMagic`.
-3. `version == 1` -> else `UnsupportedVersion`.
-4. `(flags & !0x0001) == 0` -> else `InvalidLayout("unknown KKL1 flags")`.
-5. Compute IEEE CRC-32 over `&bytes[0..16]` + `&bytes[20..]` and verify `== crc32` -> else `CorruptChecksum`.
-6. Verify `verified_root_count <= root_count`, `root_count <= 0x3F_FFFF` (22-bit `root_id` limit), and `stem_count > 0`.
-7. For all 16 section descriptors `(off, len)`: check `off >= 192`, `off % 4 == 0`, `off.checked_add(len) <= Some(bytes.len())`, and exact expected byte length for each fixed/2-level section (`g_prefix2 == 1321 * 4`, `root_flags == root_count * 2`, `extra_ham == extra_ham_count * 12`, etc.) -> else `TruncatedData` or `InvalidLayout`.
-8. Validate `std::str::from_utf8(string_pool)` -> else `InvalidLayout("invalid UTF-8 in string_pool")`.
-9. Verify `g_prefix2[1320] == stem_count`, `a_prefix2[1320] == ascii_stem_count`, monotonic `g_prefix2`/`a_prefix2`, `rel_offsets[sb * 256] == 0` for every superblock `sb` in each `Offset2L<256>` section, and final sentinels (`g_str_off_2l` end `<= string_pool.len()`, `g_rec_start_2l` end `== stem_record_count`, `a_tgt_start_2l` end `== ascii_target_count`).
-10. Spot/full bounds checks: every `root_pos` in `1..=19`, every `root_stem_id < stem_count`, every `a_targets[i] < stem_count`, every `g_records[i]` has `root_id < root_count`, `vowel_req != 3`, `verb_stem_kind <= 9`, `bit 31 == 0`, and every sparse `extra_*` / `abbreviations` `StrRef` lies within `string_pool` on valid UTF-8 char boundaries (`string_pool.is_char_boundary(off)` and `is_char_boundary(off + len)`).
+3. `version == 2` -> else `UnsupportedVersion { format: "KKL1", found: version, supported: 2 }` (checked before 208-byte length so even a bare 192-byte v1 header reports `UnsupportedVersion`).
+4. `bytes.len() >= 208` -> else `TruncatedData`.
+5. `(flags & !0x0001) == 0` -> else `InvalidLayout("unknown KKL1 flags")`.
+6. Compute IEEE CRC-32 over `&bytes[0..16]` + `&bytes[20..]` and verify `== crc32` -> else `CorruptChecksum`.
+7. Verify `reserved == 0` (`bytes[68..72]`), `verified_root_count <= root_count`, `root_count <= 0x3F_FFFF` (22-bit `root_id` limit), and `stem_count > 0`.
+8. For all 17 section descriptors `(off, len)` at `bytes[72..208]`: check `off >= 208`, `off % 4 == 0`, `off.checked_add(len) <= Some(bytes.len())`, and exact expected byte length for each fixed/2-level section (`g_prefix2 == 1321 * 4`, `root_flags == root_count * 2`, `extra_ham == extra_ham_count * 12`, `extra_pron == extra_pron_count * 12`, `extra_attrs == extra_attr_count * 8`, etc.) -> else `TruncatedData` or `InvalidLayout`.
+9. Validate `std::str::from_utf8(string_pool)` -> else `InvalidLayout("invalid UTF-8 in string_pool")`.
+10. Verify `g_prefix2[1320] == stem_count`, `a_prefix2[1320] == ascii_stem_count`, monotonic `g_prefix2`/`a_prefix2`, `rel_offsets[sb * 256] == 0` for every superblock `sb` in each `Offset2L<256>` section, and final sentinels (`g_str_off_2l` end `<= string_pool.len()`, `g_rec_start_2l` end `== stem_record_count`, `a_tgt_start_2l` end `== ascii_target_count`).
+11. Full bounds & ordering checks: every `root_pos` in `1..=19`, every `root_stem_id < stem_count`, every `a_targets[i] < stem_count`, every `g_records[i]` has `root_id < root_count`, `vowel_req != 3`, `verb_stem_kind <= 9`, `bit 31 == 0`; `extra_ham` / `extra_comp` / `extra_vstem` / `extra_attrs` strictly ascending by `root_id < root_count` with `pad == 0`; `extra_attrs` satisfies `(ext_flags & !0x3FFF) == 0`; `extra_pron` monotonically non-decreasing by `root_id < root_count` with `pad == 0`; and every sparse `extra_*` / `abbreviations` `StrRef` lies within `string_pool` on valid UTF-8 char boundaries (`string_pool.is_char_boundary(off)` and `is_char_boundary(off + len)`).
 
 ### `KKM1::from_bytes(bytes, expected_kind, expected_schema)`
 1. `bytes.len() >= 32` -> else `TruncatedData`.

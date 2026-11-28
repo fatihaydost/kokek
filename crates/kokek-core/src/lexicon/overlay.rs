@@ -8,10 +8,11 @@
 use crate::error::Result;
 use crate::phonology::ascii_katla;
 
-use super::kkl1::{CompiledLexicon, KokRef, StemHitRef};
+use super::kkl1::{CompiledLexicon, KokRef, PronIter, StemHitRef};
 use super::{
-    FiilGovde, HizliMap, Kok, Pos, PronounKind, degisik_govde, fiil_govdeleri,
-    next_lexicon_version, parse_dict_line_strict, satir, son_unlu_duser, tur_no,
+    ExtRootFlags, FiilGovde, HizliMap, Kok, ParsedDictEntry, Pos, PronounKind, degisik_govde,
+    fiil_govdeleri, next_lexicon_version, parse_dict_line_entry_lenient,
+    parse_dict_line_entry_strict, son_unlu_duser, tur_no,
 };
 
 /// Stem record stored inside [`OverlayLexicon`].
@@ -72,6 +73,29 @@ impl OverlayLexicon {
         self.roots.len()
     }
 
+    /// Returns the sparse extended lexical attributes for local overlay `root_id`.
+    #[inline]
+    pub fn root_ext_flags(&self, root_id: u32) -> ExtRootFlags {
+        self.roots
+            .get(root_id as usize)
+            .map_or(ExtRootFlags::EMPTY, |k| k.ext_flags)
+    }
+
+    /// Returns a zero-allocation iterator over all phonetic pronunciations for local overlay `root_id`.
+    #[inline]
+    pub fn root_pronunciations(&self, root_id: u32) -> PronIter<'_> {
+        match self.roots.get(root_id as usize) {
+            Some(k) => PronIter::from_overlay(k.okunus.as_deref(), &k.alt_okunuslar),
+            None => PronIter::empty(),
+        }
+    }
+
+    /// Returns `true` iff local overlay `root_id` carries [`ExtRootFlags::VULGAR`].
+    #[inline]
+    pub fn is_vulgar(&self, root_id: u32) -> bool {
+        self.root_ext_flags(root_id).contains(ExtRootFlags::VULGAR)
+    }
+
     /// Returns `true` iff an identical root (`Kok` equality) already exists in this overlay.
     pub fn contains_exact_root(&self, k: &Kok) -> bool {
         self.stems.get(&k.kok).is_some_and(|recs| {
@@ -89,28 +113,35 @@ impl OverlayLexicon {
     pub fn add_dictionary(&mut self, base: &CompiledLexicon, dict_text: &str) -> Result<usize> {
         let mut parsed = Vec::new();
         for (idx, line) in dict_text.lines().enumerate() {
-            if let Some(root) = parse_dict_line_strict(idx + 1, line)? {
-                parsed.push(root);
+            if let Some(entry) = parse_dict_line_entry_strict(idx + 1, line)? {
+                parsed.push(entry);
             }
         }
-        Ok(self.insert_parsed_roots(base, parsed))
+        Ok(self.insert_parsed_entries(base, parsed))
     }
 
     /// Parses Zemberek `.dict` lines leniently (skipping unparseable lines, matching legacy
     /// `Sozluk::ekle`). Deduplicates against both `base` and `self` and bumps `self.version` when
     /// at least one root is added.
     pub fn add_dictionary_lenient(&mut self, base: &CompiledLexicon, dict_text: &str) -> usize {
-        let parsed: Vec<Kok> = dict_text.lines().filter_map(satir).collect();
-        self.insert_parsed_roots(base, parsed)
+        let parsed: Vec<ParsedDictEntry> = dict_text
+            .lines()
+            .filter_map(parse_dict_line_entry_lenient)
+            .collect();
+        self.insert_parsed_entries(base, parsed)
     }
 
-    fn insert_parsed_roots(&mut self, base: &CompiledLexicon, parsed: Vec<Kok>) -> usize {
+    fn insert_parsed_entries(
+        &mut self,
+        base: &CompiledLexicon,
+        parsed: Vec<ParsedDictEntry>,
+    ) -> usize {
         let mut added = 0usize;
-        for k in parsed {
-            if base.contains_exact_root(&k) || self.contains_exact_root(&k) {
+        for entry in parsed {
+            if base.contains_exact_root(&entry.kok) || self.contains_exact_root(&entry.kok) {
                 continue;
             }
-            self.insert_root(k);
+            self.insert_root(entry.kok, entry.tr_stem.as_deref());
             added += 1;
         }
         if added > 0 {
@@ -131,7 +162,7 @@ impl OverlayLexicon {
         entry.or_default().push(rec);
     }
 
-    fn insert_root(&mut self, k: Kok) {
+    fn insert_root(&mut self, k: Kok, tr_stem: Option<&str>) {
         let root_idx = self.roots.len();
         let bit = 1u32 << tur_no(k.tur);
         *self.root_pos_masks.entry(k.kok.clone()).or_insert(0) |= bit;
@@ -238,6 +269,30 @@ impl OverlayLexicon {
                     },
                 );
             }
+            if k.ext_flags.contains(ExtRootFlags::LOCALE_EN) {
+                let mut extra_surfaces: Vec<String> = Vec::new();
+                if let Some(tr) = tr_stem
+                    && tr != k.kok
+                {
+                    extra_surfaces.push(tr.to_string());
+                }
+                let dotless = k.kok.replace('i', "ı");
+                if dotless != k.kok && !extra_surfaces.iter().any(|s| s == &dotless) {
+                    extra_surfaces.push(dotless);
+                }
+                for surf in extra_surfaces {
+                    self.record_stem(
+                        surf,
+                        OverlayStemRecord {
+                            root_idx,
+                            unlu_ister: None,
+                            degisik_zamir: false,
+                            bilesik_govde: false,
+                            fiil: FiilGovde::Yok,
+                        },
+                    );
+                }
+            }
         }
 
         if k.bilesik_kok.is_some() || vowel_stem.is_some() {
@@ -275,7 +330,10 @@ impl OverlayLexicon {
                     .stem_bases
                     .get(&(k.kok.clone(), k.tur))
                     .and_then(|(_, v)| v.as_deref());
-                visitor(KokRef::from_kok(k, true), vstem);
+                visitor(
+                    KokRef::from_kok_with_id(k, true, Some(r.root_idx as u32)),
+                    vstem,
+                );
             }
         }
     }
@@ -292,7 +350,7 @@ impl OverlayLexicon {
                         degisik_zamir: r.degisik_zamir,
                         bilesik_govde: r.bilesik_govde,
                         fiil: r.fiil,
-                        kok: KokRef::from_kok(k, true),
+                        kok: KokRef::from_kok_with_id(k, true, Some(r.root_idx as u32)),
                     });
                 }
             }
@@ -315,7 +373,7 @@ impl OverlayLexicon {
                             degisik_zamir: r.degisik_zamir,
                             bilesik_govde: r.bilesik_govde,
                             fiil: r.fiil,
-                            kok: KokRef::from_kok(k, true),
+                            kok: KokRef::from_kok_with_id(k, true, Some(r.root_idx as u32)),
                         },
                     );
                 }
@@ -462,5 +520,86 @@ mod tests {
         let added = ov.add_dictionary_lenient(base, "fintek\nbadword [P:NotAPos]\n");
         assert_eq!(added, 1);
         assert_eq!(ov.root_count(), 1);
+    }
+
+    #[test]
+    fn overlay_lexicon_supports_multipron_and_ext_flags() {
+        let base = CompiledLexicon::embedded();
+        let mut ov = OverlayLexicon::new();
+        let added = ov
+            .add_dictionary(
+                base,
+                "AcmeAI [P:Noun,Prop; Pr:akmeayi,akmeeyay; A:LocaleEn]\n\
+                 testküfür [P:Noun; A:Vulgar]\n\
+                 özelöznit [P:Noun; A:NoQuote,FamilyMember,NoSuffix,OptLastVowelDrop,NounConsInsert_n,ImplicitP1sg,ImplicitP2sg,ImplicitDative,Reciprocal,NonReciprocal,Reflexive,Informal]\n",
+            )
+            .expect("valid multipron and extended attribute lines");
+        assert_eq!(added, 3);
+
+        // Local overlay root_id queries on OverlayLexicon directly.
+        assert_eq!(ov.root_ext_flags(0), ExtRootFlags::LOCALE_EN);
+        assert!(!ov.is_vulgar(0));
+        let acme_prons: Vec<&str> = ov.root_pronunciations(0).collect();
+        assert_eq!(acme_prons, vec!["akmeayi", "akmeeyay"]);
+
+        assert_eq!(ov.root_ext_flags(1), ExtRootFlags::VULGAR);
+        assert!(ov.is_vulgar(1));
+        assert_eq!(ov.root_pronunciations(1).count(), 0);
+
+        let all_other = ExtRootFlags::NO_QUOTE
+            | ExtRootFlags::FAMILY_MEMBER
+            | ExtRootFlags::NO_SUFFIX
+            | ExtRootFlags::OPT_LAST_VOWEL_DROP
+            | ExtRootFlags::NOUN_CONS_INSERT_N
+            | ExtRootFlags::IMPLICIT_P1SG
+            | ExtRootFlags::IMPLICIT_P2SG
+            | ExtRootFlags::IMPLICIT_DATIVE
+            | ExtRootFlags::RECIPROCAL
+            | ExtRootFlags::NON_RECIPROCAL
+            | ExtRootFlags::REFLEXIVE
+            | ExtRootFlags::INFORMAL_ROOT;
+        assert_eq!(ov.root_ext_flags(2), all_other);
+
+        // Unified LexiconView queries across base + overlay logical root_ids.
+        let view = LexiconView::new(base, Some(&ov));
+        let mut acme_rid = None;
+        view.for_each_stem("acmeai", |hit| {
+            if hit.kok.tur == Pos::ProperNoun {
+                acme_rid = hit.kok.root_id;
+                assert!(hit.kok.ext_flags.contains(ExtRootFlags::LOCALE_EN));
+                assert_eq!(hit.kok.okunus, Some("akmeayi"));
+            }
+        });
+        let acme_rid = acme_rid.expect("acmeai stem must resolve via LexiconView");
+        assert!(
+            view.root_ext_flags(acme_rid)
+                .contains(ExtRootFlags::LOCALE_EN)
+        );
+        assert!(!view.is_vulgar(acme_rid));
+        assert_eq!(
+            view.root_pronunciations(acme_rid).collect::<Vec<_>>(),
+            vec!["akmeayi", "akmeeyay"]
+        );
+
+        // Dotless LocaleEn stem ("acmeaı") also resolves to the same logical root_id.
+        let mut dotless_rid = None;
+        view.for_each_stem("acmeaı", |hit| {
+            if hit.kok.tur == Pos::ProperNoun {
+                dotless_rid = hit.kok.root_id;
+            }
+        });
+        assert_eq!(dotless_rid, Some(acme_rid));
+
+        let mut vulgar_rid = None;
+        view.for_each_stem("testküfür", |hit| {
+            vulgar_rid = hit.kok.root_id;
+            assert!(hit.kok.ext_flags.contains(ExtRootFlags::VULGAR));
+        });
+        let vulgar_rid = vulgar_rid.expect("testküfür stem must resolve via LexiconView");
+        assert!(view.is_vulgar(vulgar_rid));
+        assert!(
+            view.root_ext_flags(vulgar_rid)
+                .contains(ExtRootFlags::VULGAR)
+        );
     }
 }

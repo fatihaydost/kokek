@@ -366,12 +366,12 @@ mod tests {
 
         // OOV lowercase fallback
         assert_eq!(
-            c.attach("fintek", &SuffixSpec::from_morphemes(&[Acc])),
-            "finteği"
+            c.attach("bloktek", &SuffixSpec::from_morphemes(&[Acc])),
+            "blokteği"
         );
         assert_eq!(
-            c.attach("fintek", &SuffixSpec::parse("da").unwrap()),
-            "fintekte"
+            c.attach("bloktek", &SuffixSpec::parse("da").unwrap()),
+            "bloktekte"
         );
 
         // SuffixSpec::parse shorthands & chaining
@@ -471,13 +471,15 @@ mod tests {
             c.attach("HTML", &SuffixSpec::from_morphemes(&[Loc])),
             "HTML'de"
         );
+        // Zemberek 2026 `abbreviations.dict` defines `Url [Pr:yuerel; P:Abbrv]` → `"URL'i"`.
         assert_eq!(
             c.attach("URL", &SuffixSpec::from_morphemes(&[Acc])),
-            "URL'yi"
+            "URL'i"
         );
+        // Zemberek 2026 `abbreviations.dict` defines `JSON [Pr:ceyson; P:Abbrv]` → `"JSON'da"`.
         assert_eq!(
             c.attach("JSON", &SuffixSpec::from_morphemes(&[Loc])),
-            "JSON'de"
+            "JSON'da"
         );
         assert_eq!(
             c.attach("SQL", &SuffixSpec::from_morphemes(&[Loc])),

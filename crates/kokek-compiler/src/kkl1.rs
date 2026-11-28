@@ -10,9 +10,10 @@ use std::path::Path;
 
 use crate::CompilerError;
 use crate::dict_parser::{
-    FLAG_HAS_COMPOUND_ROOT, FLAG_HAS_HAM_DIFF, FLAG_HAS_PRONUNCIATION, FLAG_HAS_VOWEL_STEM,
-    ParsedRoot, VOWEL_REQ_VOWEL, VSTEM_DROP_MOD, ascii_fold, generate_stems, parse_abbreviations,
-    parse_dict_line, turkish_lower,
+    EXT_OPT_LAST_VOWEL_DROP, EXT_VALID_MASK, EXT_VULGAR, FLAG_HAS_COMPOUND_ROOT, FLAG_HAS_HAM_DIFF,
+    FLAG_HAS_PRONUNCIATION, FLAG_HAS_VOWEL_STEM, FLAG_LAST_VOWEL_DROP, ParsedRoot, VOWEL_REQ_VOWEL,
+    VSTEM_DROP_MOD, ascii_fold, generate_stems_with_tr, parse_abbreviations,
+    parse_dict_line_with_meta, strip_circumflex, turkish_lower,
 };
 use crate::hash::{Sha256, crc32_update};
 use crate::io_util::{
@@ -24,9 +25,9 @@ use crate::prefix::{
 };
 
 pub const KKL1_MAGIC: [u8; 4] = *b"KKL1";
-pub const KKL1_VERSION: u16 = 1;
-pub const KKL1_HEADER_SIZE: usize = 192;
-pub const KKL1_SECTION_COUNT: usize = 16;
+pub const KKL1_VERSION: u16 = 2;
+pub const KKL1_HEADER_SIZE: usize = 208;
+pub const KKL1_SECTION_COUNT: usize = 17;
 pub const KKL1_OFFSET_BLOCK: usize = 256;
 
 /// Header flag bit 0: `1` for full 6-dict build, `0` for verified-only 5-dict `--slim` build.
@@ -38,7 +39,7 @@ pub const ABBR_COLLIDES_WITH_WORD: u8 = 0x01;
 /// Maximum `root_id` encodable in 22 bits of `StemRecord`.
 const MAX_ROOT_COUNT: usize = 0x003F_FFFF;
 
-/// Canonical section indices inside the 192-byte `KKL1` header directory.
+/// Canonical section indices inside the 208-byte `KKL2` (`version = 2`) header directory.
 pub const SEC_STRING_POOL: usize = 0;
 pub const SEC_G_PREFIX2: usize = 1;
 pub const SEC_G_STR_OFF_2L: usize = 2;
@@ -55,6 +56,7 @@ pub const SEC_EXTRA_PRON: usize = 12;
 pub const SEC_EXTRA_COMP: usize = 13;
 pub const SEC_EXTRA_VSTEM: usize = 14;
 pub const SEC_ABBREVIATIONS: usize = 15;
+pub const SEC_EXTRA_ATTRS: usize = 16;
 
 /// Canonical Zemberek source files in deterministic loading order.
 pub const VERIFIED_DICT_FILES: [&str; 5] = [
@@ -94,7 +96,7 @@ pub struct Kkl1Sources<'a> {
     pub dotted_abbreviations_txt: &'a str,
 }
 
-/// Parsed `KKL1` 192-byte header.
+/// Parsed `KKL2` (`version = 2`) 208-byte header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kkl1Header {
     pub version: u16,
@@ -112,6 +114,7 @@ pub struct Kkl1Header {
     pub extra_pron_count: u32,
     pub extra_comp_count: u32,
     pub extra_vstem_count: u32,
+    pub extra_attr_count: u32,
     pub sections: [(u32, u32); KKL1_SECTION_COUNT],
 }
 
@@ -229,8 +232,9 @@ pub fn encode_kkl1_from_sources(
 
     // 2. Parse & deduplicate roots in Zemberek canonical order.
     let mut seen: HashSet<ParsedRoot> = HashSet::new();
-    let mut verified_roots: Vec<(usize, ParsedRoot)> = Vec::new();
-    let mut corpus_roots: Vec<(usize, ParsedRoot)> = Vec::new();
+    let mut vowel_drop_roots: HashSet<(String, u8)> = HashSet::new();
+    let mut verified_roots: Vec<(usize, ParsedRoot, Option<String>)> = Vec::new();
+    let mut corpus_roots: Vec<(usize, ParsedRoot, Option<String>)> = Vec::new();
     let mut orig_idx = 0usize;
 
     for text in [
@@ -241,20 +245,31 @@ pub fn encode_kkl1_from_sources(
         sources.abbreviations_dict,
     ] {
         for line in text.lines() {
-            if let Some(root) = parse_dict_line(line)
-                && seen.insert(root.clone())
-            {
-                verified_roots.push((orig_idx, root));
-                orig_idx += 1;
+            if let Some(mut parsed) = parse_dict_line_with_meta(line) {
+                if (parsed.root.flags & FLAG_LAST_VOWEL_DROP) != 0 {
+                    vowel_drop_roots.insert((parsed.root.kok.clone(), parsed.root.pos));
+                } else if let Some(ref target) = parsed.ref_target {
+                    let ref_base = target.split('_').next().unwrap_or(target.as_str());
+                    let ref_kok = strip_circumflex(&turkish_lower(ref_base));
+                    if ref_kok == parsed.root.kok
+                        && vowel_drop_roots.contains(&(parsed.root.kok.clone(), parsed.root.pos))
+                    {
+                        parsed.root.ext_flags |= EXT_OPT_LAST_VOWEL_DROP;
+                    }
+                }
+                if seen.insert(parsed.root.clone()) {
+                    verified_roots.push((orig_idx, parsed.root, parsed.tr_stem));
+                    orig_idx += 1;
+                }
             }
         }
     }
     if let Some(corpus) = sources.corpus_proper_dict {
         for line in corpus.lines() {
-            if let Some(root) = parse_dict_line(line)
-                && seen.insert(root.clone())
+            if let Some(parsed) = parse_dict_line_with_meta(line)
+                && seen.insert(parsed.root.clone())
             {
-                corpus_roots.push((orig_idx, root));
+                corpus_roots.push((orig_idx, parsed.root, parsed.tr_stem));
                 orig_idx += 1;
             }
         }
@@ -262,14 +277,15 @@ pub fn encode_kkl1_from_sources(
 
     // Stably sort each partition by (kok UTF-8 bytes, original_index).
     verified_roots
-        .sort_by(|(ia, a), (ib, b)| a.kok.as_bytes().cmp(b.kok.as_bytes()).then(ia.cmp(ib)));
+        .sort_by(|(ia, a, _), (ib, b, _)| a.kok.as_bytes().cmp(b.kok.as_bytes()).then(ia.cmp(ib)));
     corpus_roots
-        .sort_by(|(ia, a), (ib, b)| a.kok.as_bytes().cmp(b.kok.as_bytes()).then(ia.cmp(ib)));
+        .sort_by(|(ia, a, _), (ib, b, _)| a.kok.as_bytes().cmp(b.kok.as_bytes()).then(ia.cmp(ib)));
 
     let verified_root_count = verified_roots.len();
-    let mut roots: Vec<ParsedRoot> = Vec::with_capacity(verified_roots.len() + corpus_roots.len());
-    roots.extend(verified_roots.into_iter().map(|(_, r)| r));
-    roots.extend(corpus_roots.into_iter().map(|(_, r)| r));
+    let mut roots: Vec<(ParsedRoot, Option<String>)> =
+        Vec::with_capacity(verified_roots.len() + corpus_roots.len());
+    roots.extend(verified_roots.into_iter().map(|(_, r, tr)| (r, tr)));
+    roots.extend(corpus_roots.into_iter().map(|(_, r, tr)| (r, tr)));
 
     if roots.is_empty() || roots.len() > MAX_ROOT_COUNT {
         return Err(CompilerError::InvalidLayout {
@@ -283,9 +299,9 @@ pub fn encode_kkl1_from_sources(
     let mut ascii_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut vowel_stems: Vec<Option<String>> = vec![None; roots.len()];
 
-    for (root_idx, root) in roots.iter().enumerate() {
+    for (root_idx, (root, tr_stem)) in roots.iter().enumerate() {
         let rid = root_idx as u32;
-        for st in generate_stems(root) {
+        for st in generate_stems_with_tr(root, tr_stem.as_deref()) {
             if st.vowel_req == VOWEL_REQ_VOWEL && st.verb_stem_kind != VSTEM_DROP_MOD {
                 vowel_stems[root_idx] = Some(st.surface.clone());
             }
@@ -404,7 +420,7 @@ pub fn encode_kkl1_from_sources(
         a_prefix2_counts[i] += a_prefix2_counts[i - 1];
     }
 
-    // 6. Build SoA root tables & 4 sorted sparse extra tables.
+    // 6. Build SoA root tables & 5 sorted sparse extra tables (incl. Section 16 extra_attrs).
     let mut root_stem_ids: Vec<u32> = Vec::with_capacity(roots.len());
     let mut root_flags: Vec<u16> = Vec::with_capacity(roots.len());
     let mut root_pos: Vec<u8> = Vec::with_capacity(roots.len());
@@ -413,8 +429,9 @@ pub fn encode_kkl1_from_sources(
     let mut extra_pron: Vec<(u32, u32, u16)> = Vec::new();
     let mut extra_comp: Vec<(u32, u32, u16)> = Vec::new();
     let mut extra_vstem: Vec<(u32, u32)> = Vec::new();
+    let mut extra_attrs: Vec<(u32, u16)> = Vec::new();
 
-    for (idx, root) in roots.iter().enumerate() {
+    for (idx, (root, _)) in roots.iter().enumerate() {
         let rid = idx as u32;
         let sid = *stem_to_id
             .get(&root.kok)
@@ -428,10 +445,12 @@ pub fn encode_kkl1_from_sources(
             let (o, l) = intern_str(&root.ham)?;
             extra_ham.push((rid, o, l));
         }
-        if let Some(ref pron) = root.okunus {
+        if !root.okunuslar.is_empty() {
             fl |= FLAG_HAS_PRONUNCIATION;
-            let (o, l) = intern_str(pron)?;
-            extra_pron.push((rid, o, l));
+            for pron in &root.okunuslar {
+                let (o, l) = intern_str(pron)?;
+                extra_pron.push((rid, o, l));
+            }
         }
         if let Some(ref comp) = root.bilesik_kok {
             fl |= FLAG_HAS_COMPOUND_ROOT;
@@ -445,6 +464,9 @@ pub fn encode_kkl1_from_sources(
                 detail: "vowel stem missing from G",
             })?;
             extra_vstem.push((rid, vsid));
+        }
+        if root.ext_flags != 0 {
+            extra_attrs.push((rid, root.ext_flags & EXT_VALID_MASK));
         }
         root_stem_ids.push(sid);
         root_flags.push(fl);
@@ -466,7 +488,7 @@ pub fn encode_kkl1_from_sources(
         abbr_bytes.push(0);
     }
 
-    // 8. Serialize all 16 sections.
+    // 8. Serialize all 17 sections.
     let encode_u32_slice = |s: &[u32]| -> Vec<u8> {
         let mut b = Vec::with_capacity(s.len() * 4);
         for &v in s {
@@ -499,6 +521,15 @@ pub fn encode_kkl1_from_sources(
         }
         b
     };
+    let encode_extra_attrs = |v: &[(u32, u16)]| -> Vec<u8> {
+        let mut b = Vec::with_capacity(v.len() * 8);
+        for &(rid, ext) in v {
+            b.extend_from_slice(&rid.to_le_bytes());
+            b.extend_from_slice(&ext.to_le_bytes());
+            b.extend_from_slice(&0u16.to_le_bytes());
+        }
+        b
+    };
 
     let section_payloads: [Vec<u8>; KKL1_SECTION_COUNT] = [
         string_pool,
@@ -517,6 +548,7 @@ pub fn encode_kkl1_from_sources(
         encode_extra_str(&extra_comp),
         encode_extra_vstem(&extra_vstem),
         abbr_bytes,
+        encode_extra_attrs(&extra_attrs),
     ];
 
     let total_est: usize = KKL1_HEADER_SIZE
@@ -542,7 +574,7 @@ pub fn encode_kkl1_from_sources(
     }
     pad_to_align(&mut buf, 8);
 
-    // 9. Write 192-byte header and compute IEEE CRC-32 over 0..16 || 20..file_len.
+    // 9. Write 208-byte header and compute IEEE CRC-32 over 0..16 || 20..file_len.
     let flags = if sources.corpus_proper_dict.is_some() {
         FLAG_INCLUDES_CORPUS_PROPER
     } else {
@@ -564,6 +596,7 @@ pub fn encode_kkl1_from_sources(
         extra_pron_count: extra_pron.len() as u32,
         extra_comp_count: extra_comp.len() as u32,
         extra_vstem_count: extra_vstem.len() as u32,
+        extra_attr_count: extra_attrs.len() as u32,
         sections,
     };
 
@@ -583,8 +616,11 @@ pub fn encode_kkl1_from_sources(
     buf[52..56].copy_from_slice(&header.extra_pron_count.to_le_bytes());
     buf[56..60].copy_from_slice(&header.extra_comp_count.to_le_bytes());
     buf[60..64].copy_from_slice(&header.extra_vstem_count.to_le_bytes());
+    buf[64..68].copy_from_slice(&header.extra_attr_count.to_le_bytes());
+    // 68..72 is reserved u32 (0).
+    buf[68..72].copy_from_slice(&0u32.to_le_bytes());
     for (idx, &(off, len)) in header.sections.iter().enumerate() {
-        let base = 64 + idx * 8;
+        let base = 72 + idx * 8;
         buf[base..base + 4].copy_from_slice(&off.to_le_bytes());
         buf[base + 4..base + 8].copy_from_slice(&len.to_le_bytes());
     }
@@ -606,10 +642,11 @@ pub struct Kkl1Reader<'a> {
 
 impl<'a> Kkl1Reader<'a> {
     /// Validates all header, checksum, UTF-8, section alignment, monotonicity, and bounds
-    /// invariants from `docs/specs/binary-formats.md` §6.
+    /// invariants from `docs/specs/binary-formats.md` §6 (`KKL2` `version = 2`).
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, CompilerError> {
-        // Step 1: minimum header length.
-        if bytes.len() < KKL1_HEADER_SIZE {
+        // Step 1: check magic + version first so even a bare 192-byte v1 header reports
+        // `UnsupportedVersion` cleanly while shorter slices report `TruncatedData`.
+        if bytes.len() < 8 {
             return Err(CompilerError::TruncatedData {
                 format: "KKL1",
                 expected_min: KKL1_HEADER_SIZE,
@@ -634,6 +671,13 @@ impl<'a> Kkl1Reader<'a> {
                 format: "KKL1",
                 found: version,
                 supported: KKL1_VERSION,
+            });
+        }
+        if bytes.len() < KKL1_HEADER_SIZE {
+            return Err(CompilerError::TruncatedData {
+                format: "KKL1",
+                expected_min: KKL1_HEADER_SIZE,
+                actual: bytes.len(),
             });
         }
         // Step 4: flags.
@@ -682,6 +726,14 @@ impl<'a> Kkl1Reader<'a> {
         let extra_pron_count = u32_at(52)?;
         let extra_comp_count = u32_at(56)?;
         let extra_vstem_count = u32_at(60)?;
+        let extra_attr_count = u32_at(64)?;
+        let reserved = u32_at(68)?;
+        if reserved != 0 {
+            return Err(CompilerError::InvalidLayout {
+                format: "KKL1",
+                detail: "non-zero reserved header field",
+            });
+        }
 
         // Step 6: count invariants.
         if verified_root_count > root_count
@@ -696,7 +748,7 @@ impl<'a> Kkl1Reader<'a> {
 
         let mut sections = [(0u32, 0u32); KKL1_SECTION_COUNT];
         for (idx, slot) in sections.iter_mut().enumerate() {
-            let base = 64 + idx * 8;
+            let base = 72 + idx * 8;
             let off = u32_at(base)?;
             let len = u32_at(base + 4)?;
             // Step 7: section alignment and bounds.
@@ -739,6 +791,7 @@ impl<'a> Kkl1Reader<'a> {
             extra_pron_count,
             extra_comp_count,
             extra_vstem_count,
+            extra_attr_count,
             sections,
         };
 
@@ -817,6 +870,11 @@ impl<'a> Kkl1Reader<'a> {
             SEC_ABBREVIATIONS,
             (abbr_count as usize).checked_mul(8),
             "abbreviations byte length mismatch",
+        )?;
+        check_len(
+            SEC_EXTRA_ATTRS,
+            (extra_attr_count as usize).checked_mul(8),
+            "extra_attrs byte length mismatch",
         )?;
 
         // Step 8: UTF-8 string pool validation.
@@ -980,7 +1038,7 @@ impl<'a> Kkl1Reader<'a> {
             Ok(())
         };
 
-        for idx in [SEC_EXTRA_HAM, SEC_EXTRA_PRON, SEC_EXTRA_COMP] {
+        for idx in [SEC_EXTRA_HAM, SEC_EXTRA_COMP] {
             let s = sec(idx);
             let count = s.len() / 12;
             let mut prev_rid: Option<u32> = None;
@@ -993,6 +1051,27 @@ impl<'a> Kkl1Reader<'a> {
                     return Err(CompilerError::InvalidLayout {
                         format: "KKL1",
                         detail: "invalid sparse extra string entry",
+                    });
+                }
+                check_str_ref(off, len)?;
+                prev_rid = Some(rid);
+            }
+        }
+        // Section 12 (`extra_pron`) allows contiguous duplicate `root_id` records for
+        // multi-pronunciation entries, so `root_id` must be monotonically non-decreasing.
+        {
+            let s = sec(SEC_EXTRA_PRON);
+            let count = s.len() / 12;
+            let mut prev_rid: Option<u32> = None;
+            for i in 0..count {
+                let rid = read_u32_le(s, i * 12).unwrap_or(u32::MAX);
+                let off = read_u32_le(s, i * 12 + 4).unwrap_or(u32::MAX);
+                let len = read_u16_le(s, i * 12 + 8).unwrap_or(u16::MAX);
+                let pad = read_u16_le(s, i * 12 + 10).unwrap_or(1);
+                if rid >= root_count || pad != 0 || prev_rid.is_some_and(|p| rid < p) {
+                    return Err(CompilerError::InvalidLayout {
+                        format: "KKL1",
+                        detail: "invalid extra_pron entry",
                     });
                 }
                 check_str_ref(off, len)?;
@@ -1030,6 +1109,27 @@ impl<'a> Kkl1Reader<'a> {
                     });
                 }
                 check_str_ref(off, len)?;
+            }
+        }
+        {
+            let s = sec(SEC_EXTRA_ATTRS);
+            let count = s.len() / 8;
+            let mut prev_rid: Option<u32> = None;
+            for i in 0..count {
+                let rid = read_u32_le(s, i * 8).unwrap_or(u32::MAX);
+                let ext = read_u16_le(s, i * 8 + 4).unwrap_or(u16::MAX);
+                let pad = read_u16_le(s, i * 8 + 6).unwrap_or(1);
+                if rid >= root_count
+                    || (ext & !EXT_VALID_MASK) != 0
+                    || pad != 0
+                    || prev_rid.is_some_and(|p| rid <= p)
+                {
+                    return Err(CompilerError::InvalidLayout {
+                        format: "KKL1",
+                        detail: "invalid extra_attrs entry",
+                    });
+                }
+                prev_rid = Some(rid);
             }
         }
 
@@ -1316,14 +1416,78 @@ impl<'a> Kkl1Reader<'a> {
         }
     }
 
+    /// Returns sparse `ExtRootFlags` bits (`u16`) from Section 16 (`0` when absent).
+    #[inline]
+    pub fn root_ext_flags(&self, root_id: u32) -> u16 {
+        if root_id >= self.header.root_count || self.header.extra_attr_count == 0 {
+            return 0;
+        }
+        let s = self.section(SEC_EXTRA_ATTRS);
+        let count = s.len() / 8;
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(rid) = read_u32_le(s, mid * 8) else {
+                return 0;
+            };
+            match rid.cmp(&root_id) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    return read_u16_le(s, mid * 8 + 4).unwrap_or(0) & EXT_VALID_MASK;
+                }
+            }
+        }
+        0
+    }
+
+    #[inline]
+    pub fn is_vulgar(&self, root_id: u32) -> bool {
+        (self.root_ext_flags(root_id) & EXT_VULGAR) != 0
+    }
+
+    /// Zero-allocation iterator over all pronunciations of `root_id` (primary first).
+    #[inline]
+    pub fn root_pronunciations(&self, root_id: u32) -> impl Iterator<Item = &'a str> + '_ {
+        let range = match self.root_flags(root_id) {
+            Some(flags) if (flags & FLAG_HAS_PRONUNCIATION) != 0 => {
+                let s = self.section(SEC_EXTRA_PRON);
+                let count = s.len() / 12;
+                let mut lo = 0usize;
+                let mut hi = count;
+                while lo < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    let Some(rid) = read_u32_le(s, mid * 12) else {
+                        lo = count;
+                        break;
+                    };
+                    if rid < root_id {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let mut end = lo;
+                while end < count && read_u32_le(s, end * 12) == Some(root_id) {
+                    end += 1;
+                }
+                lo..end
+            }
+            _ => 0..0,
+        };
+        let s = self.section(SEC_EXTRA_PRON);
+        let pool = self.string_pool;
+        range.filter_map(move |i| {
+            let off = read_u32_le(s, i * 12 + 4)? as usize;
+            let len = read_u16_le(s, i * 12 + 8)? as usize;
+            pool.get(off..off.checked_add(len)?)
+        })
+    }
+
     #[inline]
     pub fn root_pronunciation(&self, root_id: u32) -> Option<&'a str> {
-        let flags = self.root_flags(root_id)?;
-        if (flags & FLAG_HAS_PRONUNCIATION) == 0 {
-            None
-        } else {
-            self.lookup_extra_str(SEC_EXTRA_PRON, root_id)
-        }
+        self.root_pronunciations(root_id).next()
     }
 
     #[inline]
@@ -1462,6 +1626,7 @@ mod tests {
             (52usize, 0x2AAA_AAAB), // extra_pron_count (* 12 overflows on 32-bit)
             (56usize, 0x2AAA_AAAB), // extra_comp_count (* 12 overflows on 32-bit)
             (60usize, 0x2000_0000), // extra_vstem_count (* 8 wraps to 0 on 32-bit)
+            (64usize, 0x2000_0000), // extra_attr_count (* 8 wraps to 0 on 32-bit)
         ] {
             let mut bad = base.clone();
             bad[hdr_off..hdr_off + 4].copy_from_slice(&crafted_count.to_le_bytes());
