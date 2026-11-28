@@ -59,3 +59,7 @@ required-features = ["train"]
 [[bin]]
 name = "tek_atis_olc"
 required-features = ["ud"]
+
+[[bin]]
+name = "tohum_olc"
+required-features = ["ud"]
