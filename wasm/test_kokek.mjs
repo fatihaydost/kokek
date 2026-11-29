@@ -12,8 +12,8 @@ const fullWasmYolu = new URL("./kokek_wasm.wasm", import.meta.url);
 const slimWasmYolu = new URL("./kokek_wasm_slim.wasm", import.meta.url);
 
 const profiller = [
-  { ad: "full", yol: fullWasmYolu, varsayilanDene: true, minKok: 66769, tamKok: null, maxBayt: null },
-  { ad: "slim", yol: slimWasmYolu, varsayilanDene: false, minKok: 40080, tamKok: 40080, maxBayt: 2_200_000 },
+  { ad: "full", yol: fullWasmYolu, varsayilanDene: true, minKok: 67465, tamKok: null, maxBayt: null },
+  { ad: "slim", yol: slimWasmYolu, varsayilanDene: false, minKok: 40815, tamKok: 40815, maxBayt: 2_300_000 },
 ];
 
 for (const profil of profiller) {
@@ -150,20 +150,20 @@ for (const profil of profiller) {
     }
 
     assert.deepEqual(c.cozumle("Docker"), []);
-    assert.deepEqual(c.cozumle("Togg"), []);
+    assert.deepEqual(c.cozumle("Groq"), []);
     assert.deepEqual(c.cozumle("Labra"), []);
     const eklenen = c.sozlukEkle(
-      "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\nlogla [P:Verb]\nşirketdaş"
+      "Docker [P:Prop]\nGroq [P:Prop]\nLabra [P:Prop]\nkubek\nkokekle [P:Verb]\nşirketdaş"
     );
     assert.equal(eklenen, 6);
     assert.equal(c.kokSayisi, tabanSayi + 6);
-    assert.equal(c.sozlukEkle("Docker [P:Prop]\nTogg [P:Prop]\nfintek"), 0);
+    assert.equal(c.sozlukEkle("Docker [P:Prop]\nGroq [P:Prop]\nkubek"), 0);
 
     assert.ok(c.cozumle("Docker").some((a) => a.kok === "docker" && a.tur === "OzelIsim"));
-    assert.ok(c.cozumle("Togg").some((a) => a.kok === "togg" && a.tur === "OzelIsim"));
+    assert.ok(c.cozumle("Groq").some((a) => a.kok === "groq" && a.tur === "OzelIsim"));
     assert.ok(c.cozumle("Labra").some((a) => a.kok === "labra" && a.tur === "OzelIsim"));
-    assert.ok(c.cozumle("finteği").some((a) => a.bolutleme === "fintek+i"));
-    assert.ok(c.cozumle("logladık").some((a) => a.bolutleme === "logla+dı+k"));
+    assert.ok(c.cozumle("kubeği").some((a) => a.bolutleme === "kubek+i"));
+    assert.ok(c.cozumle("kokekledik").some((a) => a.bolutleme === "kokekle+di+k"));
     assert.ok(
       c.cozumleAscii("sirketdaslarimiz").some((a) => a.bolutleme === "şirketdaş+lar+ımız")
     );
@@ -177,32 +177,32 @@ for (const profil of profiller) {
     const c = await yukle(wasmYolu);
 
     assert.deepEqual(c.cozumle("Dockerdan"), []);
-    assert.deepEqual(c.cozumle("podcastleri"), []);
-    assert.deepEqual(c.cozumle("Toggun"), []);
+    assert.deepEqual(c.cozumle("kubekleri"), []);
+    assert.deepEqual(c.cozumle("Groqun"), []);
 
-    const oovSonuc = c.metin("Dockerdan konteyner indirdik ve podcastleri dinledik.");
+    const oovSonuc = c.metin("Dockerdan konteyner indirdik ve kubekleri dinledik.");
     const oovParcalar = oovSonuc.cumleler[0].parcalar;
     const dockerParca = oovParcalar.find((p) => p.metin === "Dockerdan");
-    const podcastParca = oovParcalar.find((p) => p.metin === "podcastleri");
+    const kubekParca = oovParcalar.find((p) => p.metin === "kubekleri");
     const konteynerParca = oovParcalar.find((p) => p.metin === "konteyner");
     assert.equal(dockerParca.secim, null);
     assert.equal(dockerParca.yedek_kok, "docker");
     assert.ok(dockerParca.yedek_kokler.includes("dockerdan") && dockerParca.yedek_kokler.includes("docker"));
-    assert.equal(podcastParca.secim, null);
-    assert.equal(podcastParca.yedek_kok, "podcast");
+    assert.equal(kubekParca.secim, null);
+    assert.equal(kubekParca.yedek_kok, "kubek");
     assert.equal(konteynerParca.yedek_kok, null);
     assert.deepEqual(konteynerParca.yedek_kokler, []);
 
-    const oovSecimli = c.kokler("Dockerdan konteyner indirdik ve podcastleri dinledik.");
+    const oovSecimli = c.kokler("Dockerdan konteyner indirdik ve kubekleri dinledik.");
     assert.ok(oovSecimli.includes("docker"), `beklenen 'docker': ${oovSecimli}`);
-    assert.ok(oovSecimli.includes("podcast"), `beklenen 'podcast': ${oovSecimli}`);
+    assert.ok(oovSecimli.includes("kubek"), `beklenen 'kubek': ${oovSecimli}`);
 
-    const toggSecimli = c.kokler("Toggun bataryası");
-    assert.ok(toggSecimli.includes("toggun"), `secimli 'toggun' korumalı: ${toggSecimli}`);
-    const toggTumu = c.kokler("Toggun bataryası", { kip: "tum_kokler" });
+    const groqSecimli = c.kokler("Groqun hızı");
+    assert.ok(groqSecimli.includes("groqun"), `secimli 'groqun' korumalı: ${groqSecimli}`);
+    const groqTumu = c.kokler("Groqun hızı", { kip: "tum_kokler" });
     assert.ok(
-      toggTumu.includes("toggun") && toggTumu.includes("togg"),
-      `tum_kokler hem 'toggun' hem 'togg' içermeli: ${toggTumu}`
+      groqTumu.includes("groqun") && groqTumu.includes("groq"),
+      `tum_kokler hem 'groqun' hem 'groq' içermeli: ${groqTumu}`
     );
 
     for (const yalin of ["claude", "sqlite", "vscode", "kotlin"]) {
@@ -745,6 +745,129 @@ for (const profil of profiller) {
     const errMsg = new TextDecoder().decode(new Uint8Array(exp.memory.buffer, errPtr, errLen));
     assert.match(errMsg, /max_results/i);
   });
+
+  test(`${etiket} v0.4 formatAnalysis, toConllu, OpenAI çoklu telaffuz ve UTF-8/hata sınırları`, async () => {
+    const analyzer = await load(wasmYolu);
+
+    // formatAnalysis: varsayılan (zemberek) + tüm 8 biçim
+    const zemberek = analyzer.formatAnalysis("kitaplarımızdan");
+    assert.ok(
+      zemberek.includes("[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl"),
+      `zemberek bekleneni içermeli: ${JSON.stringify(zemberek)}`
+    );
+    assert.deepEqual(analyzer.formatAnalysis("kitaplarımızdan", "zemberek"), zemberek);
+
+    assert.ok(analyzer.formatAnalysis("kitaplarımızdan", "oflazer").includes("kitap+Noun+A3pl+P1pl+Abl"));
+    assert.ok(analyzer.formatAnalysis("kitaplarımızdan", "oflazer94").includes("kitap+Noun+A3pl+P1pl+Abl"));
+    assert.ok(analyzer.formatAnalysis("kitaplarımızdan", "oflazer-sak").includes("kitap+Noun+A3pl+P1pl+Abl"));
+    assert.ok(
+      analyzer.formatAnalysis("kitaplarımızdan", "oflazer-starlang").includes("kitap+NOUN+A3PL+P1PL+ABL")
+    );
+    assert.ok(analyzer.formatAnalysis("kitaplarımızdan", "apertium").includes("kitap<n><pl><px1pl><abl>"));
+    assert.ok(
+      analyzer.formatAnalysis("kitaplarımızdan", "unimorph").includes("kitap\tkitaplarımızdan\tN;ABL;PL;PSS1P")
+    );
+    assert.ok(
+      analyzer
+        .formatAnalysis("kitaplarımızdan", "leipzig")
+        .includes("kitap-lar-ımız-dan\tkitap-PL-POSS.1PL-ABL")
+    );
+
+    // Oflazer lehçe farkı: gelmeyecekmiş (METU/94 ^DB+Verb+Zero vs Sak/Starlang düz)
+    assert.ok(
+      analyzer.formatAnalysis("gelmeyecekmiş", "oflazer").includes("gel+Verb+Neg+Fut^DB+Verb+Zero+Narr+A3sg")
+    );
+    assert.ok(
+      analyzer.formatAnalysis("gelmeyecekmiş", "oflazer-sak").includes("gel+Verb+Neg+Fut+Narr+A3sg")
+    );
+
+    // 2026 KKL2 çoklu telaffuz + LocaleEn (OpenAI: opınayi / opıneyay) hem full hem slim'de
+    const openaiNin = analyzer.formatAnalysis("OpenAI'nin", "zemberek");
+    assert.ok(
+      openaiNin.length > 0 && openaiNin.some((s) => /OpenAI:Noun,Prop/i.test(s) || /openai/i.test(s)),
+      `OpenAI'nin çözümlenmeli: ${JSON.stringify(openaiNin)}`
+    );
+    const openaiIn = analyzer.formatAnalysis("OpenAI'ın", "zemberek");
+    assert.ok(
+      openaiIn.length > 0 && openaiIn.some((s) => /openai/i.test(s)),
+      `OpenAI'ın çözümlenmeli: ${JSON.stringify(openaiIn)}`
+    );
+
+    // AnalysisMode desteği: flexible ve informal
+    assert.ok(
+      analyzer.formatAnalysis("gonlumuzden", "oflazer", "flexible").includes("gönül+Noun+A3sg+P1pl+Abl")
+    );
+    assert.ok(
+      analyzer.formatAnalysis("gidicem", "oflazer", "informal").some((s) => s.startsWith("git+Verb"))
+    );
+
+    // Boş ve çözümlenemeyen girdiler
+    assert.deepEqual(analyzer.formatAnalysis("", "oflazer"), []);
+    assert.deepEqual(analyzer.formatAnalysis("   ", "oflazer"), []);
+    assert.deepEqual(analyzer.formatAnalysis("qwrtzxyz", "oflazer"), []);
+
+    // toConllu: varsayılan (copula-and-ki), copula-only, none
+    const conlluDefault = analyzer.toConllu("Evdeki kitaplar.");
+    const conlluBoth = analyzer.toConllu("Evdeki kitaplar.", "copula-and-ki");
+    assert.equal(conlluDefault, conlluBoth);
+    assert.ok(conlluBoth.includes("# sent_id = 1\n"), conlluBoth);
+    assert.ok(conlluBoth.includes("# text = Evdeki kitaplar.\n"), conlluBoth);
+    assert.ok(conlluBoth.includes("1-2\tEvdeki\t_\t_\t_\t_\t_\t_\t_\t_\n"), conlluBoth);
+    assert.ok(conlluBoth.includes("1\tEvde\tev\tNOUN\t"), conlluBoth);
+    assert.ok(conlluBoth.includes("2\tki\tki\tPART\t"), conlluBoth);
+
+    const conlluCopOnly = analyzer.toConllu("Evdeki kitaplar.", "copula-only");
+    assert.ok(!conlluCopOnly.includes("1-2\tEvdeki"), conlluCopOnly);
+    assert.ok(conlluCopOnly.includes("1\tEvdeki\t"), conlluCopOnly);
+
+    const conlluVerbCop = analyzer.toConllu("Başlıyorlarmış.", "copula-only");
+    assert.ok(conlluVerbCop.includes("1-2\tBaşlıyorlarmış\t"), conlluVerbCop);
+    const conlluNone = analyzer.toConllu("Başlıyorlarmış.", "none");
+    assert.ok(!conlluNone.includes("1-2\t"), conlluNone);
+
+    // toConllu flexible & informal kipleri
+    const conlluFlex = analyzer.toConllu("Ogrencilerimiz okudu.", "copula-and-ki", "flexible");
+    assert.ok(conlluFlex.includes("\töğrenci\t"), conlluFlex);
+    const conlluInf = analyzer.toConllu("Slm gidicem!", "none", "informal");
+    assert.ok(conlluInf.includes("\tselam\t") && conlluInf.includes("\tgit\t"), conlluInf);
+
+    // Boş, noktalama ve çok baytlı Türkçe UTF-8 + emoji sınır durumları
+    assert.equal(analyzer.toConllu(""), "");
+    assert.equal(analyzer.toConllu("   "), "");
+    const puncConllu = analyzer.toConllu("...");
+    assert.ok(puncConllu.includes("PUNCT"), puncConllu);
+    const utf8Conllu = analyzer.toConllu("İğne ğüşöçıİ 🚀.");
+    const dataRows = utf8Conllu.split("\n").filter((l) => l && !l.startsWith("#"));
+    assert.ok(dataRows.length >= 3, utf8Conllu);
+    for (const row of dataRows) {
+      assert.equal(row.split("\t").length, 10, `CoNLL-U satırı 10 sütun olmalı: ${row}`);
+    }
+
+    // Geçersiz biçim / mwt / kip hata doğrulaması (Review Focus #5)
+    assert.throws(() => analyzer.formatAnalysis("kitap", "bogus"), /style/i);
+    assert.throws(() => analyzer.formatAnalysis("kitap", ""), /style/i);
+    assert.throws(() => analyzer.formatAnalysis("kitap", "oflazer", "bogus"), /mode/i);
+    assert.throws(() => analyzer.toConllu("Evdeki kitaplar.", "bogus"), /mwt/i);
+    assert.throws(() => analyzer.toConllu("Evdeki kitaplar.", ""), /mwt/i);
+    assert.throws(() => analyzer.toConllu("Evdeki kitaplar.", "none", "bogus"), /mode/i);
+
+    // Ham C ABI null-pointer hata güvenliği (`kokek_format_analysis`, `kokek_to_conllu`)
+    const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasmYolu), {});
+    const exp = instance.exports;
+    exp.kokek_init();
+    for (const [fnName, expectedFallback] of [
+      ["kokek_format_analysis", "[]"],
+      ["kokek_to_conllu", ""],
+    ]) {
+      const nullPtr = exp[fnName](0, 5) >>> 0;
+      const nullLen = exp.kokek_result_len() >>> 0;
+      assert.equal(exp.kokek_last_error_code() >>> 0, 1, `${fnName} null ptr -> ERR_NULL_POINTER`);
+      assert.equal(
+        new TextDecoder().decode(new Uint8Array(exp.memory.buffer, nullPtr, nullLen)),
+        expectedFallback
+      );
+    }
+  });
 }
 
 test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan full ve slim ile çalışır", async () => {
@@ -803,9 +926,11 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan fu
     ]);
     assert.equal(cFull.root("gidicem", { mode: "informal" }), "git");
     assert.equal(cFull.suggest("ktiap")[0].word, "kitap");
+    assert.ok(cFull.formatAnalysis("kitaplarımızdan", "oflazer").includes("kitap+Noun+A3pl+P1pl+Abl"));
+    assert.ok(cFull.toConllu("Evdeki kitaplar.").includes("1-2\tEvdeki\t"));
 
     const cSlim = await izoleModul.yukle(path.join(acilanPaket, "kokek_wasm_slim.wasm"));
-    assert.equal(cSlim.kokSayisi, 40080);
+    assert.equal(cSlim.kokSayisi, 40815);
     assert.equal(cSlim.kok("kitaplarımızdan"), "kitap");
     assert.deepEqual(cSlim.aramaTerimleri("Kitap aldı, kitabı okudu."), [
       "kitap",
@@ -820,6 +945,8 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan fu
     ]);
     assert.equal(cSlim.root("gidicem", { mode: "informal" }), "git");
     assert.equal(cSlim.suggest("ktiap")[0].word, "kitap");
+    assert.ok(cSlim.formatAnalysis("kitaplarımızdan", "oflazer").includes("kitap+Noun+A3pl+P1pl+Abl"));
+    assert.ok(cSlim.toConllu("Evdeki kitaplar.").includes("1-2\tEvdeki\t"));
   } finally {
     fs.rmSync(geciciKok, { recursive: true, force: true });
   }

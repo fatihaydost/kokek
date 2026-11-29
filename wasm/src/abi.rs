@@ -526,6 +526,25 @@ pub unsafe extern "C" fn kokek_split_compound(ptr: usize, len: usize) -> usize {
     (unsafe { dispatch_utf8(ptr as *const u8, len, b"null", service::split_compound) }) as usize
 }
 
+/// Formats all analyses of a word for NUL-delimited `<word>[\0<style>[\0<mode>]]` -> JSON `string[]`.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_format_analysis(ptr: usize, len: usize) -> usize {
+    (unsafe { dispatch_utf8_result(ptr as *const u8, len, b"[]", service::format_analysis) })
+        as usize
+}
+
+/// Projects text to UD v2 CoNLL-U for NUL-delimited `<text>[\0<mwt>[\0<mode>]]` -> raw UTF-8 text.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_to_conllu(ptr: usize, len: usize) -> usize {
+    (unsafe { dispatch_utf8_result(ptr as *const u8, len, b"", service::to_conllu) }) as usize
+}
+
 // ============================================================================
 // Backward-compatible Turkish C ABI aliases (thin 1-line delegations)
 // ============================================================================
@@ -1080,6 +1099,158 @@ mod tests {
                 MAX_INPUT_BYTES + 1,
                 b"[]",
                 service::suggest,
+            )
+        };
+        assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
+        clear_error();
+        assert_eq!(last_error_code(), ERR_NONE);
+    }
+
+    #[test]
+    fn format_analysis_and_to_conllu_abi_boundaries() {
+        let _guard = lock_unpoisoned(&ABI_LOCK);
+
+        // Null pointer with non-zero length -> ERR_NULL_POINTER with clean fallbacks.
+        let p_fmt =
+            unsafe { dispatch_utf8_result(std::ptr::null(), 5, b"[]", service::format_analysis) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_fmt, result_len()), b"[]");
+        }
+
+        let p_conllu =
+            unsafe { dispatch_utf8_result(std::ptr::null(), 5, b"", service::to_conllu) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_conllu, result_len()), b"");
+        }
+
+        // Empty payloads pass through alloc/read/dispatch/free with zero leaks under Miri.
+        for (payload, f, expected) in [
+            (
+                b"".as_slice(),
+                service::format_analysis as fn(&str) -> Result<String, String>,
+                b"[]".as_slice(),
+            ),
+            (
+                b"\x00oflazer\x00strict".as_slice(),
+                service::format_analysis as fn(&str) -> Result<String, String>,
+                b"[]".as_slice(),
+            ),
+            (
+                b"".as_slice(),
+                service::to_conllu as fn(&str) -> Result<String, String>,
+                b"".as_slice(),
+            ),
+            (
+                b"\x00copula-and-ki\x00strict".as_slice(),
+                service::to_conllu as fn(&str) -> Result<String, String>,
+                b"".as_slice(),
+            ),
+        ] {
+            let ptr = alloc_bytes(payload.len());
+            assert!(!ptr.is_null());
+            unsafe {
+                if !payload.is_empty() {
+                    std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr, payload.len());
+                }
+                let out_p = dispatch_utf8_result(ptr, payload.len(), expected, f);
+                assert_eq!(last_error_code(), ERR_NONE);
+                assert_eq!(std::slice::from_raw_parts(out_p, result_len()), expected);
+                free_bytes(ptr, payload.len());
+            }
+        }
+
+        // Multibyte Turkish UTF-8 buffer round-trip through alloc/read/free.
+        let utf8_payload = "kitaplarımızdan\0oflazer\0strict".as_bytes();
+        let ptr = alloc_bytes(utf8_payload.len());
+        assert!(!ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(utf8_payload.as_ptr(), ptr, utf8_payload.len());
+            assert_eq!(
+                read_utf8_input(ptr, utf8_payload.len()),
+                Ok("kitaplarımızdan\0oflazer\0strict")
+            );
+            free_bytes(ptr, utf8_payload.len());
+        }
+
+        // Invalid style / mode / arity payloads fail with ERR_ANALYZER before loading Analyzer.
+        for bad_fmt in [
+            b"kitap\x00bogus".as_slice(),
+            b"kitap\x00\x00strict".as_slice(),
+            b"kitap\x00oflazer\x00bogus".as_slice(),
+            b"kitap\x00oflazer\x00strict\x00extra".as_slice(),
+        ] {
+            let out_p = unsafe {
+                dispatch_utf8_result(
+                    bad_fmt.as_ptr(),
+                    bad_fmt.len(),
+                    b"[]",
+                    service::format_analysis,
+                )
+            };
+            assert_eq!(last_error_code(), ERR_ANALYZER);
+            assert!(last_error_len() > 0);
+            unsafe {
+                assert_eq!(std::slice::from_raw_parts(out_p, result_len()), b"[]");
+            }
+        }
+
+        for bad_conllu in [
+            b"Evdeki.\x00bogus".as_slice(),
+            b"Evdeki.\x00\x00strict".as_slice(),
+            b"Evdeki.\x00none\x00bogus".as_slice(),
+            b"Evdeki.\x00none\x00strict\x00extra".as_slice(),
+        ] {
+            let out_p = unsafe {
+                dispatch_utf8_result(
+                    bad_conllu.as_ptr(),
+                    bad_conllu.len(),
+                    b"",
+                    service::to_conllu,
+                )
+            };
+            assert_eq!(last_error_code(), ERR_ANALYZER);
+            assert!(last_error_len() > 0);
+            unsafe {
+                assert_eq!(std::slice::from_raw_parts(out_p, result_len()), b"");
+            }
+        }
+
+        // Invalid UTF-8 and oversized length for both dispatches.
+        let bad_utf8 = [0xffu8, 0xfeu8];
+        let _ = unsafe {
+            dispatch_utf8_result(
+                bad_utf8.as_ptr(),
+                bad_utf8.len(),
+                b"[]",
+                service::format_analysis,
+            )
+        };
+        assert_eq!(last_error_code(), ERR_INVALID_UTF8);
+
+        let _ = unsafe {
+            dispatch_utf8_result(bad_utf8.as_ptr(), bad_utf8.len(), b"", service::to_conllu)
+        };
+        assert_eq!(last_error_code(), ERR_INVALID_UTF8);
+
+        let byte = b'a';
+        let _ = unsafe {
+            dispatch_utf8_result(
+                &raw const byte,
+                MAX_INPUT_BYTES + 1,
+                b"[]",
+                service::format_analysis,
+            )
+        };
+        assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
+
+        let _ = unsafe {
+            dispatch_utf8_result(
+                &raw const byte,
+                MAX_INPUT_BYTES + 1,
+                b"",
+                service::to_conllu,
             )
         };
         assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);

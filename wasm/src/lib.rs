@@ -23,15 +23,16 @@ pub use abi::{
     free_bytes, govde, govde_esnek, hazirla, kok, kok_esnek, kokek_add_dictionary, kokek_alloc,
     kokek_analyze, kokek_analyze_ascii, kokek_analyze_informal, kokek_analyze_text,
     kokek_analyze_text_flexible, kokek_analyze_text_informal, kokek_attach, kokek_ayir,
-    kokek_birak, kokek_cozumle, kokek_cozumle_ascii, kokek_free, kokek_generate, kokek_govde,
-    kokek_govde_esnek, kokek_hazirla, kokek_init, kokek_kok, kokek_kok_esnek, kokek_kok_sayisi,
-    kokek_last_error_code, kokek_last_error_len, kokek_last_error_ptr, kokek_metin,
-    kokek_metin_esnek, kokek_reset_dictionary, kokek_restore_diacritics, kokek_result_len,
-    kokek_root, kokek_root_count, kokek_root_flexible, kokek_root_informal, kokek_sonuc_uzunluk,
-    kokek_sozluk_ekle, kokek_sozluk_sifirla, kokek_split_compound, kokek_stem, kokek_stem_flexible,
-    kokek_stem_informal, kokek_suggest, kokek_syllabify, kokek_syllabify_strict, last_error_code,
-    last_error_len, last_error_ptr, metin, metin_esnek, read_input, read_utf8_input, result_len,
-    set_error, sonuc_uzunluk, sozluk_ekle, sozluk_sifirla, write_output,
+    kokek_birak, kokek_cozumle, kokek_cozumle_ascii, kokek_format_analysis, kokek_free,
+    kokek_generate, kokek_govde, kokek_govde_esnek, kokek_hazirla, kokek_init, kokek_kok,
+    kokek_kok_esnek, kokek_kok_sayisi, kokek_last_error_code, kokek_last_error_len,
+    kokek_last_error_ptr, kokek_metin, kokek_metin_esnek, kokek_reset_dictionary,
+    kokek_restore_diacritics, kokek_result_len, kokek_root, kokek_root_count, kokek_root_flexible,
+    kokek_root_informal, kokek_sonuc_uzunluk, kokek_sozluk_ekle, kokek_sozluk_sifirla,
+    kokek_split_compound, kokek_stem, kokek_stem_flexible, kokek_stem_informal, kokek_suggest,
+    kokek_syllabify, kokek_syllabify_strict, kokek_to_conllu, last_error_code, last_error_len,
+    last_error_ptr, metin, metin_esnek, read_input, read_utf8_input, result_len, set_error,
+    sonuc_uzunluk, sozluk_ekle, sozluk_sifirla, write_output,
 };
 
 #[cfg(test)]
@@ -107,8 +108,7 @@ mod tests {
         assert!(j.contains("\"kind\":\"punctuation\""), "{j}");
         assert!(j.contains("\\\"İğne\\\""), "{j}");
 
-        let oov =
-            service::analyze_text("Dockerdan podcastleri Toggun okudu.", AnalysisMode::Strict);
+        let oov = service::analyze_text("Dockerdan Kubekleri Groqun okudu.", AnalysisMode::Strict);
         assert!(
             oov.contains(
                 "\"text\":\"Dockerdan\",\"start\":0,\"end\":9,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"docker\",\"fallbackRoots\":[\"dockerdan\",\"docker\"]"
@@ -117,13 +117,13 @@ mod tests {
         );
         assert!(
             oov.contains(
-                "\"text\":\"podcastleri\",\"start\":10,\"end\":21,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"podcast\",\"fallbackRoots\":[\"podcastleri\",\"podcast\"]"
+                "\"text\":\"Kubekleri\",\"start\":10,\"end\":19,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"kubek\",\"fallbackRoots\":[\"kubekleri\",\"kubek\"]"
             ),
             "{oov}"
         );
         assert!(
             oov.contains(
-                "\"text\":\"Toggun\",\"start\":22,\"end\":28,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"toggun\",\"fallbackRoots\":[\"toggun\",\"togg\"]"
+                "\"text\":\"Groqun\",\"start\":20,\"end\":26,\"kind\":\"word\",\"selection\":null,\"candidates\":[],\"fallbackRoot\":\"groqun\",\"fallbackRoots\":[\"groqun\",\"groq\"]"
             ),
             "{oov}"
         );
@@ -320,7 +320,7 @@ mod tests {
         #[cfg(not(feature = "slim"))]
         assert!(count >= 66_769);
         #[cfg(feature = "slim")]
-        assert_eq!(count, 40_080);
+        assert_eq!(count, 40_815);
         assert_eq!(hazirla(), count);
         assert_eq!(kokek_hazirla(), count);
         assert_eq!(kokek_last_error_code(), ERR_NONE);
@@ -413,5 +413,84 @@ mod tests {
             sanitized,
             "[{\"word\":\"kitap\",\"distance\":0},{\"word\":\"defter\",\"distance\":0},{\"word\":\"kalem\",\"distance\":0},{\"word\":\"gözlüğüm\",\"distance\":0.25}]"
         );
+    }
+
+    #[test]
+    fn v04_format_analysis_and_to_conllu_service() {
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+        let _ = kokek_reset_dictionary();
+
+        let zemberek = service::format_analysis("kitaplarımızdan").unwrap();
+        assert!(
+            zemberek.contains("\"[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl\""),
+            "{zemberek}"
+        );
+        assert_eq!(
+            service::format_analysis("kitaplarımızdan\0zemberek\0strict").unwrap(),
+            zemberek
+        );
+        assert!(
+            service::format_analysis("kitaplarımızdan\0oflazer\0strict")
+                .unwrap()
+                .contains("\"kitap+Noun+A3pl+P1pl+Abl\"")
+        );
+        assert!(
+            service::format_analysis("kitaplarımızdan\0oflazer-starlang\0strict")
+                .unwrap()
+                .contains("\"kitap+NOUN+A3PL+P1PL+ABL\"")
+        );
+        assert!(
+            service::format_analysis("kitaplarımızdan\0apertium\0strict")
+                .unwrap()
+                .contains("\"kitap<n><pl><px1pl><abl>\"")
+        );
+        assert!(
+            service::format_analysis("kitaplarımızdan\0unimorph\0strict")
+                .unwrap()
+                .contains("\"kitap\\tkitaplarımızdan\\tN;ABL;PL;PSS1P\"")
+        );
+        assert!(
+            service::format_analysis("kitaplarımızdan\0leipzig\0strict")
+                .unwrap()
+                .contains("\"kitap-lar-ımız-dan\\tkitap-PL-POSS.1PL-ABL\"")
+        );
+        assert!(
+            service::format_analysis("OpenAI'nin\0zemberek\0strict")
+                .unwrap()
+                .contains("OpenAI")
+        );
+        assert!(
+            service::format_analysis("OpenAI'ın\0zemberek\0strict")
+                .unwrap()
+                .contains("OpenAI")
+        );
+        assert!(
+            service::format_analysis("gonlumuzden\0oflazer\0flexible")
+                .unwrap()
+                .contains("\"gönül+Noun+A3sg+P1pl+Abl\"")
+        );
+        assert!(
+            service::format_analysis("gidicem\0oflazer\0informal")
+                .unwrap()
+                .contains("\"git+Verb")
+        );
+        assert_eq!(service::format_analysis("\0oflazer\0strict").unwrap(), "[]");
+        assert!(service::format_analysis("kitap\0bogus\0strict").is_err());
+        assert!(service::format_analysis("kitap\0oflazer\0bogus").is_err());
+
+        let conllu_both = service::to_conllu("Evdeki kitaplar.\0copula-and-ki\0strict").unwrap();
+        assert!(conllu_both.contains("1-2\tEvdeki\t"), "{conllu_both}");
+        assert!(conllu_both.contains("1\tEvde\tev\tNOUN\t"), "{conllu_both}");
+        assert!(conllu_both.contains("2\tki\tki\tPART\t"), "{conllu_both}");
+
+        let conllu_cop = service::to_conllu("Evdeki kitaplar.\0copula-only\0strict").unwrap();
+        assert!(!conllu_cop.contains("1-2\tEvdeki"), "{conllu_cop}");
+
+        let conllu_none = service::to_conllu("Başlıyorlarmış.\0none\0strict").unwrap();
+        assert!(!conllu_none.contains("1-2\t"), "{conllu_none}");
+
+        assert_eq!(service::to_conllu("\0copula-and-ki\0strict").unwrap(), "");
+        assert!(service::to_conllu("Evdeki.\0bogus\0strict").is_err());
+        assert!(service::to_conllu("Evdeki.\0none\0bogus").is_err());
     }
 }

@@ -6,8 +6,9 @@
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use kokek::{
-    AnalysisMode, Analyzer, ApostrophePolicy, KokekError, MorphemeId, Pos, PronounKind, SpanKind,
-    SuffixSpec, syllabify as core_syllabify, syllabify_strict as core_syllabify_strict, tokenize,
+    AnalysisMode, Analyzer, ApostrophePolicy, KokekError, MorphemeId, MwtSplitMode, OflazerDialect,
+    OutputFormat, Pos, PronounKind, SpanKind, SuffixSpec, syllabify as core_syllabify,
+    syllabify_strict as core_syllabify_strict, tokenize,
 };
 
 use crate::json;
@@ -371,4 +372,102 @@ pub(crate) fn attach(payload: &str) -> Result<String, String> {
     }
 
     Ok(lock_unpoisoned(analyzer()).attach(word, &spec))
+}
+
+fn parse_morph_style(raw: &str) -> Result<OutputFormat, String> {
+    match raw.trim() {
+        "zemberek" => Ok(OutputFormat::ZemberekDefault),
+        "oflazer" => Ok(OutputFormat::Oflazer(OflazerDialect::MetuSabanci)),
+        "oflazer94" => Ok(OutputFormat::Oflazer(OflazerDialect::Oflazer94)),
+        "oflazer-sak" => Ok(OutputFormat::Oflazer(OflazerDialect::Sak2008)),
+        "oflazer-starlang" => Ok(OutputFormat::Oflazer(OflazerDialect::StarlangUpper)),
+        "apertium" => Ok(OutputFormat::Apertium),
+        "unimorph" => Ok(OutputFormat::UniMorph),
+        "leipzig" => Ok(OutputFormat::Leipzig),
+        other => Err(err_msg(
+            "unknown morph style ",
+            other,
+            ": expected \"zemberek\", \"oflazer\", \"oflazer94\", \"oflazer-sak\", \"oflazer-starlang\", \"apertium\", \"unimorph\", or \"leipzig\"",
+        )),
+    }
+}
+
+fn parse_mwt_mode(raw: &str) -> Result<MwtSplitMode, String> {
+    match raw.trim() {
+        "copula-and-ki" => Ok(MwtSplitMode::CopulaAndKi),
+        "copula-only" => Ok(MwtSplitMode::CopulaOnly),
+        "none" => Ok(MwtSplitMode::None),
+        other => Err(err_msg(
+            "unknown MWT split mode ",
+            other,
+            ": expected \"copula-and-ki\", \"copula-only\", or \"none\"",
+        )),
+    }
+}
+
+fn parse_analysis_mode(raw: &str) -> Result<AnalysisMode, String> {
+    match raw.trim() {
+        "strict" => Ok(AnalysisMode::Strict),
+        "flexible" => Ok(AnalysisMode::Flexible),
+        "informal" => Ok(AnalysisMode::Informal),
+        other => Err(err_msg(
+            "unknown analysis mode ",
+            other,
+            ": expected \"strict\", \"flexible\", or \"informal\"",
+        )),
+    }
+}
+
+/// Formats all analyses of a single word from NUL-delimited `<word>[\0<style>[\0<mode>]]`
+/// as a JSON string array.
+pub(crate) fn format_analysis(payload: &str) -> Result<String, String> {
+    let mut parts = payload.split('\0');
+    let word = parts.next().unwrap_or("");
+    let format = match parts.next() {
+        None => OutputFormat::ZemberekDefault,
+        Some(raw) => parse_morph_style(raw)?,
+    };
+    let mode = match parts.next() {
+        None => AnalysisMode::Strict,
+        Some(raw) => parse_analysis_mode(raw)?,
+    };
+    if parts.next().is_some() {
+        return Err(
+            "format_analysis payload must be \"<word>[\\0<style>[\\0<mode>]]\"".to_string(),
+        );
+    }
+    if word.is_empty() {
+        return Ok("[]".to_string());
+    }
+    let analyses = lock_unpoisoned(analyzer()).analyze_with_mode(word, mode);
+    let formatted: Vec<String> = analyses
+        .iter()
+        .map(|analysis| analysis.format_as(word, format))
+        .collect();
+    Ok(json::strings_json(&formatted))
+}
+
+/// Projects raw UTF-8 text to Universal Dependencies v2 CoNLL-U from NUL-delimited
+/// `<text>[\0<mwt>[\0<mode>]]`.
+pub(crate) fn to_conllu(payload: &str) -> Result<String, String> {
+    let mut parts = payload.split('\0');
+    let text = parts.next().unwrap_or("");
+    let mwt = match parts.next() {
+        None => MwtSplitMode::CopulaAndKi,
+        Some(raw) => parse_mwt_mode(raw)?,
+    };
+    let mode = match parts.next() {
+        None => AnalysisMode::Strict,
+        Some(raw) => parse_analysis_mode(raw)?,
+    };
+    if parts.next().is_some() {
+        return Err("to_conllu payload must be \"<text>[\\0<mwt>[\\0<mode>]]\"".to_string());
+    }
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    let a = lock_unpoisoned(analyzer());
+    let mode_analyzer = (mode != a.mode()).then(|| a.with_mode(mode));
+    let active = mode_analyzer.as_ref().unwrap_or(&a);
+    Ok(active.format_conllu(text, mwt))
 }

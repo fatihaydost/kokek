@@ -1,11 +1,11 @@
 /**
  * kokek WebAssembly ES module wrapper (zero dependencies, Browser + Node.js compatible).
  * Primary API is English (`Analyzer`, `load`, `analyze`, `analyzeInformal`, `analyzeText`,
- * `root`, `stem`, `searchRoots`, `searchStems`, `generate`, `attach`, `restoreDiacritics`,
- * `syllabify`, `splitCompound`, `suggest`); all Turkish names (`Cozumleyici`, `yukle`,
- * `cozumle`, `cozumleGunluk`, `metin`, `kok`, `govde`, `aramaKokleri`, `aramaGovdeleri`,
- * `aramaTerimleri`, `kokler`, `uret`, `ekle`, `turkcelestir`, `hecele`, `bilesikAyir`,
- * `oner`) are 100% backward-compatible aliases.
+ * `formatAnalysis`, `toConllu`, `root`, `stem`, `searchRoots`, `searchStems`, `generate`,
+ * `attach`, `restoreDiacritics`, `syllabify`, `splitCompound`, `suggest`); all Turkish names
+ * (`Cozumleyici`, `yukle`, `cozumle`, `cozumleGunluk`, `metin`, `kok`, `govde`, `aramaKokleri`,
+ * `aramaGovdeleri`, `aramaTerimleri`, `kokler`, `uret`, `ekle`, `turkcelestir`, `hecele`,
+ * `bilesikAyir`, `oner`) are 100% backward-compatible aliases.
  * License: MIT OR Apache-2.0
  */
 
@@ -513,6 +513,20 @@ export class Analyzer {
       out.push(this.analyzeText(text, modeOpt));
     }
     return out;
+  }
+
+  formatAnalysis(word, style = "zemberek", mode = "strict") {
+    const activeStyle = style === undefined || style === null ? "zemberek" : String(style);
+    const activeMode = mode === undefined || mode === null ? "strict" : String(mode);
+    const payload = `${String(word)}\0${activeStyle}\0${activeMode}`;
+    return this.#jsonCall(this.#exports.kokek_format_analysis, payload);
+  }
+
+  toConllu(text, mwt = "copula-and-ki", mode = "strict") {
+    const activeMwt = mwt === undefined || mwt === null ? "copula-and-ki" : String(mwt);
+    const activeMode = mode === undefined || mode === null ? "strict" : String(mode);
+    const payload = `${String(text)}\0${activeMwt}\0${activeMode}`;
+    return this.#rawStringCall(this.#exports.kokek_to_conllu, payload);
   }
 
   metinToplu(metinler, secenekler) {
