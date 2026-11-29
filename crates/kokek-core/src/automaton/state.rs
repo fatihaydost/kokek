@@ -1,10 +1,10 @@
-//! Morphotactic automaton state (`Durum`, 129 variants `0..=128`) and compact morpheme
+//! Morphotactic automaton state (`Durum`, 130 variants `0..=129`) and compact morpheme
 //! identifiers (`EkId` / `MorphemeId`, `#[repr(u8)]`).
 
 use std::fmt;
 
 /// Total number of states in the morphotactic automaton.
-pub const STATE_COUNT: usize = 129;
+pub const STATE_COUNT: usize = 130;
 
 /// Morphotactic automaton state (1:1 with Zemberek `TurkishMorphotactics` states).
 #[repr(u8)]
@@ -177,6 +177,9 @@ pub enum Durum {
     QA3sgG = 126,
     QKopA3pl = 127,
     QSon = 128,
+    /// Şimdiki ek-fiil 3. çoğul (`nPresent_S/pvPresent_S -> nA3pl_ST/pvA3pl_ST`):
+    /// ardından `-dIr` ile (Abl/Dat/Ins/Loc sonrası veya zamirde) `-dI/-mIş/-sA/-ken` alabilir.
+    NA3plPres = 129,
 }
 
 impl Durum {
@@ -210,6 +213,7 @@ impl Durum {
                 | Self::ZHalLoc
                 | Self::ZHalGen
                 | Self::NKisi
+                | Self::NA3plPres
                 | Self::NA3sgSon
                 | Self::NKop
                 | Self::NZarf
@@ -374,6 +378,7 @@ impl Durum {
             Self::QA3sgG => "QA3sgG",
             Self::QKopA3pl => "QKopA3pl",
             Self::QSon => "QSon",
+            Self::NA3plPres => "NA3plPres",
         }
     }
 }
@@ -503,6 +508,7 @@ pub const I_ABLE: u32 = 1 << 17;
 pub const I_AORPART: u32 = 1 << 18;
 /// Bitişik `able verb pastPart` dizisi (Zemberek: yapabildiğince).
 pub const I_ABLE_PASTPART: u32 = 1 << 19;
+pub const I_FEELLIKE: u32 = 1 << 20;
 
 /// Compile-time `FxHash` matching `lexicon::fx` bit-for-bit (`0x517cc1b727220a95`).
 pub(crate) const fn fx_const(s: &str) -> u64 {
@@ -844,6 +850,7 @@ impl MorphemeId {
             Self::NarrPart => I_NARRPART,
             Self::Able => I_ABLE,
             Self::AorPart => I_AORPART,
+            Self::FeelLike => I_FEELLIKE,
             _ => 0,
         }
     }

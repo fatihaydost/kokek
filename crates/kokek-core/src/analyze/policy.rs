@@ -19,6 +19,7 @@ pub(crate) trait MatchPolicy<'w>: Copy {
     const EMPTY_SURFACE: Self::Surface;
     const ALLOW_ASCII_OOV_FALLBACK: bool;
     const ALWAYS_TRY_INVERSE_HARMONY_ABBR: bool;
+    const STRICT_CIRCUMFLEX: bool;
 
     fn normalize_input(word: &str) -> Cow<'_, str>;
 
@@ -51,7 +52,8 @@ pub(crate) trait MatchPolicy<'w>: Copy {
     fn materialize(surface: Self::Surface) -> String;
 }
 
-/// Exact Turkish orthography policy (100.00% Zemberek 0.17.1 parity; zero-copy `&'w str` surfaces).
+/// Exact Turkish orthography policy (Zemberek 0.20.1 parity with asymmetric circumflex matching;
+/// zero-copy `&'w str` surfaces).
 #[derive(Clone, Copy)]
 pub(crate) struct ExactPolicy;
 
@@ -66,6 +68,7 @@ impl<'w> MatchPolicy<'w> for ExactPolicy {
     const EMPTY_SURFACE: Self::Surface = "";
     const ALLOW_ASCII_OOV_FALLBACK: bool = false;
     const ALWAYS_TRY_INVERSE_HARMONY_ABBR: bool = false;
+    const STRICT_CIRCUMFLEX: bool = true;
 
     #[inline]
     fn normalize_input(word: &str) -> Cow<'_, str> {
@@ -184,6 +187,7 @@ impl<'w> MatchPolicy<'w> for AsciiPolicy {
     const EMPTY_SURFACE: Self::Surface = InlineStr24::EMPTY;
     const ALLOW_ASCII_OOV_FALLBACK: bool = true;
     const ALWAYS_TRY_INVERSE_HARMONY_ABBR: bool = true;
+    const STRICT_CIRCUMFLEX: bool = false;
 
     #[inline]
     fn normalize_input(word: &str) -> Cow<'_, str> {

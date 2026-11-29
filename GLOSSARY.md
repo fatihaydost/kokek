@@ -57,11 +57,11 @@ The orthographic strictness policy governing how input text is interpreted durin
 _Avoid_: Mode, profile, dialect flag, `kip`
 
 **Strict**:
-The exact-orthography `AnalysisMode` requiring standard Turkish spelling and guaranteeing `CandidateParity` with Zemberek 0.17.1.
+The exact-orthography `AnalysisMode` requiring standard Turkish spelling (including asymmetric circumflex matching) and guaranteeing `CandidateParity` with Zemberek 0.20.1.
 _Avoid_: Exact mode, normal mode, default-only
 
 **Flexible**:
-The diacritic-tolerant `AnalysisMode` that resolves ASCII-folded or English-keyboard Turkish input (e.g., `isiktan` → `ışık`, `gonlumuzden` → `gönül`) under full Turkish phonological harmony without regressing properly spelled Turkish text.
+The diacritic-tolerant `AnalysisMode` that resolves ASCII-folded or English-keyboard Turkish input (e.g., `isiktan` → `ışık`, `gonlumuzden` → `gönül`) under full Turkish phonological harmony without regressing properly spelled Turkish text or synthesizing non-identity rewrites to `Vulgar` roots.
 _Avoid_: Fuzzy mode, ASCII mode, loose mode, `esnek`
 
 **Informal**:
@@ -69,10 +69,26 @@ The opt-in colloquial `AnalysisMode` layered above `Flexible` to handle everyday
 _Avoid_: Slang mode, noisy mode, social mode
 
 **CandidateParity**:
-Exact candidate-set equality (zero extra and zero missing analyses) between `kokek` in `Strict` mode and the Zemberek 0.17.1 reference suites across inflected and derived Turkish word forms.
+Exact morphotactic candidate-set equality (zero extra and zero missing analyses) between `kokek` in `Strict` mode and the Zemberek 0.20.1 reference suites across inflected and derived Turkish word forms, modulo the auditable 8-entry `#428/#430` dictionary allowlist documented in ADR-0006.
 _Avoid_: Approximate match, compatibility score, recall parity
 
+**OutputFormat**:
+A lossless rendering format that serializes a `kokek` `Analysis` into a standard Turkish NLP notation (`Zemberek`, `Oflazer` dialects, `Leipzig` interlinear glossing, or `UD` CoNLL-U).
+_Avoid_: Formatter string, export template, print style
+
+**ConlluSentence**:
+A lossless Universal Dependencies v2 CoNLL-U sentence representation preserving document/sentence metadata comments, multi-word token (`MWT`) ranges, empty nodes, and all ten tab-separated columns (`ID` through `MISC`) across parse and render round-trips.
+_Avoid_: UD block, TSV lines, treebank record
+
 ### Lexicon & Model Artifacts
+
+**LexicalAttribute**:
+A per-root morphophonemic or extended lexical flag stored in `KKL2` (core `Oznitelik` flags or sparse Section 16 `ExtRootFlags`, such as `Vulgar`, `LocaleEn`, `NoQuote`, `FamilyMember`, `ImplicitP1sg`, `ImplicitP2sg`, `ImplicitDative`, `OptLastVowelDrop`) governing inflection, apostrophe insertion, and normalization policy.
+_Avoid_: Root tag, dict flag, extra bit, `öznitelik`
+
+**Pronunciation**:
+A phonetic reading attached to a lexicon root (primary plus optional comma-separated alternatives stored in `KKL2` Section 12 and iterated via zero-allocation `PronIter`) that drives Turkish vowel and consonant harmony for abbreviations, acronyms, loanwords, and foreign proper nouns (e.g., `OpenAI` → `opınayi`, `opıneyay`).
+_Avoid_: Reading string, phonetic spelling, `okunuş`
 
 **CompiledLexicon**:
 The immutable, prebuilt baseline Turkish lexicon—covering roots, surface stems, morphophonemic attributes, compounds, pronunciations, and tokenizer abbreviations—shared across analyzers.

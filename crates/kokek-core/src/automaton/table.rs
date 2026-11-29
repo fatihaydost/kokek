@@ -109,7 +109,7 @@ const _: () = assert!(std::mem::size_of::<Edge>() == 8);
 pub(crate) const PAT_EMPTY: u8 = 0;
 
 /// Deduplicated sorted archiphoneme pattern strings (`PATTERNS[0] == ""`).
-pub(crate) const PATTERNS: [&str; 222] = [
+pub(crate) const PATTERNS: [&str; 223] = [
     "", "+msI", "+nA", "+nI", "+nIl", "+nIn", "+nInlA", "+ncA", "+ndA", "+ndAn", "+nlA", "+nlI",
     "+nsIz", "+sI", "+yA", "+yAbil", "+yAcA!ğ", "+yAcA~k", "+yAdur", "+yAgel", "+yAgör", "+yAkal",
     "+yAkoy", "+yAlI", "+yAm", "+yAmA", "+yAmAdAn", "+yAn", "+yArAk", "+yAsI", "+yAsIyA", "+yAyaz",
@@ -125,10 +125,10 @@ pub(crate) const PATTERNS: [&str; 222] = [
     "nil", "niz", "nlAr", "r", "sA", "sAl", "sAnA", "sAnIzA", "sI", "sIn", "sInIz", "sInlAr",
     "sIz", "sa", "se", "sene", "senize", "sin", "siniz", "sinler", "sun", "sunuz", "t", "tA",
     "tAn", "tI", "tIr", "tir", "um", "uz", "yA", "yAbil", "yAcA!ğ", "yAcA~k", "yAgör", "yAlI",
-    "yAn", "yArAk", "yAsI", "yIm", "yImIz", "yIn", "yIncA", "yIp", "yIver", "yIz", "yIş", "ydI",
-    "ye", "yebil", "yece!ğ", "yece~k", "yedur", "yegel", "yegör", "yekoy", "yeli", "yemeden",
-    "yen", "yerek", "yesi", "yeyaz", "yin", "yiniz", "yip", "yiver", "yiş", "yken", "ylA", "ymIş",
-    "yor", "ysA", "yse", "yu", "yum", "yumuz", "yun", "yunuz", "z",
+    "yAn", "yArAk", "yAsI", "yIm", "yImIz", "yIn", "yInIz", "yIncA", "yIp", "yIver", "yIz", "yIş",
+    "ydI", "ye", "yebil", "yece!ğ", "yece~k", "yedur", "yegel", "yegör", "yekoy", "yeli",
+    "yemeden", "yen", "yerek", "yesi", "yeyaz", "yin", "yiniz", "yip", "yiver", "yiş", "yken",
+    "ylA", "ymIş", "yor", "ysA", "yse", "yu", "yum", "yumuz", "yun", "yunuz", "z",
 ];
 
 const fn const_str_eq(a: &str, b: &str) -> bool {
@@ -502,13 +502,23 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
     (
         Tekil,
         &[&[
-            e(Zero, "", Pnon),
-            eg(P1sg, "Im", Iyelik, NotKisaltma),
-            eg(P2sg, "In", Iyelik, NotKisaltmaAndNotJustLikePrev),
-            eg(P3sg, "+sI", Iyelik3, NotKisaltma),
-            eg(P1pl, "ImIz", Iyelik, NotKisaltma),
-            eg(P2pl, "InIz", Iyelik, NotKisaltmaAndNotJustLikePrev),
-            eg(P3pl, "lArI", Iyelik3, NotKisaltma),
+            eg(Zero, "", Pnon, NotFamilyMember),
+            eg(P1sg, "Im", Iyelik, NotKisaltmaAndNotFamilyMember),
+            eg(
+                P2sg,
+                "In",
+                Iyelik,
+                NotKisaltmaAndNotJustLikePrevAndNotFamilyMember,
+            ),
+            eg(P3sg, "+sI", Iyelik3, NotFamilyMember),
+            eg(P1pl, "ImIz", Iyelik, NotKisaltmaAndNotFamilyMember),
+            eg(
+                P2pl,
+                "InIz",
+                Iyelik,
+                NotKisaltmaAndNotJustLikePrevAndNotFamilyMember,
+            ),
+            eg(P3pl, "lArI", Iyelik3, NotFamilyMember),
             eg(Zero, "", Iyelik3, IsBilesik),
         ]],
     ),
@@ -516,13 +526,15 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
     (
         Cogul,
         &[&[
-            e(Zero, "", Pnon),
-            eg(P1sg, "Im", Iyelik, NotKisaltma),
-            eg(P2sg, "In", Iyelik, NotKisaltma),
-            eg(P3sg, "I", Iyelik3, NotKisaltma),
-            eg(P1pl, "ImIz", Iyelik, NotKisaltma),
-            eg(P2pl, "InIz", Iyelik, NotKisaltma),
-            eg(P3pl, "I", Iyelik3, NotKisaltma),
+            eg(Zero, "", Pnon, NotFamilyMember),
+            eg(P1sg, "Im", Iyelik, NotKisaltmaAndNotFamilyMember),
+            eg(P2sg, "In", Iyelik, NotKisaltmaAndNotFamilyMember),
+            eg(P1sg, "", Iyelik, ImplicitP1sg),
+            eg(P2sg, "", Iyelik, ImplicitP2sg),
+            eg(P3sg, "I", Iyelik3, NotFamilyMember),
+            eg(P1pl, "ImIz", Iyelik, NotKisaltmaAndNotFamilyMember),
+            eg(P2pl, "InIz", Iyelik, NotKisaltmaAndNotFamilyMember),
+            eg(P3pl, "I", Iyelik3, NotFamilyMember),
         ]],
     ),
     // 3: Pnon
@@ -531,6 +543,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
         &[
             ISIM_TURETME_PNON,
             &[
+                eg(Dat, "", Hal, ImplicitDative),
                 eg(Dat, "+nA", Hal, IsBilesik),
                 eg(Abl, "+ndAn", Hal, IsBilesik),
                 eg(Loc, "+ndA", HalLoc, BilesikAndNotSonRel),
@@ -557,6 +570,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
     (
         Iyelik,
         &[
+            ISIM_TURETME_PNON,
             &[
                 e(Dat, "A", Hal),
                 e(Loc, "dA", HalLoc),
@@ -711,9 +725,11 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
             eg(P1sg, "yIm", ZP1sg, PmNe),
             eg(P2sg, "yIn", ZP2sg, PmNe),
             eg(P1pl, "yImIz", ZP1pl, PmNe),
+            eg(P2pl, "yInIz", ZP2pl, PmNe),
             eg(P1sg, "Im", ZP1sg, PmNotNe),
             eg(P2sg, "In", ZP2sg, PmNotNe),
             eg(P1pl, "ImIz", ZP1pl, PmNotNe),
+            eg(P2pl, "InIz", ZP2pl, PmNotNe),
         ]],
     ),
     // 26: ZSoru3Cogul
@@ -886,7 +902,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
             eg(A2pl, "sInIz", NKisi, KisiA2plNonCond),
             e(Zero, "", NA3sgBos),
             eg(Zero, "", NA3sgSon, IsFiilTur),
-            eg(A3pl, "lAr", NKisi, KisiA3plSimdiki),
+            eg(A3pl, "lAr", NA3plPres, KisiA3plSimdiki),
             e(Cop, "DIr", NKopA3pl),
         ]],
     ),
@@ -945,7 +961,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
     // 47: NKop
     (NKop, &[]),
     // 48: NKopA3pl
-    (NKopA3pl, &[&[e(A3pl, "lAr", NKisi)]]),
+    (NKopA3pl, &[&[eg(A3pl, "lAr", NKisi, KisiA3plGecmis)]]),
     // 49: NZarf
     (NZarf, &[]),
     // 50: FKok
@@ -979,6 +995,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
             e(Inf1, "mek", Inf1Pnon),
             e(Inf2, "me", Kok),
             eg(Inf3, "yiş", Kok, KokIsDe),
+            eg(AfterDoingSo, "yip", NZarf, KokIsDe),
             e(AsLongAs, "dikçe", NZarf),
             e(WithoutHavingDoneSo, "meden", NZarf),
             e(WithoutHavingDoneSo, "meksizin", NZarf),
@@ -1012,7 +1029,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
             e(ByDoingSo, "yerek", NZarf),
             e(FeelLike, "yesi", FeelLikeAra),
             e(WithoutBeingAbleToHaveDoneSo, "yemeden", NZarf),
-            e(AfterDoingSo, "yip", NZarf),
+            eg(AfterDoingSo, "yip", NZarf, KokIsYe),
             eg(Inf3, "yiş", Kok, KokIsYe),
             e(AsLongAs, "dikçe", NZarf),
             e(WithoutHavingDoneSo, "meden", NZarf),
@@ -1328,6 +1345,7 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
         &[&[
             eg(Ness, "lI~k", Kok, SonEkIsAorPart),
             eg(Ness, "lI!ğ", Kok, SonEkIsAorPart),
+            eg(Abl, "dAn", SFiilIyelik, AorPartNeg),
         ]],
     ),
     // 99: SFiilIyelik
@@ -1501,6 +1519,17 @@ const STATE_SPEC: [(Durum, &[&[Edge]]); STATE_COUNT] = [
     (QKopA3pl, &[&[e(A3pl, "lAr", QSon)]]),
     // 128: QSon
     (QSon, &[]),
+    // 129: NA3plPres
+    (
+        NA3plPres,
+        &[&[
+            eg(Cop, "dIr", NKop, NotKopulaYasak),
+            eg(Past, "dI", FSon, NA3plPresAfter),
+            eg(Narr, "mIş", FSon, NA3plPresAfter),
+            eg(Cond, "sA", FSon, NA3plPresAfter),
+            eg(While, "ken", NZarf, NA3plPresAfter),
+        ]],
+    ),
 ];
 
 const fn count_total_edges() -> usize {

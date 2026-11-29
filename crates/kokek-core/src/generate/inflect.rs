@@ -10,7 +10,8 @@ use crate::automaton::{
 };
 use crate::error::{KokekError, Result};
 use crate::lexicon::{
-    FiilGovde, KokRef, LexiconView, Oznitelik, Pos, PronounKind, degisik_govde, son_unlu_duser_ref,
+    ExtRootFlags, FiilGovde, KokRef, LexiconView, Oznitelik, Pos, PronounKind, degisik_govde,
+    son_unlu_duser_ref,
 };
 use crate::phonology::{Baglam, NextCharConstraint, kucult, realize_pattern, sapkasiz, unlu_mu};
 
@@ -213,22 +214,47 @@ pub(crate) fn reconstruct_stems<'a>(
     stems
 }
 
-fn stem_phon_context(kok: KokRef<'_>, stem: &ReconstructedStem<'_>) -> Option<Baglam> {
+fn stem_phon_context_for(
+    kok: KokRef<'_>,
+    stem: &ReconstructedStem<'_>,
+    pron_override: Option<&str>,
+) -> Option<Baglam> {
     use FiilGovde as F;
     let yuzey = stem.yuzey.as_ref();
-    let kaynak = if stem.degisik_zamir
+    let use_surface = stem.degisik_zamir
         || stem.bilesik_govde
-        || matches!(stem.fiil, F::Iyor | F::DeYe | F::DiYi | F::Imek) && yuzey.chars().any(unlu_mu)
-    {
+        || (matches!(stem.fiil, F::Iyor | F::DeYe | F::DiYi | F::Imek)
+            && yuzey.chars().any(unlu_mu));
+    let kaynak = if use_surface {
         yuzey
     } else {
-        kok.okunus.unwrap_or(kok.kok)
+        pron_override.or(kok.okunus).unwrap_or(kok.kok)
     };
     let mut b = Baglam::kokten(kaynak, kok.oz.ters_uyum)?;
-    if stem.unlu_ister == Some(true) || kok.okunus.is_none() {
+    if stem.unlu_ister == Some(true) || (pron_override.is_none() && kok.okunus.is_none()) {
         b.son = yuzey.chars().last().unwrap_or(b.son);
     }
+    if !use_surface && pron_override.is_none() && kok.okunus.is_none() {
+        b.son = match b.son {
+            'x' => 's',
+            'q' => 'k',
+            'w' => 'v',
+            c => c,
+        };
+    }
     Some(b)
+}
+
+#[inline]
+pub(crate) fn english_lower_sapkasiz(s: &str) -> String {
+    let lower: String = s
+        .chars()
+        .map(|c| match c {
+            'I' | 'İ' => 'i',
+            _ => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect();
+    sapkasiz(&lower)
 }
 
 #[inline]
@@ -384,39 +410,87 @@ pub(crate) fn generate_for_kok_ref(
     out: &mut Vec<String>,
     furthest: &mut Option<(usize, Durum)>,
 ) {
+    generate_for_kok_ref_with_lex(None, kok, vowel_stem, morphemes, out, furthest);
+}
+
+fn generate_for_kok_ref_with_lex(
+    lex: Option<LexiconView<'_>>,
+    kok: KokRef<'_>,
+    vowel_stem: Option<&str>,
+    morphemes: &[EkId],
+    out: &mut Vec<String>,
+    furthest: &mut Option<(usize, Durum)>,
+) {
+    use FiilGovde as F;
     let stems = reconstruct_stems(kok, vowel_stem);
     for stem in &stems {
-        let Some(b) = stem_phon_context(kok, stem) else {
+        if kok.tur == Pos::Abbreviation && stem.unlu_ister == Some(true) {
             continue;
+        }
+        let mut stem_constraint = if kok.tur == Pos::Abbreviation {
+            None
+        } else {
+            constraint_from_stem(stem.unlu_ister)
         };
-        let d0 = baslangic_ref(kok, stem.degisik_zamir, stem.bilesik_govde, stem.fiil);
-        let h0 = History::for_root(kok, stem.bilesik_govde, unlu_mu(b.son));
-        let mut ctx = GenContext {
-            kok,
-            total_morphemes: morphemes.len(),
-            buf: stem.yuzey.as_ref().to_string(),
-            out: Vec::new(),
-            furthest_consumed: 0,
-            furthest_state: d0,
-            has_furthest: false,
-        };
-        gen_dfs(
-            &mut ctx,
-            d0,
-            b,
-            h0,
-            morphemes,
-            constraint_from_stem(stem.unlu_ister),
-            0,
-            0,
-        );
-        for form in ctx.out {
-            if !out.contains(&form) {
-                out.push(form);
+        if kok.ext_flags.contains(ExtRootFlags::OPT_LAST_VOWEL_DROP) {
+            if kok.oz.yumusama {
+                if stem.unlu_ister == Some(false) {
+                    continue;
+                }
+            } else {
+                stem_constraint = Some(NextCharConstraint::RequiresVowel);
             }
         }
-        if ctx.has_furthest && furthest.is_none_or(|(best_c, _)| ctx.furthest_consumed > best_c) {
-            *furthest = Some((ctx.furthest_consumed, ctx.furthest_state));
+
+        let d0 = baslangic_ref(kok, stem.degisik_zamir, stem.bilesik_govde, stem.fiil);
+        let mut run_branch = |pron_override: Option<&str>| {
+            let Some(b) = stem_phon_context_for(kok, stem, pron_override) else {
+                return;
+            };
+            let h0 = History::for_root(kok, stem.bilesik_govde, unlu_mu(b.son));
+            let mut ctx = GenContext {
+                kok,
+                total_morphemes: morphemes.len(),
+                buf: stem.yuzey.as_ref().to_string(),
+                out: Vec::new(),
+                furthest_consumed: 0,
+                furthest_state: d0,
+                has_furthest: false,
+            };
+            gen_dfs(&mut ctx, d0, b, h0, morphemes, stem_constraint, 0, 0);
+            for form in ctx.out {
+                if !out.contains(&form) {
+                    out.push(form);
+                }
+            }
+            if ctx.has_furthest && furthest.is_none_or(|(best_c, _)| ctx.furthest_consumed > best_c)
+            {
+                *furthest = Some((ctx.furthest_consumed, ctx.furthest_state));
+            }
+        };
+
+        let yuzey = stem.yuzey.as_ref();
+        let use_surface = stem.degisik_zamir
+            || stem.bilesik_govde
+            || (matches!(stem.fiil, F::Iyor | F::DeYe | F::DiYi | F::Imek)
+                && yuzey.chars().any(unlu_mu));
+        if !use_surface
+            && kok.okunus.is_some()
+            && let (Some(lv), Some(rid)) = (lex, kok.root_id)
+        {
+            let mut any = false;
+            for (pron_idx, pron) in lv.root_pronunciations(rid).enumerate() {
+                any = true;
+                if pron_idx > 0 && morphemes.is_empty() {
+                    continue;
+                }
+                run_branch(Some(pron));
+            }
+            if !any {
+                run_branch(None);
+            }
+        } else {
+            run_branch(None);
         }
     }
 }
@@ -458,9 +532,35 @@ pub(crate) fn generate_forms(
     lex.for_each_canonical_root(&norm, |kok, vstem| {
         if kok.tur == pos {
             found_root = true;
-            generate_for_kok_ref(kok, vstem, morphemes, &mut out, &mut furthest);
+            generate_for_kok_ref_with_lex(
+                Some(lex),
+                kok,
+                vstem,
+                morphemes,
+                &mut out,
+                &mut furthest,
+            );
         }
     });
+
+    if root.contains('I') {
+        let en_norm = english_lower_sapkasiz(root);
+        if en_norm != norm {
+            lex.for_each_canonical_root(&en_norm, |kok, vstem| {
+                if kok.tur == pos && kok.ext_flags.contains(ExtRootFlags::LOCALE_EN) {
+                    found_root = true;
+                    generate_for_kok_ref_with_lex(
+                        Some(lex),
+                        kok,
+                        vstem,
+                        morphemes,
+                        &mut out,
+                        &mut furthest,
+                    );
+                }
+            });
+        }
+    }
 
     if !found_root {
         return Err(KokekError::UnknownRoot {

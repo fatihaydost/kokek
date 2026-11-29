@@ -270,7 +270,16 @@ impl Analyzer {
     pub fn analyze_with_mode(&self, word: &str, mode: AnalysisMode) -> Vec<Analysis> {
         match mode {
             AnalysisMode::Strict => self.analyze_strict(word),
-            AnalysisMode::Flexible => self.analyze_ascii(word),
+            AnalysisMode::Flexible => {
+                let lex = self.lexicon_view();
+                self.analyze_ascii(word)
+                    .into_iter()
+                    .filter(|a| {
+                        !self.is_vulgar_analysis(a)
+                            || crate::normalize::analiz_yuzeyi(lex, word, a) == word
+                    })
+                    .collect()
+            }
             AnalysisMode::Informal => self.analyze_informal(word),
         }
     }
