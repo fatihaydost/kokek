@@ -5,6 +5,18 @@ from typing import Literal, TypeAlias, final
 
 AnalysisMode: TypeAlias = Literal["strict", "flexible", "informal"]
 ApostrophePolicy: TypeAlias = Literal["auto", "always", "never"]
+MorphStyle: TypeAlias = Literal[
+    "zemberek",
+    "oflazer",
+    "oflazer94",
+    "oflazer-sak",
+    "oflazer-starlang",
+    "apertium",
+    "unimorph",
+    "leipzig",
+    "conllu",
+]
+MwtSplitMode: TypeAlias = Literal["copula-and-ki", "copula-only", "none"]
 
 SpanKind: TypeAlias = Literal["word", "number", "punctuation", "address"]
 TrSpanKind: TypeAlias = Literal["kelime", "sayi", "noktalama", "adres"]
@@ -120,6 +132,10 @@ class Analysis:
         """Canonical UD v2 feature string (e.g. 'Case=Abl|Number=Plur|Number[psor]=Plur|Person=3|Person[psor]=1' or '_')."""
         ...
 
+    def format(self, style: MorphStyle = "zemberek") -> str:
+        """Formats this analysis in the target Turkish NLP notation ('zemberek', 'oflazer', 'oflazer94', 'oflazer-sak', 'oflazer-starlang', 'apertium', 'unimorph', 'leipzig')."""
+        ...
+
     def __repr__(self) -> str: ...
 
 Analiz: TypeAlias = Analysis
@@ -203,6 +219,76 @@ class Suggestion:
     def __repr__(self) -> str: ...
 
 Oneri: TypeAlias = Suggestion
+
+@final
+class ConlluMwtSpan:
+    """Multi-Word Token (`start-end`) range header in Universal Dependencies v2 CoNLL-U format."""
+
+    @property
+    def start(self) -> int: ...
+    @property
+    def end(self) -> int: ...
+    @property
+    def form(self) -> str: ...
+    @property
+    def misc(self) -> str | None: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+
+@final
+class ConlluToken:
+    """Single syntactic word row (`1..=N`) in 10-column Universal Dependencies v2 CoNLL-U format."""
+
+    @property
+    def id(self) -> int: ...
+    @property
+    def form(self) -> str: ...
+    @property
+    def lemma(self) -> str: ...
+    @property
+    def upos(self) -> str: ...
+    @property
+    def xpos(self) -> str: ...
+    @property
+    def feats(self) -> dict[str, str]: ...
+    @property
+    def feats_str(self) -> str: ...
+    @property
+    def head(self) -> int | None: ...
+    @property
+    def deprel(self) -> str | None: ...
+    @property
+    def deps(self) -> str | None: ...
+    @property
+    def misc(self) -> str | None: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+
+@final
+class ConlluSentence:
+    """Lossless Universal Dependencies v2 CoNLL-U sentence record."""
+
+    @property
+    def sent_id(self) -> str | None: ...
+    @property
+    def text(self) -> str: ...
+    @property
+    def comments(self) -> list[str]: ...
+    @property
+    def mwt_spans(self) -> list[ConlluMwtSpan]: ...
+    @property
+    def tokens(self) -> list[ConlluToken]: ...
+    def to_conllu(self) -> str: ...
+    @staticmethod
+    def parse_all(input: str) -> list[ConlluSentence]: ...
+    def with_dependencies(
+        self,
+        heads: Sequence[int],
+        deprels: Sequence[str],
+    ) -> ConlluSentence: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __str__(self) -> str: ...
+    def __repr__(self) -> str: ...
 
 @final
 class Analyzer:
@@ -290,6 +376,22 @@ class Analyzer:
         flexible: bool | None = None,
         mode: AnalysisMode | None = None,
     ) -> list[list[list[Token]]]: ...
+
+    def to_conllu(
+        self,
+        text: str,
+        mwt: MwtSplitMode = "copula-and-ki",
+        *,
+        mode: AnalysisMode | None = None,
+    ) -> str: ...
+
+    def to_conllu_sentences(
+        self,
+        text: str,
+        mwt: MwtSplitMode = "copula-and-ki",
+        *,
+        mode: AnalysisMode | None = None,
+    ) -> list[ConlluSentence]: ...
 
     def root(
         self,

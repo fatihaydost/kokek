@@ -110,21 +110,21 @@ def test_sayi_adres_ve_noktalama_turleri():
 
 
 def test_ozel_sozluk_ve_ascii_esnek_kip():
-    assert c.cozumle("Togg") == []
     assert c.cozumle("Labra") == []
-    assert c.cozumle("finteklerin") == []
+    assert c.cozumle("Herdr") == []
+    assert c.cozumle("çörçilokların") == []
 
     ozel = kokek.Cozumleyici(
-        sozluk="Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\nlogla [P:Verb]"
+        sozluk="Labra [P:Prop]\nHerdr [P:Prop]\nçörçilok\nkökekle [P:Verb]"
     )
     assert ozel.kok_sayisi == c.kok_sayisi + 4
-    assert any(a.bolutleme == "trendyol+dan" for a in ozel.cozumle("Trendyol'dan"))
-    assert any(a.kok == "togg" and a.tur == "Ozel" for a in ozel.cozumle("Togg"))
+    assert any(a.bolutleme == "labra+dan" for a in ozel.cozumle("Labra'dan"))
+    assert any(a.kok == "herdr" and a.tur == "Ozel" for a in ozel.cozumle("Herdr"))
     assert any(a.kok == "labra" and a.tur == "Ozel" for a in ozel.cozumle("Labra"))
-    assert any(a.bolutleme == "fintek+i" for a in ozel.cozumle("finteği"))
-    assert any(a.bolutleme == "logla+dı+k" for a in ozel.cozumle("logladık"))
+    assert any(a.bolutleme == "çörçilok+u" for a in ozel.cozumle("çörçiloğu"))
+    assert any(a.bolutleme == "kökekle+di+k" for a in ozel.cozumle("kökekledik"))
 
-    eklenen = ozel.sozluk_ekle("şirketdaş\nfintek")
+    eklenen = ozel.sozluk_ekle("şirketdaş\nçörçilok")
     assert eklenen == 1
     assert any(
         a.bolutleme == "şirketdaş+lar+ımız"
@@ -236,6 +236,9 @@ def test_pep561_tip_bildirimleri():
 
     assert {
         "Analysis",
+        "ConlluMwtSpan",
+        "ConlluSentence",
+        "ConlluToken",
         "Span",
         "Suggestion",
         "Token",
@@ -259,6 +262,9 @@ def test_pep561_tip_bildirimleri():
     assert "syllabify" in kokek.__all__
     assert "Suggestion" in kokek.__all__
     assert "Oneri" in kokek.__all__
+    assert "ConlluSentence" in kokek.__all__
+    assert "ConlluToken" in kokek.__all__
+    assert "ConlluMwtSpan" in kokek.__all__
 
     oneri_sinif = next(
         d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Suggestion"
@@ -281,6 +287,7 @@ def test_pep561_tip_bildirimleri():
         "segmentation",
         "ud_feats",
         "ud_feats_str",
+        "format",
         "kok",
         "govde",
         "sozluk",
@@ -305,6 +312,8 @@ def test_pep561_tip_bildirimleri():
         "analyze_batch",
         "analyze_text",
         "analyze_text_batch",
+        "to_conllu",
+        "to_conllu_sentences",
         "root",
         "stem",
         "search_roots",
@@ -341,9 +350,9 @@ def test_ingilizce_birincil_api_ve_govde_kipi():
     assert kokek.Kelime is kokek.Token
     assert kokek.Parca is kokek.Span
 
-    analyzer = kokek.Analyzer(dictionary="Labra [P:Prop]\nlogla [P:Verb]")
+    analyzer = kokek.Analyzer(dictionary="Labra [P:Prop]\nkökekle [P:Verb]")
     assert analyzer.root_count == analyzer.kok_sayisi == c.root_count + 2
-    assert analyzer.add_dictionary("fintek") == 1
+    assert analyzer.add_dictionary("çörçilok") == 1
 
     spans = kokek.tokenize("1. Dünya Savaşı bitti. Yeni dönem başladı.")
     assert kokek.sentences("1. Dünya Savaşı bitti. Yeni dönem başladı.") == [
@@ -597,13 +606,13 @@ def test_v03_generate_attach_helpers_mode_and_reset():
     assert "Öğrenciler" in restored and "ışıkta" in restored
 
     # O(1) dictionary overlay reset
-    custom = kokek.Analyzer(dictionary="fintek\nLabra [P:Prop]")
+    custom = kokek.Analyzer(dictionary="çörçilok\nLabra [P:Prop]")
     base_count = strict.root_count
     assert custom.root_count == base_count + 2
-    assert custom.analyze("finteği") != []
+    assert custom.analyze("çörçiloğu") != []
     custom.reset_dictionary()
     assert custom.root_count == base_count
-    assert custom.analyze("finteği") == []
+    assert custom.analyze("çörçiloğu") == []
 
 
 def test_v03_error_mapping_value_errors():
@@ -749,11 +758,11 @@ def test_v03_suggest():
     assert c.suggest("...") == []
 
     # Custom overlay dictionary suggestions
-    ozel = kokek.Analyzer(dictionary="Togg [P:Prop]\nfintek")
-    assert ozel.suggest("Togg")[0].distance == 0.0
-    assert ozel.suggest("Toggg")[0].word == "Togg"
-    assert ozel.suggest("fintke")[0].word == "fintek"
-    assert ozel.suggest("finteklrden")[0].word == "finteklerden"
+    ozel = kokek.Analyzer(dictionary="Labra [P:Prop]\nçörçilok")
+    assert ozel.suggest("Labra")[0].distance == 0.0
+    assert ozel.suggest("Labraa")[0].word == "Labra"
+    assert ozel.suggest("çörçilk")[0].word == "çörçilok"
+    assert ozel.suggest("çörçiloklrdan")[0].word == "çörçiloklardan"
 
     # Multithreaded GIL-release safety
     results: list[tuple[str, str]] = []
@@ -771,3 +780,140 @@ def test_v03_suggest():
     for t in threads:
         t.join()
     assert results == [("kitap", "gözlüğüm")] * 8
+
+
+def test_v04_analysis_format_styles() -> None:
+    kitap = next(a for a in c.analyze("kitaplarımızdan") if a.root == "kitap" and a.pos == "Noun")
+    assert kitap.format() == "[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl"
+    assert kitap.format("zemberek") == "[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl"
+    assert kitap.format("oflazer") == "kitap+Noun+A3pl+P1pl+Abl"
+    assert kitap.format("oflazer94") == "kitap+Noun+A3pl+P1pl+Abl"
+    assert kitap.format("oflazer-sak") == "kitap+Noun+A3pl+P1pl+Abl"
+    assert kitap.format("oflazer-starlang") == "kitap+NOUN+A3PL+P1PL+ABL"
+    assert kitap.format("apertium") == "kitap<n><pl><px1pl><abl>"
+    assert kitap.format("unimorph") == "kitap\tkitaplarımızdan\tN;ABL;PL;PSS1P"
+    assert kitap.format("leipzig") == "kitap-lar-ımız-dan\tkitap-PL-POSS.1PL-ABL"
+
+    gelm = next(a for a in c.analyze("gelmeyecekmiş") if a.root == "gel" and a.pos == "Verb")
+    assert gelm.format("oflazer") == "gel+Verb+Neg+Fut^DB+Verb+Zero+Narr+A3sg"
+    assert gelm.format("oflazer-sak") == "gel+Verb+Neg+Fut+Narr+A3sg"
+
+    # Surface casing preservation across analyze, analyze_batch, and analyze_text
+    openai1 = next(a for a in c.analyze("OpenAI'nin") if a.pos == "ProperNoun")
+    openai2 = next(a for a in c.analyze("OpenAI'ın") if a.pos == "ProperNoun")
+    assert openai1.format("oflazer") == "OpenAI+Noun+Prop+A3sg+Pnon+Gen"
+    assert openai2.format("oflazer") == "OpenAI+Noun+Prop+A3sg+Pnon+Gen"
+
+    tbmm = next(a for a in c.analyze_batch(["TBMM'de"])[0] if a.pos == "Abbreviation")
+    assert tbmm.format("oflazer") == "TBMM+Noun+Prop+A3sg+Pnon+Loc"
+
+    tok_ankara = c.analyze_text("Ankara'ya geldi.")[0][0]
+    assert tok_ankara.analysis is not None
+    assert tok_ankara.analysis.format("oflazer") == "Ankara+Noun+Prop+A3sg+Pnon+Dat"
+
+    # Invalid style -> ValueError
+    for bad_style in ("bogus", "", "xml"):
+        try:
+            kitap.format(bad_style)  # type: ignore[arg-type]
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for style={bad_style!r}")
+
+
+def test_v04_conllu_and_sentences_dataclasses() -> None:
+    raw_conllu = c.to_conllu("Evdeki kitaplar başlıyorlarmış.")
+    assert "# sent_id = 1\n" in raw_conllu
+    assert "# text = Evdeki kitaplar başlıyorlarmış.\n" in raw_conllu
+    assert "1-2\tEvdeki\t" in raw_conllu
+    assert "4-5\tbaşlıyorlarmış\t" in raw_conllu
+
+    sents = c.to_conllu_sentences("Evdeki kitaplar başlıyorlarmış.")
+    assert len(sents) == 1
+    s0 = sents[0]
+    assert isinstance(s0, kokek.ConlluSentence)
+    assert s0.sent_id == "1"
+    assert s0.text == "Evdeki kitaplar başlıyorlarmış."
+    assert s0.comments == []
+    assert s0.to_conllu() == raw_conllu
+
+    assert len(s0.mwt_spans) == 2
+    mwt0 = s0.mwt_spans[0]
+    assert isinstance(mwt0, kokek.ConlluMwtSpan)
+    assert mwt0.start == 1 and mwt0.end == 2
+    assert mwt0.form == "Evdeki"
+    assert mwt0.misc is None
+
+    assert [t.id for t in s0.tokens] == [1, 2, 3, 4, 5, 6]
+    assert [t.form for t in s0.tokens] == ["Evde", "ki", "kitaplar", "başlıyorlar", "mış", "."]
+    t0 = s0.tokens[0]
+    assert isinstance(t0, kokek.ConlluToken)
+    assert t0.lemma == "ev"
+    assert t0.upos == "NOUN"
+    assert t0.xpos != ""
+    assert t0.feats.get("Case") == "Loc"
+    assert "Case=Loc" in t0.feats_str
+    assert t0.head is None
+    assert t0.deprel is None
+    assert t0.deps is None
+    assert s0.tokens[-2].misc == "SpaceAfter=No" or s0.mwt_spans[-1].misc == "SpaceAfter=No"
+
+    # MWT split modes ("copula-only", "none")
+    sents_cop = c.to_conllu_sentences("Evdeki kitaplar başlıyorlarmış.", mwt="copula-only")
+    assert len(sents_cop[0].mwt_spans) == 1
+    assert sents_cop[0].mwt_spans[0].form == "başlıyorlarmış"
+
+    sents_none = c.to_conllu_sentences("Evdeki kitaplar başlıyorlarmış.", "none")
+    assert sents_none[0].mwt_spans == []
+    assert [t.form for t in sents_none[0].tokens] == [
+        "Evdeki",
+        "kitaplar",
+        "başlıyorlarmış",
+        ".",
+    ]
+
+    # Round-trip parse_all preserving comments, deps, arbitrary feats, and with_dependencies
+    fixture = (
+        "# newdoc id = doc-1\n"
+        "# sent_id = s42\n"
+        "# text = Geldi.\n"
+        "1\tGeldi\tgel\tVERB\tVerb\tAspect=Perf|Number=Sing|Person=3|Polarity=Pos|Polite=Infm|Tense=Past\t0\troot\t0:root\tSpaceAfter=No\n"
+        "2\t.\t.\tPUNCT\tPunc\t_\t1\tpunct\t1:punct\t_\n\n"
+    )
+    parsed = kokek.ConlluSentence.parse_all(fixture)
+    assert len(parsed) == 1
+    ps = parsed[0]
+    assert ps.comments == ["# newdoc id = doc-1"]
+    assert ps.sent_id == "s42"
+    assert ps.tokens[0].feats["Polite"] == "Infm"
+    assert ps.tokens[0].head == 0
+    assert ps.tokens[0].deprel == "root"
+    assert ps.tokens[0].deps == "0:root"
+    assert ps.tokens[0].misc == "SpaceAfter=No"
+    assert kokek.ConlluSentence.parse_all(ps.to_conllu()) == [ps]
+
+    attached = sents_none[0].with_dependencies([2, 3, 0, 3], ["amod", "nsubj", "root", "punct"])
+    assert [t.head for t in attached.tokens] == [2, 3, 0, 3]
+    assert [t.deprel for t in attached.tokens] == ["amod", "nsubj", "root", "punct"]
+
+    # Degenerate inputs (empty, punctuation, emoji/URL)
+    assert c.to_conllu("") == ""
+    assert c.to_conllu_sentences("") == []
+    deg = c.to_conllu_sentences("https://a.tr 🚀")
+    assert len(deg) == 1 and [t.id for t in deg[0].tokens] == [1, 2]
+
+    # Invalid mwt / malformed CoNLL-U / mismatched dependencies -> ValueError
+    for bad_fn in (
+        lambda: c.to_conllu("Evdeki.", mwt="bogus"),  # type: ignore[arg-type]
+        lambda: c.to_conllu_sentences("Evdeki.", mwt=""),  # type: ignore[arg-type]
+        lambda: kokek.ConlluSentence.parse_all("1\tbad\trow\n"),
+        lambda: sents_none[0].with_dependencies([0], ["root"]),
+    ):
+        try:
+            bad_fn()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected ValueError")
+
+

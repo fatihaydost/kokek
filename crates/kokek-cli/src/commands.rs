@@ -6,11 +6,12 @@ use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
 
 use kokek_core::{
-    Analysis, AnalysisMode, Analyzer, ApostrophePolicy, KokekError, MorphemeId, Pos, PronounKind,
-    SpanKind, SuffixSpec, fallback_root, sentence_spans,
+    Analysis, AnalysisMode, Analyzer, ApostrophePolicy, KokekError, MorphemeId, MwtSplitMode,
+    OutputFormat as MorphFormat, Pos, PronounKind, SpanKind, SuffixSpec, fallback_root,
+    sentence_spans,
 };
 
-use crate::args::{Command, OutputFormat, ParsedPos, help_text, version_string};
+use crate::args::{AnalyzeFormat, Command, OutputFormat, ParsedPos, help_text, version_string};
 use crate::inspect::run_inspect;
 use crate::json::{
     push_analyses, push_analysis, push_json_opt_str, push_json_str, push_strings, push_suggestions,
@@ -24,15 +25,19 @@ pub(crate) fn execute(cmd: Command, out: &mut Out<'_>) -> Result<(), CliError> {
         Command::Analyze {
             mode,
             format,
+            style,
+            mwt,
             dicts,
             word_mode,
             text,
         } => {
             let analyzer = build_analyzer(mode, &dicts)?;
-            if word_mode {
-                run_analyze_word(&analyzer, format, &text, out)
+            if format == AnalyzeFormat::Conllu {
+                run_analyze_conllu(&analyzer, mwt, &text, out)
+            } else if word_mode {
+                run_analyze_word(&analyzer, format, style, &text, out)
             } else {
-                run_analyze_text(&analyzer, format, &text, out)
+                run_analyze_text(&analyzer, format, style, &text, out)
             }
         }
         Command::Stem {
@@ -146,10 +151,38 @@ fn format_pos_label(a: &Analysis) -> String {
     }
 }
 
+fn format_morph_cell(
+    a: &Analysis,
+    surface: &str,
+    style: Option<MorphFormat>,
+    tsv_safe: bool,
+) -> String {
+    match style {
+        Some(fmt) => {
+            let raw = a.format_as(surface, fmt);
+            if tsv_safe && raw.contains(['\t', '\n', '\r']) {
+                raw.chars()
+                    .map(|c| {
+                        if matches!(c, '\t' | '\n' | '\r') {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            } else {
+                raw
+            }
+        }
+        None => a.segmentation(),
+    }
+}
+
 fn write_tsv_analysis_row(
     buf: &mut String,
     text: &str,
     analysis: Option<&Analysis>,
+    style: Option<MorphFormat>,
     #[cfg(feature = "ud")] lemma: Option<&str>,
     #[cfg(feature = "ud")] upos: Option<&str>,
 ) {
@@ -164,7 +197,7 @@ fn write_tsv_analysis_row(
                 a.stem(),
                 a.pos.as_str(),
                 a.derived_pos().as_str(),
-                a.segmentation(),
+                format_morph_cell(a, text, style, true),
                 a.to_ud_feats(),
             );
         }
@@ -187,6 +220,7 @@ fn write_text_analysis_row(
     text: &str,
     kind: Option<SpanKind>,
     analysis: Option<&Analysis>,
+    style: Option<MorphFormat>,
     #[cfg(feature = "ud")] lemma: Option<&str>,
     #[cfg(feature = "ud")] upos: Option<&str>,
 ) {
@@ -195,7 +229,7 @@ fn write_text_analysis_row(
             let _ = write!(
                 buf,
                 "{text}\t{}\t[{}]\troot={}\tstem={}\t{}",
-                a.segmentation(),
+                format_morph_cell(a, text, style, false),
                 format_pos_label(a),
                 a.root,
                 a.stem(),
@@ -223,18 +257,59 @@ fn write_text_analysis_row(
     buf.push('\n');
 }
 
+fn run_analyze_conllu(
+    analyzer: &Analyzer,
+    mwt: MwtSplitMode,
+    text: &[String],
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    if is_stdin_input(text) {
+        let mut buf = String::with_capacity(512);
+        let mut sent_counter = 0usize;
+        let mut emitted_any = false;
+        for_each_stdin_line(|line| {
+            let sentences = analyzer.to_conllu_sentences(line, mwt);
+            if sentences.is_empty() {
+                return Ok(());
+            }
+            buf.clear();
+            for mut s in sentences {
+                sent_counter += 1;
+                s.sent_id = Some(sent_counter.to_string());
+                if emitted_any {
+                    buf.push('\n');
+                }
+                let _ = s.write_conllu(&mut buf);
+                emitted_any = true;
+            }
+            out.write_str(&buf)?;
+            out.flush()
+        })
+    } else {
+        let joined = text.join(" ");
+        let rendered = analyzer.format_conllu(&joined, mwt);
+        if rendered.is_empty() {
+            Ok(())
+        } else {
+            out.write_str(&rendered)
+        }
+    }
+}
+
 fn emit_analyzed_text(
     analyzer: &Analyzer,
-    format: OutputFormat,
+    format: AnalyzeFormat,
+    style: Option<MorphFormat>,
     input: &str,
     buf: &mut String,
     out: &mut Out<'_>,
 ) -> Result<(), CliError> {
     buf.clear();
     let sentence_list = sentence_spans(input);
+    let json_style = style.unwrap_or(MorphFormat::ZemberekDefault);
 
     match format {
-        OutputFormat::Json => {
+        AnalyzeFormat::Json => {
             buf.push_str("{\"sentences\":[");
             for (si, (sentence, spans)) in sentence_list.into_iter().enumerate() {
                 if si > 0 {
@@ -273,7 +348,7 @@ fn emit_analyzed_text(
                             span.kind.as_str()
                         );
                         match chosen {
-                            Some(a) => push_analysis(buf, a),
+                            Some(a) => push_analysis(buf, a, span.text, json_style),
                             None => buf.push_str("null"),
                         }
                         buf.push_str(",\"fallback_root\":");
@@ -316,7 +391,7 @@ fn emit_analyzed_text(
                             span.kind.as_str()
                         );
                         match chosen {
-                            Some(a) => push_analysis(buf, a),
+                            Some(a) => push_analysis(buf, a, span.text, json_style),
                             None => buf.push_str("null"),
                         }
                         buf.push_str(",\"fallback_root\":");
@@ -330,7 +405,7 @@ fn emit_analyzed_text(
             buf.push_str("]}\n");
             out.write_str(buf)
         }
-        OutputFormat::Text | OutputFormat::Tsv => {
+        AnalyzeFormat::Text | AnalyzeFormat::Tsv | AnalyzeFormat::Conllu => {
             for (_sentence, spans) in sentence_list {
                 let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
 
@@ -347,20 +422,21 @@ fn emit_analyzed_text(
                         let lemma = reading.lemma.as_ref().map(|l| l.root.as_str());
                         let upos = Some(reading.upos.as_str());
                         match format {
-                            OutputFormat::Tsv => {
-                                write_tsv_analysis_row(buf, span.text, chosen, lemma, upos);
+                            AnalyzeFormat::Tsv => {
+                                write_tsv_analysis_row(buf, span.text, chosen, style, lemma, upos);
                             }
-                            OutputFormat::Text => {
+                            AnalyzeFormat::Text => {
                                 write_text_analysis_row(
                                     buf,
                                     span.text,
                                     Some(span.kind),
                                     chosen,
+                                    style,
                                     lemma,
                                     upos,
                                 );
                             }
-                            OutputFormat::Json => {}
+                            AnalyzeFormat::Json | AnalyzeFormat::Conllu => {}
                         }
                     }
                 }
@@ -376,13 +452,19 @@ fn emit_analyzed_text(
                             None
                         };
                         match format {
-                            OutputFormat::Tsv => {
-                                write_tsv_analysis_row(buf, span.text, chosen);
+                            AnalyzeFormat::Tsv => {
+                                write_tsv_analysis_row(buf, span.text, chosen, style);
                             }
-                            OutputFormat::Text => {
-                                write_text_analysis_row(buf, span.text, Some(span.kind), chosen);
+                            AnalyzeFormat::Text => {
+                                write_text_analysis_row(
+                                    buf,
+                                    span.text,
+                                    Some(span.kind),
+                                    chosen,
+                                    style,
+                                );
                             }
-                            OutputFormat::Json => {}
+                            AnalyzeFormat::Json | AnalyzeFormat::Conllu => {}
                         }
                     }
                 }
@@ -394,25 +476,27 @@ fn emit_analyzed_text(
 
 fn run_analyze_text(
     analyzer: &Analyzer,
-    format: OutputFormat,
+    format: AnalyzeFormat,
+    style: Option<MorphFormat>,
     text: &[String],
     out: &mut Out<'_>,
 ) -> Result<(), CliError> {
     let mut buf = String::with_capacity(512);
     if is_stdin_input(text) {
         for_each_stdin_line(|line| {
-            emit_analyzed_text(analyzer, format, line, &mut buf, out)?;
+            emit_analyzed_text(analyzer, format, style, line, &mut buf, out)?;
             out.flush()
         })
     } else {
         let joined = text.join(" ");
-        emit_analyzed_text(analyzer, format, &joined, &mut buf, out)
+        emit_analyzed_text(analyzer, format, style, &joined, &mut buf, out)
     }
 }
 
 fn emit_word_analyses_non_json(
     analyzer: &Analyzer,
-    format: OutputFormat,
+    format: AnalyzeFormat,
+    style: Option<MorphFormat>,
     word: &str,
     buf: &mut String,
     out: &mut Out<'_>,
@@ -421,80 +505,82 @@ fn emit_word_analyses_non_json(
     let parses = analyzer.analyze(word);
     if parses.is_empty() {
         match format {
-            OutputFormat::Tsv => {
+            AnalyzeFormat::Tsv => {
                 #[cfg(feature = "ud")]
-                write_tsv_analysis_row(buf, word, None, None, None);
+                write_tsv_analysis_row(buf, word, None, style, None, None);
                 #[cfg(not(feature = "ud"))]
-                write_tsv_analysis_row(buf, word, None);
+                write_tsv_analysis_row(buf, word, None, style);
             }
-            OutputFormat::Text => {
+            AnalyzeFormat::Text => {
                 #[cfg(feature = "ud")]
-                write_text_analysis_row(buf, word, None, None, None, None);
+                write_text_analysis_row(buf, word, None, None, style, None, None);
                 #[cfg(not(feature = "ud"))]
-                write_text_analysis_row(buf, word, None, None);
+                write_text_analysis_row(buf, word, None, None, style);
             }
-            OutputFormat::Json => {}
+            AnalyzeFormat::Json | AnalyzeFormat::Conllu => {}
         }
     } else {
         for a in &parses {
             match format {
-                OutputFormat::Tsv => {
+                AnalyzeFormat::Tsv => {
                     #[cfg(feature = "ud")]
-                    write_tsv_analysis_row(buf, word, Some(a), None, None);
+                    write_tsv_analysis_row(buf, word, Some(a), style, None, None);
                     #[cfg(not(feature = "ud"))]
-                    write_tsv_analysis_row(buf, word, Some(a));
+                    write_tsv_analysis_row(buf, word, Some(a), style);
                 }
-                OutputFormat::Text => {
+                AnalyzeFormat::Text => {
                     #[cfg(feature = "ud")]
-                    write_text_analysis_row(buf, word, None, Some(a), None, None);
+                    write_text_analysis_row(buf, word, None, Some(a), style, None, None);
                     #[cfg(not(feature = "ud"))]
-                    write_text_analysis_row(buf, word, None, Some(a));
+                    write_text_analysis_row(buf, word, None, Some(a), style);
                 }
-                OutputFormat::Json => {}
+                AnalyzeFormat::Json | AnalyzeFormat::Conllu => {}
             }
         }
     }
     out.write_str(buf)
 }
 
-fn push_word_analyses_json(buf: &mut String, word: &str, parses: &[Analysis]) {
+fn push_word_analyses_json(buf: &mut String, word: &str, parses: &[Analysis], style: MorphFormat) {
     buf.push_str("{\"word\":");
     push_json_str(buf, word);
     buf.push_str(",\"analyses\":");
-    push_analyses(buf, parses);
+    push_analyses(buf, parses, word, style);
     buf.push('}');
 }
 
 fn run_analyze_word(
     analyzer: &Analyzer,
-    format: OutputFormat,
+    format: AnalyzeFormat,
+    style: Option<MorphFormat>,
     args: &[String],
     out: &mut Out<'_>,
 ) -> Result<(), CliError> {
     let mut buf = String::with_capacity(512);
+    let json_style = style.unwrap_or(MorphFormat::ZemberekDefault);
     if is_stdin_input(args) {
         for_each_stdin_line(|line| {
             for word in line.split_whitespace() {
-                if format == OutputFormat::Json {
+                if format == AnalyzeFormat::Json {
                     buf.clear();
                     let parses = analyzer.analyze(word);
-                    push_word_analyses_json(&mut buf, word, &parses);
+                    push_word_analyses_json(&mut buf, word, &parses, json_style);
                     buf.push('\n');
                     out.write_str(&buf)?;
                 } else {
-                    emit_word_analyses_non_json(analyzer, format, word, &mut buf, out)?;
+                    emit_word_analyses_non_json(analyzer, format, style, word, &mut buf, out)?;
                 }
             }
             out.flush()
         })
     } else {
         let words: Vec<&str> = args.iter().flat_map(|s| s.split_whitespace()).collect();
-        if format == OutputFormat::Json {
+        if format == AnalyzeFormat::Json {
             buf.clear();
             if words.len() == 1 {
                 let w = words[0];
                 let parses = analyzer.analyze(w);
-                push_word_analyses_json(&mut buf, w, &parses);
+                push_word_analyses_json(&mut buf, w, &parses, json_style);
             } else {
                 buf.push('[');
                 for (idx, w) in words.iter().enumerate() {
@@ -502,7 +588,7 @@ fn run_analyze_word(
                         buf.push(',');
                     }
                     let parses = analyzer.analyze(w);
-                    push_word_analyses_json(&mut buf, w, &parses);
+                    push_word_analyses_json(&mut buf, w, &parses, json_style);
                 }
                 buf.push(']');
             }
@@ -510,7 +596,7 @@ fn run_analyze_word(
             out.write_str(&buf)
         } else {
             for w in words {
-                emit_word_analyses_non_json(analyzer, format, w, &mut buf, out)?;
+                emit_word_analyses_non_json(analyzer, format, style, w, &mut buf, out)?;
             }
             Ok(())
         }

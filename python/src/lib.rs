@@ -9,7 +9,9 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use kokek_cekirdek::{
     Analysis as CoreAnalysis, AnalysisMode, Analyzer as CoreAnalyzer, AnalyzerBuilder,
-    ApostrophePolicy, ByteCharCursor, KokekError, MorphemeId, Pos, PronounKind, SpanKind,
+    ApostrophePolicy, ByteCharCursor, ConlluMwtSpan as CoreConlluMwtSpan,
+    ConlluSentence as CoreConlluSentence, ConlluToken as CoreConlluToken, KokekError, MorphemeId,
+    MwtSplitMode, OflazerDialect, OutputFormat as CoreOutputFormat, Pos, PronounKind, SpanKind,
     SuffixSpec, Suggestion as CoreSuggestion, UdFeats, fallback_root as core_fallback_root,
     sentences as core_sentences, syllabify as core_syllabify,
     syllabify_strict as core_syllabify_strict, tokenize as core_tokenize,
@@ -23,6 +25,7 @@ fn to_py_err(err: KokekError) -> PyErr {
         KokekError::UnknownRoot { .. }
         | KokekError::InvalidMorphemeSequence { .. }
         | KokekError::InvalidDictionaryLine { .. }
+        | KokekError::InvalidLayout { .. }
         | KokekError::InputTooLong { .. } => PyValueError::new_err(err.to_string()),
         KokekError::Io(io_err) => PyIOError::new_err(io_err.to_string()),
         other => PyRuntimeError::new_err(other.to_string()),
@@ -81,6 +84,34 @@ fn parse_apostrophe(policy: &str) -> PyResult<ApostrophePolicy> {
         "never" => Ok(ApostrophePolicy::Never),
         _ => Err(PyValueError::new_err(format!(
             "invalid apostrophe policy {policy:?}: expected 'auto', 'always', or 'never'"
+        ))),
+    }
+}
+
+fn parse_style(style: &str) -> PyResult<CoreOutputFormat> {
+    match style.to_ascii_lowercase().as_str() {
+        "zemberek" => Ok(CoreOutputFormat::ZemberekDefault),
+        "oflazer" => Ok(CoreOutputFormat::Oflazer(OflazerDialect::MetuSabanci)),
+        "oflazer94" => Ok(CoreOutputFormat::Oflazer(OflazerDialect::Oflazer94)),
+        "oflazer-sak" => Ok(CoreOutputFormat::Oflazer(OflazerDialect::Sak2008)),
+        "oflazer-starlang" => Ok(CoreOutputFormat::Oflazer(OflazerDialect::StarlangUpper)),
+        "apertium" => Ok(CoreOutputFormat::Apertium),
+        "unimorph" => Ok(CoreOutputFormat::UniMorph),
+        "leipzig" => Ok(CoreOutputFormat::Leipzig),
+        "conllu" => Ok(CoreOutputFormat::Conllu(MwtSplitMode::CopulaAndKi)),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid style {style:?}: expected 'zemberek', 'oflazer', 'oflazer94', 'oflazer-sak', 'oflazer-starlang', 'apertium', 'unimorph', or 'leipzig'"
+        ))),
+    }
+}
+
+fn parse_mwt(mwt: &str) -> PyResult<MwtSplitMode> {
+    match mwt.to_ascii_lowercase().as_str() {
+        "copula-and-ki" => Ok(MwtSplitMode::CopulaAndKi),
+        "copula-only" => Ok(MwtSplitMode::CopulaOnly),
+        "none" => Ok(MwtSplitMode::None),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid mwt mode {mwt:?}: expected 'copula-and-ki', 'copula-only', or 'none'"
         ))),
     }
 }
@@ -231,6 +262,8 @@ macro_rules! py_tr_methods {
 #[pyclass(frozen, module = "kokek")]
 #[derive(Clone)]
 struct Analysis {
+    core: CoreAnalysis,
+    surface: String,
     #[pyo3(get)]
     root: String,
     #[pyo3(get)]
@@ -271,6 +304,12 @@ py_tr_methods! {
                 Ok(dict)
             }
 
+            #[pyo3(signature = (style = "zemberek"))]
+            fn format(&self, style: &str) -> PyResult<String> {
+                let fmt = parse_style(style)?;
+                Ok(self.core.format_as(&self.surface, fmt))
+            }
+
             fn __repr__(&self) -> String {
                 if self.derived_pos == self.pos {
                     format!("Analysis({}, {})", self.segmentation, self.pos.as_str())
@@ -287,13 +326,16 @@ py_tr_methods! {
     }
 }
 
-impl From<CoreAnalysis> for Analysis {
-    fn from(a: CoreAnalysis) -> Self {
+impl Analysis {
+    fn from_core(a: CoreAnalysis, surface: &str) -> Self {
         let stem = a.stem();
         let derived_pos = a.derived_pos();
         let segmentation = a.segmentation();
         let ud_feats = a.to_ud_feats();
+        let core = a.clone();
         Self {
+            core,
+            surface: surface.to_string(),
             segmentation,
             stem,
             pos: a.pos,
@@ -419,6 +461,210 @@ impl From<CoreSuggestion> for Suggestion {
             word: s.word,
             distance: s.distance,
         }
+    }
+}
+
+#[pyclass(frozen, eq, module = "kokek")]
+#[derive(Clone, PartialEq, Eq)]
+struct ConlluMwtSpan(CoreConlluMwtSpan);
+
+#[pymethods]
+impl ConlluMwtSpan {
+    #[getter]
+    fn start(&self) -> u32 {
+        self.0.start
+    }
+
+    #[getter]
+    fn end(&self) -> u32 {
+        self.0.end
+    }
+
+    #[getter]
+    fn form(&self) -> &str {
+        &self.0.form
+    }
+
+    #[getter]
+    fn misc(&self) -> Option<&str> {
+        self.0.misc.as_deref()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ConlluMwtSpan({}-{}, {:?}, misc={:?})",
+            self.0.start, self.0.end, self.0.form, self.0.misc
+        )
+    }
+}
+
+impl From<CoreConlluMwtSpan> for ConlluMwtSpan {
+    fn from(s: CoreConlluMwtSpan) -> Self {
+        Self(s)
+    }
+}
+
+#[pyclass(frozen, eq, module = "kokek")]
+#[derive(Clone, PartialEq, Eq)]
+struct ConlluToken(CoreConlluToken);
+
+#[pymethods]
+impl ConlluToken {
+    #[getter]
+    fn id(&self) -> u32 {
+        self.0.id
+    }
+
+    #[getter]
+    fn form(&self) -> &str {
+        &self.0.form
+    }
+
+    #[getter]
+    fn lemma(&self) -> &str {
+        &self.0.lemma
+    }
+
+    #[getter]
+    fn upos(&self) -> &'static str {
+        self.0.upos.as_str()
+    }
+
+    #[getter]
+    fn xpos(&self) -> &str {
+        &self.0.xpos
+    }
+
+    #[getter]
+    fn feats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        for (k, v) in self.0.feats.pairs() {
+            dict.set_item(k, v)?;
+        }
+        Ok(dict)
+    }
+
+    #[getter]
+    fn feats_str(&self) -> String {
+        self.0.feats.to_string()
+    }
+
+    #[getter]
+    fn head(&self) -> Option<u32> {
+        self.0.head
+    }
+
+    #[getter]
+    fn deprel(&self) -> Option<&str> {
+        self.0.deprel.as_deref()
+    }
+
+    #[getter]
+    fn deps(&self) -> Option<&str> {
+        self.0.deps.as_deref()
+    }
+
+    #[getter]
+    fn misc(&self) -> Option<&str> {
+        self.0.misc.as_deref()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ConlluToken({}, {:?}, lemma={:?}, upos={:?})",
+            self.0.id,
+            self.0.form,
+            self.0.lemma,
+            self.0.upos.as_str()
+        )
+    }
+}
+
+impl From<CoreConlluToken> for ConlluToken {
+    fn from(t: CoreConlluToken) -> Self {
+        Self(t)
+    }
+}
+
+#[pyclass(frozen, eq, module = "kokek")]
+#[derive(Clone, PartialEq, Eq)]
+struct ConlluSentence(CoreConlluSentence);
+
+#[pymethods]
+impl ConlluSentence {
+    #[getter]
+    fn sent_id(&self) -> Option<&str> {
+        self.0.sent_id.as_deref()
+    }
+
+    #[getter]
+    fn text(&self) -> &str {
+        &self.0.text
+    }
+
+    #[getter]
+    fn comments(&self) -> Vec<String> {
+        self.0.comments.clone()
+    }
+
+    #[getter]
+    fn mwt_spans(&self) -> Vec<ConlluMwtSpan> {
+        self.0
+            .mwt_spans
+            .iter()
+            .cloned()
+            .map(ConlluMwtSpan::from)
+            .collect()
+    }
+
+    #[getter]
+    fn tokens(&self) -> Vec<ConlluToken> {
+        self.0
+            .tokens
+            .iter()
+            .cloned()
+            .map(ConlluToken::from)
+            .collect()
+    }
+
+    fn to_conllu(&self, py: Python<'_>) -> String {
+        py.detach(|| self.0.to_conllu())
+    }
+
+    #[staticmethod]
+    fn parse_all(py: Python<'_>, input: &str) -> PyResult<Vec<Self>> {
+        let parsed = py
+            .detach(|| CoreConlluSentence::parse_all(input))
+            .map_err(to_py_err)?;
+        Ok(parsed.into_iter().map(Self).collect())
+    }
+
+    fn with_dependencies(&self, heads: Vec<u32>, deprels: Vec<String>) -> PyResult<Self> {
+        let refs: Vec<&str> = deprels.iter().map(String::as_str).collect();
+        self.0
+            .clone()
+            .with_dependencies(&heads, &refs)
+            .map(Self)
+            .map_err(to_py_err)
+    }
+
+    fn __str__(&self) -> String {
+        self.0.to_conllu()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ConlluSentence(sent_id={:?}, text={:?}, tokens={})",
+            self.0.sent_id,
+            self.0.text,
+            self.0.tokens.len()
+        )
+    }
+}
+
+impl From<CoreConlluSentence> for ConlluSentence {
+    fn from(s: CoreConlluSentence) -> Self {
+        Self(s)
     }
 }
 
@@ -558,7 +804,7 @@ impl Analyzer {
                                 (cs, ce)
                             }
                         };
-                        let analysis = tok.analysis.map(Analysis::from);
+                        let analysis = tok.analysis.map(|a| Analysis::from_core(a, &tok.text));
                         let root = analysis.as_ref().map(|a| a.root.clone());
                         let stem = analysis.as_ref().map(|a| a.stem.clone());
                         Token {
@@ -696,7 +942,10 @@ py_tr_methods! {
         #[pyo3(signature = (word, *, mode = None))]
         fn analyze(&self, py: Python<'_>, word: &str, mode: Option<&str>) -> PyResult<Vec<Analysis>> {
             self.run_with_mode(py, mode, None, None, |a| {
-                a.analyze(word).into_iter().map(Analysis::from).collect()
+                a.analyze(word)
+                    .into_iter()
+                    .map(|item| Analysis::from_core(item, word))
+                    .collect()
             })
         }
 
@@ -725,7 +974,12 @@ py_tr_methods! {
             self.run_with_mode(py, mode, flexible, esnek, |a| {
                 words
                     .iter()
-                    .map(|w| a.analyze(w).into_iter().map(Analysis::from).collect())
+                    .map(|w| {
+                        a.analyze(w)
+                            .into_iter()
+                            .map(|item| Analysis::from_core(item, w))
+                            .collect()
+                    })
                     .collect()
             })
         }
@@ -753,6 +1007,35 @@ py_tr_methods! {
         ) -> PyResult<Vec<Vec<Vec<Token>>>> {
             self.run_with_mode(py, mode, flexible, esnek, |a| {
                 texts.iter().map(|t| Self::analyze_text_inner(a, t)).collect()
+            })
+        }
+
+        #[pyo3(signature = (text, mwt = "copula-and-ki", *, mode = None))]
+        fn to_conllu(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            mwt: &str,
+            mode: Option<&str>,
+        ) -> PyResult<String> {
+            let mwt_mode = parse_mwt(mwt)?;
+            self.run_with_mode(py, mode, None, None, |a| a.format_conllu(text, mwt_mode))
+        }
+
+        #[pyo3(signature = (text, mwt = "copula-and-ki", *, mode = None))]
+        fn to_conllu_sentences(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            mwt: &str,
+            mode: Option<&str>,
+        ) -> PyResult<Vec<ConlluSentence>> {
+            let mwt_mode = parse_mwt(mwt)?;
+            self.run_with_mode(py, mode, None, None, |a| {
+                a.to_conllu_sentences(text, mwt_mode)
+                    .into_iter()
+                    .map(ConlluSentence::from)
+                    .collect()
             })
         }
 
@@ -917,6 +1200,9 @@ py_tr_methods! {
 fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Analyzer>()?;
     m.add_class::<Analysis>()?;
+    m.add_class::<ConlluSentence>()?;
+    m.add_class::<ConlluToken>()?;
+    m.add_class::<ConlluMwtSpan>()?;
     m.add_class::<Token>()?;
     m.add_class::<Span>()?;
     m.add_class::<Suggestion>()?;
