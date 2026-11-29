@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 
 HEDEF_DIZIN="${CARGO_TARGET_DIR:-target}"
 WASM_DOSYASI="$HEDEF_DIZIN/wasm32-unknown-unknown/wasm-release/kokek_wasm.wasm"
-SLIM_MAX_BAYT=2200000
+SLIM_MAX_BAYT=2300000
 
 # wasm-ld'nin özel 'name' bölümünü soy, relocation LEB128 dolgularını sıkıştır ve
 # tüm bağımlılık grafiğinde opt-level=z + fat LTO uygulayarak en küçük WASM ikilisini üret.

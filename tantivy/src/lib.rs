@@ -1401,9 +1401,12 @@ mod tests {
             assert_eq!(all.terms(bare)[0], bare, "{bare}");
         }
 
-        let togg_terms = all.terms("Toggun");
-        assert!(togg_terms.contains(&"toggun".to_string()), "{togg_terms:?}");
-        assert!(togg_terms.contains(&"togg".to_string()), "{togg_terms:?}");
+        // 2026 KKL2 includes TOGG as an abbreviation (`TOGG [Pr:tog; P:Abbrv]`).
+        assert_eq!(all.terms("Toggun"), vec!["togg".to_string()]);
+
+        let groq_terms = all.terms("Groqun");
+        assert!(groq_terms.contains(&"groqun".to_string()), "{groq_terms:?}");
+        assert!(groq_terms.contains(&"groq".to_string()), "{groq_terms:?}");
 
         let kotlin_terms = all.terms("Kotlinde");
         assert!(
@@ -1415,9 +1418,9 @@ mod tests {
             "{kotlin_terms:?}"
         );
 
-        let stream = stream_tokens(KokekTokenizer::all_roots(), "Toggun Kotlinde");
-        assert!(stream.iter().any(|t| t.text == "togg" && t.position == 0));
-        assert!(stream.iter().any(|t| t.text == "toggun" && t.position == 0));
+        let stream = stream_tokens(KokekTokenizer::all_roots(), "Groqun Kotlinde");
+        assert!(stream.iter().any(|t| t.text == "groq" && t.position == 0));
+        assert!(stream.iter().any(|t| t.text == "groqun" && t.position == 0));
         assert!(stream.iter().any(|t| t.text == "kotlin" && t.position == 1));
         assert!(
             stream

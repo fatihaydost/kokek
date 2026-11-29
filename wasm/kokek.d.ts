@@ -9,6 +9,20 @@
 /** Orthographic analysis mode for single-word, batch, and text analysis. */
 export type AnalysisMode = "strict" | "flexible" | "informal";
 
+/** Morphological output style for `Analyzer.formatAnalysis`. */
+export type MorphStyle =
+  | "zemberek"
+  | "oflazer"
+  | "oflazer94"
+  | "oflazer-sak"
+  | "oflazer-starlang"
+  | "apertium"
+  | "unimorph"
+  | "leipzig";
+
+/** Multi-word token (`i-j`) splitting mode for `Analyzer.toConllu`. */
+export type MwtSplitMode = "copula-and-ki" | "copula-only" | "none";
+
 /** A single spelling suggestion returned by `Analyzer.suggest` / `Cozumleyici.oner`. */
 export interface Suggestion {
   /** Suggested Turkish word preserving input casing and apostrophe style. */
@@ -278,6 +292,12 @@ export declare class Analyzer {
 
   analyzeTextBatch(texts: Iterable<string>, options?: TextOptions | boolean): TextResult[];
   metinToplu(metinler: Iterable<string>, secenekler?: MetinSecenekleri | boolean): MetinSonucu[];
+
+  /** Formats all morphological analyses of `word` in the requested `style` (`default: "zemberek"`). */
+  formatAnalysis(word: string, style?: MorphStyle, mode?: AnalysisMode): string[];
+
+  /** Projects raw Turkish `text` into 10-column Universal Dependencies v2 CoNLL-U text (`default: "copula-and-ki"`). */
+  toConllu(text: string, mwt?: MwtSplitMode, mode?: AnalysisMode): string;
 
   root(word: string, options?: TextOptions | boolean): string | null;
   kok(kelime: string, secenekler?: MetinSecenekleri | boolean): string | null;
