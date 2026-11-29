@@ -6,7 +6,7 @@ use crate::automaton::{Analysis, MorphemeId};
 use crate::lexicon::{CompiledLexicon, HizliMap, LexiconView, Pos, PronounKind, fx, tur_no};
 use crate::phonology::{kucult, sapkali_var_mi, sapkasiz};
 
-use super::features::{BAS, EKSIZ, SON, upos_analiz_ozeti};
+use super::features::{BAS, EKSIZ, SON, sekil, upos_turler_ozeti};
 
 pub(super) const M_FIIL_VAR: u16 = 1 << 0;
 pub(super) const M_SADECE_FIIL: u16 = 1 << 1;
@@ -50,6 +50,12 @@ pub struct Cumle<'a> {
     pub(super) baglam: OnceCell<AdayBaglami>,
     /// Kelimenin türemiş tür, UD etkin tür ve morfolojik ipucu maskesi; lemma ve UPOS kullanır.
     pub turler: Vec<u64>,
+    /// `KKL2` sözlük POS-belirsizlik bit maskesi (`verified_pos_mask(duz)`); UPOS v2 kullanır.
+    pub sozluk_turleri: Vec<u32>,
+    /// Önceden hesaplanmış yüzey biçim kodları (`sekil(ham[i])`); UPOS v2 kullanır.
+    pub(super) sekiller: Vec<u8>,
+    /// Önceden hesaplanmış küçük-harf karakter uzunlukları (`min(255)`); lemma ve UPOS kullanır.
+    pub(super) char_len: Vec<u8>,
     /// Şapkasız, kesmesiz küçük yazım; lemma özellikleri kullanır.
     pub duz: Vec<String>,
     /// Kelime adaylarının düzleştirilmiş kesim özetleri ve kelime başlangıç dizinleri.
@@ -139,7 +145,7 @@ fn son_234_hashes(w: &str) -> [u64; 4] {
 }
 
 #[inline(always)]
-fn ek_sinifi_id(id: MorphemeId) -> u8 {
+pub(super) fn ek_sinifi_id(id: MorphemeId) -> u8 {
     use MorphemeId::*;
     match id {
         Become | Acquire => 1 << 0,
@@ -333,6 +339,9 @@ impl<'a> Cumle<'a> {
             zamir,
             baglam: OnceCell::new(),
             turler: Vec::new(),
+            sozluk_turleri: Vec::new(),
+            sekiller: Vec::new(),
+            char_len: Vec::new(),
             duz: Vec::new(),
             kesimler: Vec::new(),
             kesim_bas: Vec::new(),
@@ -383,7 +392,7 @@ impl<'a> Cumle<'a> {
     }
 
     #[inline]
-    fn verified_pos_mask(&self, root: &str, karma: u64) -> u32 {
+    pub(super) fn verified_pos_mask(&self, root: &str, karma: u64) -> u32 {
         let base_mask = match self.lexicon {
             Some(lex) => lex.verified_pos_mask(root),
             None => CompiledLexicon::embedded().verified_pos_mask(root),
@@ -395,6 +404,15 @@ impl<'a> Cumle<'a> {
                 .unwrap_or(0)
     }
 
+    /// `KKL2` özel ad güven katmanı (`2`: doğrulanmış sözlük, `1`: derlem özel adları, `0`: yok).
+    #[inline]
+    pub(super) fn propn_tier(&self, root: &str) -> u8 {
+        match self.lexicon {
+            Some(lex) => lex.root_tier(root, Pos::ProperNoun),
+            None => CompiledLexicon::embedded().root_tier(root, Pos::ProperNoun),
+        }
+    }
+
     fn turleri_kur_ic(
         &mut self,
         adaylar: &[Vec<Analysis>],
@@ -403,107 +421,130 @@ impl<'a> Cumle<'a> {
     ) {
         self.lexicon = lexicon;
         self.ek_sozluk = ek_sozluk;
-        self.duz = self
-            .kucuk
-            .iter()
-            .map(|w| {
-                let has_apo = w.as_bytes().iter().any(|&b| b == b'\'' || b == 0xE2)
-                    && w.chars().any(|c| matches!(c, '\'' | '’'));
-                let has_sapka = sapkali_var_mi(w);
-                if has_sapka || has_apo {
-                    let s = if has_sapka { sapkasiz(w) } else { w.clone() };
-                    if has_apo {
-                        s.chars().filter(|c| !matches!(c, '\'' | '’')).collect()
-                    } else {
-                        s
-                    }
+        let n = self.kucuk.len();
+        self.duz.clear();
+        self.duz.reserve(n);
+        self.sekiller.clear();
+        self.sekiller.reserve(n);
+        self.char_len.clear();
+        self.char_len.reserve(n);
+        for (w, h_raw) in self.kucuk.iter().zip(self.ham.iter()) {
+            let clen = if w.is_ascii() {
+                w.len().min(255) as u8
+            } else {
+                w.chars().count().min(255) as u8
+            };
+            self.char_len.push(clen);
+            self.sekiller.push(sekil(h_raw) as u8);
+            let has_apo = w.as_bytes().iter().any(|&b| b == b'\'' || b == 0xE2)
+                && w.chars().any(|c| matches!(c, '\'' | '’'));
+            let has_sapka = sapkali_var_mi(w);
+            if has_sapka || has_apo {
+                let s = if has_sapka { sapkasiz(w) } else { w.clone() };
+                if has_apo {
+                    self.duz
+                        .push(s.chars().filter(|c| !matches!(c, '\'' | '’')).collect());
                 } else {
-                    w.clone()
+                    self.duz.push(s);
                 }
-            })
-            .collect();
+            } else {
+                self.duz.push(w.clone());
+            }
+        }
         self.turler.clear();
         self.turler.reserve(adaylar.len());
+        self.sozluk_turleri.clear();
+        self.sozluk_turleri.reserve(adaylar.len());
         let toplam_aday: usize = adaylar.iter().map(Vec::len).sum();
         self.kesimler.clear();
         self.kesimler.reserve(toplam_aday);
         self.kesim_bas.clear();
         self.kesim_bas.reserve(adaylar.len() + 1);
 
-        let sozluk_oku = |kok: &str, karma: u64| -> u32 {
+        let sozluk_oku = |kok: &str, karma: Option<u64>| -> u32 {
             let base_mask = match lexicon {
                 Some(lex) => lex.verified_pos_mask(kok),
                 None => CompiledLexicon::embedded().verified_pos_mask(kok),
             };
-            base_mask
-                | ek_sozluk
-                    .and_then(|ek| ek.get(&karma).copied())
-                    .unwrap_or(0)
+            match ek_sozluk {
+                Some(ek) => {
+                    base_mask
+                        | ek.get(&karma.unwrap_or_else(|| fx(kok)))
+                            .copied()
+                            .unwrap_or(0)
+                }
+                None => base_mask,
+            }
         };
         for (i, ad) in adaylar.iter().enumerate() {
             self.kesim_bas.push(self.kesimler.len() as u32);
             let duz = self.duz[i].as_str();
-            let mut duz_sozluk: Option<u32> = None;
+            let duz_mask = sozluk_oku(duz, None);
+            self.sozluk_turleri.push(duz_mask);
             let mut m = 0u64;
-            if self.buyuk[i] {
-                let d = sozluk_oku(duz, fx(duz));
-                duz_sozluk = Some(d);
-                if (d & ((1 << 2) | (1 << 3))) != 0 {
-                    m |= 1u64 << 50;
-                }
+            if self.buyuk[i] && (duz_mask & ((1 << 2) | (1 << 3))) != 0 {
+                m |= 1u64 << 50;
             }
             let mut son_kok: Option<(&str, u32)> = None;
+            let coklu = ad.len() > 1;
             for (j, x) in ad.iter().enumerate() {
-                let kok_karma = fx(&x.root);
+                let kok_karma = if coklu || ek_sozluk.is_some() {
+                    fx(&x.root)
+                } else {
+                    0
+                };
                 let xt = tur_no(x.pos);
                 let kok_sozluk = if let Some((pk, pm)) = son_kok
                     && pk == x.root.as_str()
                 {
                     pm
-                } else if let Some(d) = duz_sozluk
-                    && x.root == duz
-                {
-                    son_kok = Some((x.root.as_str(), d));
-                    d
+                } else if x.root == duz {
+                    son_kok = Some((x.root.as_str(), duz_mask));
+                    duz_mask
                 } else {
-                    let mask = sozluk_oku(&x.root, kok_karma);
+                    let mask = sozluk_oku(&x.root, Some(kok_karma));
                     son_kok = Some((x.root.as_str(), mask));
-                    if x.root == duz {
-                        duz_sozluk = Some(mask);
-                    }
                     mask
                 };
                 let aday_sozlukte = (kok_sozluk & (1u32 << xt)) != 0;
-                let sonek_uygun = |b: &Analysis| {
-                    b.morphemes.len() > x.morphemes.len()
-                        && b.morphemes[b.morphemes.len() - x.morphemes.len()..]
-                            .iter()
-                            .zip(&x.morphemes)
-                            .all(|(e1, e2)| e1.id == e2.id)
-                };
-                let ayni_lemma_kaynak = if ad.len() > 1 {
-                    ad.iter()
-                        .find(|b| b.dictionary_form == x.dictionary_form && sonek_uygun(b))
-                } else {
-                    None
-                };
+                let mut ayni_lemma_kaynak: Option<&Analysis> = None;
+                let mut herhangi_kaynak: Option<&Analysis> = None;
+                if coklu {
+                    let x_len = x.morphemes.len();
+                    for b in ad {
+                        let b_len = b.morphemes.len();
+                        if b_len > x_len
+                            && b.morphemes[b_len - x_len..]
+                                .iter()
+                                .zip(&x.morphemes)
+                                .all(|(e1, e2)| e1.id == e2.id)
+                        {
+                            if herhangi_kaynak.is_none() {
+                                herhangi_kaynak = Some(b);
+                            }
+                            if b.dictionary_form == x.dictionary_form {
+                                ayni_lemma_kaynak = Some(b);
+                                break;
+                            }
+                        }
+                    }
+                }
                 let son_sentetik = j + 1 == ad.len()
-                    && ad.len() > 1
+                    && coklu
                     && x.morphemes.is_empty()
                     && x.root == duz
                     && !aday_sozlukte;
                 if !son_sentetik {
-                    let (_, kst, udt, _, _, cekim) = upos_analiz_ozeti(x);
+                    let (kst, udt, cekim, has_pass, has_deriv) = upos_turler_ozeti(x);
                     m |= 1u64 << kst;
                     if ayni_lemma_kaynak.is_none() {
                         m |= 1u64 << (20 + udt);
-                        if x.morphemes.iter().any(|e| e.id == MorphemeId::Pass) {
+                        if has_pass {
                             m |= 1u64 << 40;
                         }
-                        let turetmesiz = !x.morphemes.iter().any(|e| e.id.is_derivational());
                         let ozel_kucuk =
                             !self.buyuk[i] && matches!(x.pos, Pos::ProperNoun | Pos::Abbreviation);
-                        if turetmesiz && aday_sozlukte && xt != 5 && !ozel_kucuk {
+                        if !has_deriv && aday_sozlukte && xt != 5 && !ozel_kucuk {
                             m |= 1u64 << 41;
                         }
                         if (cekim & 2) != 0 && matches!(kst, 1..=3) {
@@ -521,9 +562,9 @@ impl<'a> Cumle<'a> {
                     }
                 }
 
-                if ad.len() > 1 {
+                if coklu {
                     // Adayın kendisinden daha derin olan kaynak analizi bulup kesilen ekleri kaydet.
-                    let kaynak = ayni_lemma_kaynak.or_else(|| ad.iter().find(|b| sonek_uygun(b)));
+                    let kaynak = ayni_lemma_kaynak.or(herhangi_kaynak);
                     let (kesilen, derin_tur, kesilen_say, kesilen_sinif) = match kaynak {
                         Some(b) => {
                             let fark = b.morphemes.len() - x.morphemes.len();
@@ -565,12 +606,41 @@ impl<'a> Cumle<'a> {
         ek_say: usize,
         tur: u64,
     ) -> (u64, u64, u64, u64, bool) {
+        self.kesim_bul_hizli(i, None, kok, kok_karma, ek_say, tur)
+    }
+
+    /// O(1) aday dizini ipucu (`hint_j`) ile kesim noktası özeti araması; uyuşmazsa doğrusal
+    /// taramaya düşerek `kesim_bul` ile bit-birebir sonucu garanti eder.
+    #[inline]
+    pub(super) fn kesim_bul_hizli(
+        &self,
+        i: usize,
+        hint_j: Option<usize>,
+        kok: &str,
+        kok_karma: u64,
+        ek_say: usize,
+        tur: u64,
+    ) -> (u64, u64, u64, u64, bool) {
         if let Some(&bas) = self.kesim_bas.get(i)
             && let Some(&bitis) = self.kesim_bas.get(i + 1)
         {
             let ek_u16 = ek_say.min(u16::MAX as usize) as u16;
             let tur_u8 = tur as u8;
             if let Some(dilim) = self.kesimler.get(bas as usize..bitis as usize) {
+                if let Some(j) = hint_j
+                    && let Some(k) = dilim.get(j)
+                    && k.kok_karma == kok_karma
+                    && k.ek_say == ek_u16
+                    && k.tur == tur_u8
+                {
+                    return (
+                        k.kesilen,
+                        u64::from(k.derin_tur),
+                        u64::from(k.kesilen_say),
+                        u64::from(k.kesilen_sinif),
+                        k.sozlukte,
+                    );
+                }
                 for k in dilim {
                     if k.kok_karma == kok_karma && k.ek_say == ek_u16 && k.tur == tur_u8 {
                         return (

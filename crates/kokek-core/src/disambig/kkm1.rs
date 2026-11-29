@@ -47,9 +47,15 @@ pub const ANALYSIS_SCHEMA_HASH: u64 = FeatureSchema::V3Pruned.schema_hash();
 pub const LEMMA_SCHEMA_HASH: u64 =
     fnv1a_64(b"kokek:kkm1:lemma:v1|fx=517cc1b727220a95|pos=1..19|tpl=1..21,31..49,70..84");
 
-/// Canonical `schema_hash` for `upos.kkm1` (`model_kind = 3`, Upos).
-pub const UPOS_SCHEMA_HASH: u64 =
+/// Legacy `schema_hash` for `upos.kkm1` v1 (kept for drift-rejection tests).
+pub const UPOS_SCHEMA_HASH_V1: u64 =
     fnv1a_64(b"kokek:kkm1:upos:v1|fx=517cc1b727220a95|pos=1..19|upos=17|tpl=100..163");
+
+/// Canonical `schema_hash` for `upos.kkm1` (`model_kind = 3`, Upos v2: Pool-3 `c_shared` +
+/// `chosen_lemma` + compact `UdFeats` + `i-2..=i+2` morph/SOV/izafet window + `KKL2`
+/// `sozluk_turleri` & `propn_tier`).
+pub const UPOS_SCHEMA_HASH: u64 =
+    fnv1a_64(b"kokek:kkm1:upos:v2|fx=517cc1b727220a95|pos=1..19|upos=17|pool=3|tpl=100..246");
 
 /// Canonical `model_kind` discriminants (`KKM1` header byte 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -900,6 +906,77 @@ impl<'a> Kkm1UposReader<'a> {
         }
     }
 
+    #[inline(always)]
+    fn find_postings_range(
+        &self,
+        idx: &RadixIndex<'a>,
+        start: usize,
+        end: usize,
+        target_hi: u64,
+    ) -> (usize, usize) {
+        if start >= end {
+            return (0, 0);
+        }
+        let Some(window) = idx.entries.get(start..=end) else {
+            return (0, 0);
+        };
+        let len = end - start;
+        for rel_idx in 0..len {
+            let entry = u64::from_le_bytes(window[rel_idx]);
+            if entry >= target_hi {
+                if (entry ^ target_hi) <= 0x001F_FFFF {
+                    let p_start = (entry & 0x001F_FFFF) as usize;
+                    let next_entry = u64::from_le_bytes(window[rel_idx + 1]);
+                    let p_end = (next_entry & 0x001F_FFFF) as usize;
+                    return (p_start, p_end);
+                }
+                return (0, 0);
+            }
+        }
+        (0, 0)
+    }
+
+    #[inline(always)]
+    fn add_postings_range(&self, p_start: usize, p_end: usize, scores: &mut [i32]) {
+        if p_start >= p_end {
+            return;
+        }
+        if let (Some(tags), Some(ws)) = (
+            self.tags.get(p_start..p_end),
+            self.weights_i16.get(p_start..p_end),
+        ) {
+            for (&raw_tag, wchunk) in tags.iter().zip(ws) {
+                let idx = usize::from(raw_tag);
+                if idx < scores.len() {
+                    scores[idx] += i32::from(i16::from_le_bytes(*wchunk));
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn add_postings_range_32(&self, p_start: usize, p_end: usize, scores: &mut [i32; 32]) {
+        if p_start >= p_end {
+            return;
+        }
+        let len = p_end - p_start;
+        if let (Some(tags), Some(ws)) = (
+            self.tags.get(p_start..p_end),
+            self.weights_i16.get(p_start..p_end),
+        ) {
+            // Tam-yoğun 17-etiketli özellik hızlı yolu (sıralı 0..17 -> SIMD vektörleşebilir).
+            if len == 17 && tags == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
+                for y in 0..17 {
+                    scores[y] += i32::from(i16::from_le_bytes(ws[y]));
+                }
+                return;
+            }
+            for (&raw_tag, wchunk) in tags.iter().zip(ws) {
+                scores[usize::from(raw_tag & 31)] += i32::from(i16::from_le_bytes(*wchunk));
+            }
+        }
+    }
+
     /// Accumulates integer `i32` quantized scores into `scores[tag]` (fast path for `I16Linear`).
     #[inline]
     pub fn accumulate_i32(&self, feat: u64, scores: &mut [i32]) {
@@ -908,37 +985,108 @@ impl<'a> Kkm1UposReader<'a> {
             return;
         };
         let (start, end) = idx.bucket_range((feat >> 48) as u16);
-        if start >= end {
-            return;
-        }
-        let Some(bucket) = idx.entries.get(start..end) else {
+        let (p_start, p_end) =
+            self.find_postings_range(&idx, start, end, (feat << 16) & !0x001F_FFFF);
+        self.add_postings_range(p_start, p_end, scores);
+    }
+
+    /// 4-way software-pipelined batch accumulation of integer `i32` quantized scores across
+    /// `feats`, overlapping independent `rel[]` and `entries[]` L2/L3 cache misses.
+    #[inline(never)]
+    pub fn accumulate_i32_slice(&self, feats: &[u64], scores: &mut [i32]) {
+        debug_assert_eq!(self.header.quant_type, QuantType::I16Linear);
+        let Some(idx) = self.index else {
             return;
         };
-        let target_hi = (feat << 16) & !0x001F_FFFF;
-        for (rel_idx, chunk) in bucket.iter().enumerate() {
-            let entry = u64::from_le_bytes(*chunk);
-            if entry >= target_hi {
-                if (entry ^ target_hi) <= 0x001F_FFFF {
-                    let p_start = (entry & 0x001F_FFFF) as usize;
-                    let next_entry = idx
-                        .entries
-                        .get(start + rel_idx + 1)
-                        .map_or(0, |c| u64::from_le_bytes(*c));
-                    let p_end = (next_entry & 0x001F_FFFF) as usize;
-                    if let (Some(tags), Some(ws)) = (
-                        self.tags.get(p_start..p_end),
-                        self.weights_i16.get(p_start..p_end),
-                    ) {
-                        for (&raw_tag, wchunk) in tags.iter().zip(ws) {
-                            if let Some(slot) = scores.get_mut(raw_tag as usize) {
-                                *slot += i32::from(i16::from_le_bytes(*wchunk));
-                            }
-                        }
-                    }
-                }
-                return;
-            }
+        let (chunks, rem) = feats.as_chunks::<4>();
+        for &[f0, f1, f2, f3] in chunks {
+            let (s0, e0) = idx.bucket_range((f0 >> 48) as u16);
+            let (s1, e1) = idx.bucket_range((f1 >> 48) as u16);
+            let (s2, e2) = idx.bucket_range((f2 >> 48) as u16);
+            let (s3, e3) = idx.bucket_range((f3 >> 48) as u16);
+            let (ps0, pe0) = self.find_postings_range(&idx, s0, e0, (f0 << 16) & !0x001F_FFFF);
+            let (ps1, pe1) = self.find_postings_range(&idx, s1, e1, (f1 << 16) & !0x001F_FFFF);
+            let (ps2, pe2) = self.find_postings_range(&idx, s2, e2, (f2 << 16) & !0x001F_FFFF);
+            let (ps3, pe3) = self.find_postings_range(&idx, s3, e3, (f3 << 16) & !0x001F_FFFF);
+            self.add_postings_range(ps0, pe0, scores);
+            self.add_postings_range(ps1, pe1, scores);
+            self.add_postings_range(ps2, pe2, scores);
+            self.add_postings_range(ps3, pe3, scores);
         }
+        for &feat in rem {
+            let (start, end) = idx.bucket_range((feat >> 48) as u16);
+            let (ps, pe) = self.find_postings_range(&idx, start, end, (feat << 16) & !0x001F_FFFF);
+            self.add_postings_range(ps, pe, scores);
+        }
+    }
+
+    /// Fixed-width `[i32; 32]` 4-way software-pipelined batch accumulation for `UPOS_N = 17`
+    /// (zero per-posting bounds checks via `tag & 31` + SIMD-vectorizable full-17 fast path).
+    #[inline]
+    pub(super) fn accumulate_i32_slice_32(&self, feats: &[u64], scores: &mut [i32; 32]) {
+        debug_assert_eq!(self.header.quant_type, QuantType::I16Linear);
+        let Some(idx) = self.index else {
+            return;
+        };
+        let (chunks, rem) = feats.as_chunks::<4>();
+        for &[f0, f1, f2, f3] in chunks {
+            let (s0, e0) = idx.bucket_range((f0 >> 48) as u16);
+            let (s1, e1) = idx.bucket_range((f1 >> 48) as u16);
+            let (s2, e2) = idx.bucket_range((f2 >> 48) as u16);
+            let (s3, e3) = idx.bucket_range((f3 >> 48) as u16);
+            let (ps0, pe0) = self.find_postings_range(&idx, s0, e0, (f0 << 16) & !0x001F_FFFF);
+            let (ps1, pe1) = self.find_postings_range(&idx, s1, e1, (f1 << 16) & !0x001F_FFFF);
+            let (ps2, pe2) = self.find_postings_range(&idx, s2, e2, (f2 << 16) & !0x001F_FFFF);
+            let (ps3, pe3) = self.find_postings_range(&idx, s3, e3, (f3 << 16) & !0x001F_FFFF);
+            self.add_postings_range_32(ps0, pe0, scores);
+            self.add_postings_range_32(ps1, pe1, scores);
+            self.add_postings_range_32(ps2, pe2, scores);
+            self.add_postings_range_32(ps3, pe3, scores);
+        }
+        for &feat in rem {
+            let (start, end) = idx.bucket_range((feat >> 48) as u16);
+            let (ps, pe) = self.find_postings_range(&idx, start, end, (feat << 16) & !0x001F_FFFF);
+            self.add_postings_range_32(ps, pe, scores);
+        }
+    }
+
+    /// Probes `feats` in 4-way pipelined batches and writes posting ranges `(p_start, p_end)`
+    /// into `out` (`out.len() >= feats.len()`). Used by beam-8 2nd-order Viterbi `g2` lookup.
+    #[inline]
+    pub(super) fn batch_find_postings(&self, feats: &[u64], out: &mut [(usize, usize)]) {
+        let Some(idx) = self.index else {
+            for slot in out.iter_mut().take(feats.len()) {
+                *slot = (0, 0);
+            }
+            return;
+        };
+        let mut offset = 0usize;
+        let (chunks, rem) = feats.as_chunks::<4>();
+        for &[f0, f1, f2, f3] in chunks {
+            let (s0, e0) = idx.bucket_range((f0 >> 48) as u16);
+            let (s1, e1) = idx.bucket_range((f1 >> 48) as u16);
+            let (s2, e2) = idx.bucket_range((f2 >> 48) as u16);
+            let (s3, e3) = idx.bucket_range((f3 >> 48) as u16);
+            out[offset] = self.find_postings_range(&idx, s0, e0, (f0 << 16) & !0x001F_FFFF);
+            out[offset + 1] = self.find_postings_range(&idx, s1, e1, (f1 << 16) & !0x001F_FFFF);
+            out[offset + 2] = self.find_postings_range(&idx, s2, e2, (f2 << 16) & !0x001F_FFFF);
+            out[offset + 3] = self.find_postings_range(&idx, s3, e3, (f3 << 16) & !0x001F_FFFF);
+            offset += 4;
+        }
+        for &feat in rem {
+            let (start, end) = idx.bucket_range((feat >> 48) as u16);
+            out[offset] = self.find_postings_range(&idx, start, end, (feat << 16) & !0x001F_FFFF);
+            offset += 1;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn accumulate_postings_range_32(
+        &self,
+        range: (usize, usize),
+        scores: &mut [i32; 32],
+    ) {
+        self.add_postings_range_32(range.0, range.1, scores);
     }
 }
 
@@ -1345,7 +1493,7 @@ mod tests {
         let upos =
             Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
         assert_eq!(upos.header().entry_count, 112_055);
-        assert_eq!(upos.subheader().posting_count, 197_639);
+        assert_eq!(upos.subheader().posting_count, 411_323);
         assert_eq!(upos.subheader().num_tags, 17);
 
         // 32-bit overflow craft on UPOS entry_count = u32::MAX with recomputed CRC-32.

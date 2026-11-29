@@ -19,8 +19,13 @@
 #                    (--noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate);
 #                    eğitim = BOUN, Kenet, Penn (ağaç bankası alfabetik, her birinde train sonra dev);
 #                    geliştirme = üçünün dev bölümü. UD_Turkish-IMST kesinlikle yasaktır.
-#   3) upos.bin    : kokek-train --features train --bin egit_upos, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur;
-#                    aynı eğitim/geliştirme dosyaları (yeni secim.kkm1 kokek-core içine yeniden derlenmiş hâlde).
+#   2b) lemma.kkm1 : data/lemma.bin → data/lemma.kkm1 (kokek-compiler kkm1 --kind lemma).
+#                    UPOS v2 eğitimi (`egit_upos`) `Analyzer::new().disambiguate_lemma()` üzerinden
+#                    gömülü `data/lemma.kkm1` dosyasını (`include_bytes!`) okuduğundan, adım 3
+#                    öncesinde yeni `lemma.kkm1` mutlaka derlenmelidir.
+#   3) upos.bin    : kokek-train --features train --bin egit_upos, UposModel v2 (ortak Pool-3 c_shared
+#                    + chosen_lemma), MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur;
+#                    aynı eğitim/geliştirme dosyaları (yeni secim.kkm1 ve lemma.kkm1 gömülü derlenmiş hâlde).
 #   4) KKL1/KKM1   : kokek-compiler build-all --data-dir data --output-dir data --verify-accuracy
 #                    ile lexicon.kkl1, secim.kkm1, lemma.kkm1, upos.kkm1 üretilir; depoda kayıtlı
 #                    data/BINARY.sha256 yalnız MODELLER_SHA_YAZ=1 verildiğinde yenilenir.
@@ -169,7 +174,7 @@ if [ "$KIP" = "compile" ]; then
 fi
 
 # Tarifi bozabilecek ortam değişkenlerini temizle
-unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR GURULTU GURULTU_DELTA GURULTU_TOHUM GURULTU_MOD KARISTIRMA_TOHUM
+unset ESIK BOLME VITERBI ALAN UD HATA CIKTI MOD BEAM EARLY MARJ MIRA MIRA_C ORT_BAS BUDAMA_K INCE_TUR CRF CRF_ETA CRF_DECAY CRF_L2 CRF_ALAN_L2 ORNEK ESIK_TARA SEMA DEV_SADECE J7_DEV_ABLASYON J7_OUT_DIR GURULTU GURULTU_DELTA GURULTU_TOHUM GURULTU_MOD KARISTIRMA_TOHUM
 
 U=veri/ud
 EGITIM="$U/BOUN-train.conllu,$U/BOUN-dev.conllu,$U/Kenet-train.conllu,$U/Kenet-dev.conllu,$U/Penn-train.conllu,$U/Penn-dev.conllu"
@@ -202,8 +207,11 @@ ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features
   --ud-pos-preserve --ud-feats sema_a \
   --noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate
 
-echo "== 3/4 upos.bin (yeni secim.kkm1 gömülü derlenmiş hâlde, MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur; IMST hariç)" >&2
-MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 10
+echo "== 2b/4 lemma.kkm1 ara derlemesi (egit_upos yeni gömülü lemma.kkm1 ile çalışsın)" >&2
+cargo run --release -p kokek-compiler -- kkm1 --kind lemma --input data/lemma.bin --output data/lemma.kkm1
+
+echo "== 3/4 upos.bin (yeni secim.kkm1 ve lemma.kkm1 gömülü derlenmiş hâlde, UposModel v2, MIRA C=0.0005 + K=112055 grup budama; IMST hariç)" >&2
+MOD=viterbi2 BEAM=8 ALAN=1 EARLY=0 MIRA=1 MIRA_C=0.0005 MARJ=1.0 ORT_BAS=2 BUDAMA_K=112055 INCE_TUR=0 ESIK=0.001 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 11
 
 if [ "${MODELLER_SHA_YAZ:-0}" = 1 ]; then
     sha256sum data/secim.bin data/lemma.bin data/upos.bin > data/MODELLER.sha256
