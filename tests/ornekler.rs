@@ -240,11 +240,15 @@ fn isim_sifat_turetme() {
     var("güzelce", "güzel+ce");
     var("yeşili", "yeşil+i"); // sıfat → isim
     var("ulusalcı", "ulu+sal+cı");
-    var("elyazlar", "elyazması+lar"); // bileşik sıfatın sahte gövdesi
+    // Zemberek 0.20.1: bileşik sıfatın sahte `elyazlar` gövdesi kaldırıldı; `elyazmaları` geçerli.
+    assert!(c().cozumle("elyazlar").is_empty());
+    var("elyazmaları", "elyazması+lar+ı");
     var("sensiz", "sen+siz");
     var("onlu", "o+nlu");
     var("ashceğiz", "ash+ceğiz"); // [pr:eş]
-    var("flynnnin", "flynn+nin"); // ünlüsüz: harf harf okunur
+    // Zemberek 0.20.1: Flynn artık doğru ünsüz sonuyla `flynn+in` alır (`flynnnin` reddedilir).
+    assert!(c().cozumle("flynnnin").is_empty());
+    var("flynnin", "flynn+in");
     var("yeşillerince", "yeşil+ler+i+nce");
     let yok = |k: &str, s: &str| {
         assert!(
@@ -277,7 +281,9 @@ fn fiilden_turetme() {
     var("okuyuncaya", "oku+yunca+ya");
     var("okuyarak", "oku+yarak");
     var("okuyup", "oku+yup");
-    var("diyip", "de+yip"); // dar gövde
+    // Zemberek 0.20.1: `deyip` geçerli, `diyip` katı kipte reddedilir.
+    var("deyip", "de+yip");
+    assert!(c().cozumle("diyip").is_empty());
     var("okuyamadan", "oku+yamadan");
     var("okudukça", "oku+dukça");
     var("okumaksızın", "oku+maksızın");
@@ -323,11 +329,18 @@ fn kesme_ve_ozel_govdeler() {
         ("PKK'lı", "pkk+lı"),
         ("içerdekiler", "içeri+de+ki+ler"),
         ("burdan", "bura+dan"),
-        ("mahlûka", "mahluk+a"),
-        ("doğa", "dog+a"),
+        ("mahluka", "mahluk+a"),
+        ("doğa", "doğ+a"),
     ] {
         var(k, b);
     }
+    // Zemberek 0.20.1 asimetrik şapka: sözlükte şapkasız `mahluk` için şapkalı `mahlûka` katı kipte reddedilir.
+    assert!(c().cozumle("mahlûka").is_empty());
+    assert!(
+        c().cozumle_ascii("mahlûka")
+            .iter()
+            .any(|a| a.bolutleme() == "mahluk+a")
+    );
     // Gövde kesmeden önceki parça değilse ve 3. tekil iyelik yoksa kesme kabul edilmez.
     assert!(c().cozumle("An'kara").is_empty());
     // Yabancı harfli bilinmeyen gövde tahmin edilmez.
@@ -739,26 +752,26 @@ fn kullanici_sozlugu_ekleme() {
 
     let mut ozel = Cozumleyici::new();
     // Sözlükte bulunmayan kesmesiz kelimeler ekleme öncesi çözülemez.
-    assert!(ozel.cozumle("Togg").is_empty());
-    assert!(ozel.cozumle("finteklerin").is_empty());
-    assert!(ozel.cozumle("logladık").is_empty());
+    assert!(ozel.cozumle("Groq").is_empty());
+    assert!(ozel.cozumle("kripteklerin").is_empty());
+    assert!(ozel.cozumle("forgladı").is_empty());
 
     let onceki_sayi = ozel.kok_sayisi();
     // Trendyol yerleşik sözlükte zaten bulunduğundan yinelenmez; kalan 5 yeni kök eklenir.
     let eklenen = ozel.sozluk_ekle(
         "# Kullanıcı sözlüğü\n\
          Trendyol [P:Prop]\n\
-         Togg [P:Prop]\n\
+         Groq [P:Prop]\n\
          Hepsipay [P:Prop]\n\
-         fintek\n\
-         logla [P:Verb]\n\
+         kriptek\n\
+         forgla [P:Verb]\n\
          şirketdaş\n",
     );
     assert_eq!(eklenen, 5);
     assert_eq!(ozel.kok_sayisi(), onceki_sayi + 5);
     // Aynı satırları tekrar eklemek yinelenen kök üretmez.
     assert_eq!(
-        ozel.sozluk_ekle("Trendyol [P:Prop]\nTogg [P:Prop]\nfintek\n"),
+        ozel.sozluk_ekle("Trendyol [P:Prop]\nGroq [P:Prop]\nkriptek\n"),
         0
     );
 
@@ -771,13 +784,13 @@ fn kullanici_sozlugu_ekleme() {
         );
     };
     ozel_var("Trendyol'dan", "trendyol+dan");
-    ozel_var("Togg", "togg");
-    ozel_var("Togg'un", "togg+un");
+    ozel_var("Groq", "groq");
+    ozel_var("Groq'un", "groq+un");
     ozel_var("Hepsipay'dan", "hepsipay+dan");
-    ozel_var("finteklerin", "fintek+ler+in");
-    ozel_var("finteği", "fintek+i");
-    ozel_var("logladık", "logla+dı+k");
-    ozel_var("logluyor", "logla+uyor");
+    ozel_var("kripteklerin", "kriptek+ler+in");
+    ozel_var("kripteği", "kriptek+i");
+    ozel_var("forgladı", "forgla+dı");
+    ozel_var("forgluyor", "forgla+uyor");
 
     // Eklenen kökler ascii_govdeler tablosuna da girer.
     assert!(
@@ -890,9 +903,9 @@ fn kisaltma_cakisma_ve_kesmeli_kisaltma_cozumleme() {
 
 #[test]
 fn yedek_arama_koku_ve_kokleri_garantileri() {
-    // Zemberek 0.17.1 uyumu: standart cozumle() ve cumle() sözlük dışı kesmesiz kelimeleri çözmez.
+    // Zemberek 0.20.1 uyumu: standart cozumle() ve cumle() sözlük dışı kesmesiz kelimeleri çözmez.
     assert!(c().cozumle("Dockerdan").is_empty());
-    assert!(c().cozumle("podcastleri").is_empty());
+    assert!(c().cozumle("kubernetesten").is_empty());
     assert!(c().cumle(&["Dockerdan"])[0].is_none());
 
     // Kesmeli ve kesmesiz yüksek kesinlikli OOV çekim soyma.
