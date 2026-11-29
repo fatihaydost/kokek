@@ -393,7 +393,8 @@ fn global_help_version_and_usage_exit_codes() {
         &["restore", "--format", "tsv", "gozluk"][..],
         &["suggest", "--max", "notanumber", "ktap"][..],
         &["inspect"][..],
-        &["inspect", "a.kkl1", "--format", "tsv"][..],
+        &["inspect", "a.kkl1", "--format", "xml"][..],
+        &["inspect", "a.kkl1", "--format", "conllu"][..],
     ] {
         let out = run_cli(bad_args);
         assert_eq!(
@@ -549,6 +550,299 @@ fn analyze_contextual_modes_and_formats() {
     for line in lines {
         let parsed = parse_json(line);
         assert!(parsed.as_obj_get("sentences").is_some());
+    }
+}
+
+#[test]
+fn analyze_conllu_mwt_modes_stdin_and_exit_codes() {
+    // 1. Default MWT mode (copula-and-ki): splits both -ki and bound copula
+    let def = run_cli(&[
+        "analyze",
+        "--format",
+        "conllu",
+        "Evdeki kitaplar başlıyorlarmış.",
+    ]);
+    assert_eq!(def.status.code(), Some(0), "stderr: {}", stderr_str(&def));
+    let def_out = stdout_str(&def);
+    assert!(def_out.contains("# sent_id = 1\n"), "{def_out}");
+    assert!(
+        def_out.contains("# text = Evdeki kitaplar başlıyorlarmış.\n"),
+        "{def_out}"
+    );
+    assert!(def_out.contains("1-2\tEvdeki\t"), "{def_out}");
+    assert!(def_out.contains("\n1\tEvde\t"), "{def_out}");
+    assert!(def_out.contains("\n2\tki\t"), "{def_out}");
+    assert!(def_out.contains("\n4-5\tbaşlıyorlarmış\t"), "{def_out}");
+    for line in def_out.lines() {
+        if !line.is_empty() && !line.starts_with('#') {
+            assert_eq!(
+                line.split('\t').count(),
+                10,
+                "expected 10 CoNLL-U columns: {line:?}"
+            );
+        }
+    }
+
+    // 2. --mwt copula-only: keeps Evdeki unsplit, splits başlıyorlarmış
+    let cop_only = run_cli(&[
+        "analyze",
+        "-f",
+        "conllu",
+        "--mwt",
+        "copula-only",
+        "Evdeki kitaplar başlıyorlarmış.",
+    ]);
+    assert_eq!(
+        cop_only.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&cop_only)
+    );
+    let cop_out = stdout_str(&cop_only);
+    assert!(!cop_out.contains("1-2\tEvdeki\t"), "{cop_out}");
+    assert!(cop_out.contains("1\tEvdeki\t"), "{cop_out}");
+    assert!(cop_out.contains("3-4\tbaşlıyorlarmış\t"), "{cop_out}");
+
+    // 3. --mwt none: zero MWT range rows
+    let mwt_none = run_cli(&[
+        "analyze",
+        "--format=conllu",
+        "--mwt=none",
+        "Evdeki kitaplar başlıyorlarmış.",
+    ]);
+    assert_eq!(
+        mwt_none.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&mwt_none)
+    );
+    let none_out = stdout_str(&mwt_none);
+    assert!(none_out.contains("1\tEvdeki\t"), "{none_out}");
+    assert!(none_out.contains("2\tkitaplar\t"), "{none_out}");
+    assert!(none_out.contains("3\tbaşlıyorlarmış\t"), "{none_out}");
+    assert!(none_out.contains("4\t.\t"), "{none_out}");
+    for line in none_out.lines() {
+        if !line.is_empty() && !line.starts_with('#') {
+            let id_col = line.split('\t').next().unwrap_or("");
+            assert!(
+                !id_col.contains('-'),
+                "unexpected MWT span in --mwt none: {line}"
+            );
+        }
+    }
+
+    // 4. Empty & multiline stdin (Review Focus #5)
+    for fmt in ["text", "tsv", "json", "conllu"] {
+        let empty = run_cli_stdin(&["analyze", "--format", fmt], "");
+        assert_eq!(
+            empty.status.code(),
+            Some(0),
+            "empty stdin failed for {fmt}: {}",
+            stderr_str(&empty)
+        );
+        assert_eq!(stdout_str(&empty), "", "expected empty stdout for {fmt}");
+    }
+    let blank_conllu = run_cli_stdin(&["analyze", "--format", "conllu"], "   \n\n\t\n");
+    assert_eq!(blank_conllu.status.code(), Some(0));
+    assert_eq!(stdout_str(&blank_conllu), "");
+
+    let multi_conllu = run_cli_stdin(
+        &["analyze", "--format", "conllu"],
+        "Evdeki kitaplar.\n\nBaşlıyorlarmış.\n",
+    );
+    assert_eq!(
+        multi_conllu.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&multi_conllu)
+    );
+    let multi_out = stdout_str(&multi_conllu);
+    assert!(multi_out.contains("# sent_id = 1\n"), "{multi_out}");
+    assert!(multi_out.contains("\n\n# sent_id = 2\n"), "{multi_out}");
+    for line in multi_out.lines() {
+        if !line.is_empty() && !line.starts_with('#') {
+            assert_eq!(line.split('\t').count(), 10, "bad CoNLL-U row: {line:?}");
+        }
+    }
+
+    // 5. Usage errors -> exit code 2 (--format conllu --word, unknown --mwt, conllu on stem)
+    for bad in [
+        &["analyze", "--format", "conllu", "--word", "kitabı"][..],
+        &["analyze", "-w", "-f", "conllu", "kitabı"][..],
+        &["analyze", "--format", "conllu", "--mwt", "bogus", "Evdeki"][..],
+        &["analyze", "--mwt"][..],
+        &["stem", "--format", "conllu", "kitaplar"][..],
+    ] {
+        let out = run_cli(bad);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {bad:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+    }
+}
+
+#[test]
+fn analyze_styles_across_text_tsv_json_and_errors() {
+    // 1. Default JSON includes "formatted" in zemberek style while preserving "segmentation"
+    let def_json = run_cli(&["analyze", "--format", "json", "kitaplarımızdan"]);
+    assert_eq!(
+        def_json.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&def_json)
+    );
+    let doc = parse_json(&stdout_str(&def_json));
+    let tok0 = &doc
+        .as_obj_get("sentences")
+        .and_then(JsonVal::as_array)
+        .expect("sentences")[0]
+        .as_obj_get("tokens")
+        .and_then(JsonVal::as_array)
+        .expect("tokens")[0];
+    let analysis0 = tok0.as_obj_get("analysis").expect("analysis");
+    assert_eq!(
+        analysis0
+            .as_obj_get("segmentation")
+            .and_then(JsonVal::as_str),
+        Some("kitap+lar+ımız+dan")
+    );
+    assert_eq!(
+        analysis0.as_obj_get("formatted").and_then(JsonVal::as_str),
+        Some("[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl")
+    );
+
+    // 2. --format json --style across all 8 styles (sentence & --word)
+    for (style, word, expected) in [
+        (
+            "zemberek",
+            "kitaplarımızdan",
+            "[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl",
+        ),
+        ("oflazer", "kitaplarımızdan", "kitap+Noun+A3pl+P1pl+Abl"),
+        (
+            "oflazer94",
+            "gelmeyecekmiş",
+            "gel+Verb+Neg+Fut^DB+Verb+Zero+Narr+A3sg",
+        ),
+        ("oflazer-sak", "gelmeyecekmiş", "gel+Verb+Neg+Fut+Narr+A3sg"),
+        (
+            "oflazer-starlang",
+            "kitaplarımızdan",
+            "kitap+NOUN+A3PL+P1PL+ABL",
+        ),
+        ("apertium", "kitaplarımızdan", "kitap<n><pl><px1pl><abl>"),
+        (
+            "unimorph",
+            "kitaplarımızdan",
+            "kitap\tkitaplarımızdan\tN;ABL;PL;PSS1P",
+        ),
+        (
+            "leipzig",
+            "kitaplarımızdan",
+            "kitap-lar-ımız-dan\tkitap-PL-POSS.1PL-ABL",
+        ),
+    ] {
+        let j = run_cli(&["analyze", "--format", "json", "--style", style, word]);
+        assert_eq!(
+            j.status.code(),
+            Some(0),
+            "style {style} json failed: {}",
+            stderr_str(&j)
+        );
+        let jdoc = parse_json(&stdout_str(&j));
+        let formatted = jdoc
+            .as_obj_get("sentences")
+            .and_then(JsonVal::as_array)
+            .expect("sentences")[0]
+            .as_obj_get("tokens")
+            .and_then(JsonVal::as_array)
+            .expect("tokens")[0]
+            .as_obj_get("analysis")
+            .and_then(|a| a.as_obj_get("formatted"))
+            .and_then(JsonVal::as_str);
+        assert_eq!(formatted, Some(expected), "mismatch for --style {style}");
+
+        let wj = run_cli(&[
+            "analyze", "--word", "--format", "json", "--style", style, word,
+        ]);
+        assert_eq!(wj.status.code(), Some(0));
+        let wdoc = parse_json(&stdout_str(&wj));
+        let wparses = wdoc
+            .as_obj_get("analyses")
+            .and_then(JsonVal::as_array)
+            .expect("analyses");
+        assert!(
+            wparses
+                .iter()
+                .any(|p| p.as_obj_get("formatted").and_then(JsonVal::as_str) == Some(expected)),
+            "--word json missing {expected:?} for style {style}: {wparses:?}"
+        );
+    }
+
+    // 3. --style inside text and tsv envelopes
+    let txt_leipzig = run_cli(&["analyze", "--style", "leipzig", "kitaplarımızdan"]);
+    assert_eq!(txt_leipzig.status.code(), Some(0));
+    let tl_out = stdout_str(&txt_leipzig);
+    assert!(
+        tl_out.contains("kitap-lar-ımız-dan\tkitap-PL-POSS.1PL-ABL"),
+        "{tl_out}"
+    );
+
+    let txt_zem = run_cli(&["analyze", "--style=zemberek", "kitaplarımızdan"]);
+    assert_eq!(txt_zem.status.code(), Some(0));
+    assert!(stdout_str(&txt_zem).contains("[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl"));
+
+    let tsv_star = run_cli(&[
+        "analyze",
+        "--format",
+        "tsv",
+        "--style",
+        "oflazer-starlang",
+        "kitaplarımızdan aldı.",
+    ]);
+    assert_eq!(tsv_star.status.code(), Some(0));
+    let tsv_out = stdout_str(&tsv_star);
+    #[cfg(not(feature = "ud"))]
+    let expected_cols = 7usize;
+    #[cfg(feature = "ud")]
+    let expected_cols = 9usize;
+    let rows: Vec<Vec<&str>> = tsv_out.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 3);
+    for r in &rows {
+        assert_eq!(r.len(), expected_cols, "TSV col count broke: {r:?}");
+    }
+    assert_eq!(rows[0][5], "kitap+NOUN+A3PL+P1PL+ABL");
+
+    // TSV column count stays invariant even with multi-tab styles like leipzig / unimorph
+    let tsv_leipzig = run_cli(&[
+        "analyze",
+        "--format",
+        "tsv",
+        "--style",
+        "leipzig",
+        "kitaplarımızdan.",
+    ]);
+    assert_eq!(tsv_leipzig.status.code(), Some(0));
+    for line in stdout_str(&tsv_leipzig).lines() {
+        assert_eq!(line.split('\t').count(), expected_cols, "{line:?}");
+    }
+
+    // 4. Unknown or missing --style -> exit code 2
+    for bad in [
+        &["analyze", "--style", "bogus", "kitap"][..],
+        &["analyze", "--style"][..],
+    ] {
+        let out = run_cli(bad);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {bad:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
     }
 }
 
@@ -836,6 +1130,10 @@ fn inspect_valid_kkl1_and_kkm1_artifacts() {
         Some("KKL1")
     );
     assert_eq!(
+        doc.as_obj_get("version").and_then(JsonVal::as_num),
+        Some(2.0)
+    );
+    assert_eq!(
         doc.as_obj_get("crc32_valid").and_then(JsonVal::as_bool),
         Some(true)
     );
@@ -850,6 +1148,57 @@ fn inspect_valid_kkl1_and_kkm1_artifacts() {
             .expect("roots")
             > 40_000.0
     );
+    assert!(
+        doc.as_obj_get("extra_attr_count")
+            .and_then(JsonVal::as_num)
+            .expect("extra_attr_count")
+            >= 400.0
+    );
+    assert_eq!(
+        doc.as_obj_get("multi_pron_count").and_then(JsonVal::as_num),
+        Some(75.0)
+    );
+
+    // KKL2 full lexicon (text format)
+    let kkl_full_txt = run_cli(&[
+        "inspect",
+        dd.join("lexicon.kkl1").to_str().expect("utf8 path"),
+    ]);
+    assert_eq!(
+        kkl_full_txt.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&kkl_full_txt)
+    );
+    let full_txt = stdout_str(&kkl_full_txt);
+    assert!(full_txt.contains("version: 2"), "{full_txt}");
+    assert!(full_txt.contains("extra_attr_count: 410"), "{full_txt}");
+    assert!(full_txt.contains("multi_pron_count: 75"), "{full_txt}");
+
+    // KKL2 full lexicon (tsv format)
+    let kkl_full_tsv = run_cli(&[
+        "inspect",
+        dd.join("lexicon.kkl1").to_str().expect("utf8 path"),
+        "--format",
+        "tsv",
+    ]);
+    assert_eq!(
+        kkl_full_tsv.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&kkl_full_tsv)
+    );
+    let full_tsv = stdout_str(&kkl_full_tsv);
+    let mut tsv_kv = std::collections::HashMap::new();
+    for line in full_tsv.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 2, "expected 2 TSV columns in inspect: {line:?}");
+        tsv_kv.insert(cols[0], cols[1]);
+    }
+    assert_eq!(tsv_kv.get("format"), Some(&"KKL1"));
+    assert_eq!(tsv_kv.get("version"), Some(&"2"));
+    assert_eq!(tsv_kv.get("extra_attr_count"), Some(&"410"));
+    assert_eq!(tsv_kv.get("multi_pron_count"), Some(&"75"));
 
     // KKL1 slim lexicon (text format)
     let kkl_slim = run_cli(&[
@@ -1015,11 +1364,25 @@ fn inspect_rejects_corrupt_truncated_bad_magic_and_missing_files() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr_str(&out).contains("invalid binary magic"));
 
-    // Truncated KKL1 -> exit 1
-    let trunc_kkl = TempFileGuard::new("trunc.kkl1", b"KKL1\x01\x00\x01\x00");
+    // Legacy KKL1 v1 header -> exit 1 (unsupported version)
+    let v1_kkl = TempFileGuard::new("v1.kkl1", b"KKL1\x01\x00\x01\x00");
+    let out = run_cli(&["inspect", v1_kkl.path().to_str().expect("utf8")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr_str(&out).contains("unsupported KKL1 format version 1 (supported: 2)"),
+        "unexpected stderr: {}",
+        stderr_str(&out)
+    );
+
+    // Truncated KKL2 (version 2) -> exit 1
+    let trunc_kkl = TempFileGuard::new("trunc.kkl1", b"KKL1\x02\x00\x01\x00");
     let out = run_cli(&["inspect", trunc_kkl.path().to_str().expect("utf8")]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stderr_str(&out).contains("truncated KKL1"));
+    assert!(
+        stderr_str(&out).contains("truncated KKL1"),
+        "unexpected stderr: {}",
+        stderr_str(&out)
+    );
 
     // Corrupt CRC-32 in KKM1 -> exit 1
     let mut corrupt_kkm = fs::read(dd.join("secim_slim.kkm1")).expect("read secim_slim.kkm1");

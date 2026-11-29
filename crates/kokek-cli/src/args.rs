@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use kokek_core::{AnalysisMode, ApostrophePolicy, Pos, PronounKind};
+use kokek_core::{
+    AnalysisMode, ApostrophePolicy, MwtSplitMode, OflazerDialect, OutputFormat as MorphFormat, Pos,
+    PronounKind,
+};
 
 use crate::CliError;
 
@@ -16,12 +19,21 @@ const RESTORE_HINT: &str = "Try 'kokek restore --help' for usage.";
 const SUGGEST_HINT: &str = "Try 'kokek suggest --help' for usage.";
 const INSPECT_HINT: &str = "Try 'kokek inspect --help' for usage.";
 
-/// Supported CLI output encodings.
+/// Supported CLI output encodings for non-`analyze` subcommands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputFormat {
     Text,
     Tsv,
     Json,
+}
+
+/// Supported CLI output framings for `kokek analyze`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnalyzeFormat {
+    Text,
+    Tsv,
+    Json,
+    Conllu,
 }
 
 /// Parsed part-of-speech specification supporting both exact [`Pos`] and generic `"Pronoun"`.
@@ -38,7 +50,9 @@ pub(crate) enum Command {
     Version,
     Analyze {
         mode: AnalysisMode,
-        format: OutputFormat,
+        format: AnalyzeFormat,
+        style: Option<MorphFormat>,
+        mwt: MwtSplitMode,
         dicts: Vec<PathBuf>,
         word_mode: bool,
         text: Vec<String>,
@@ -130,7 +144,7 @@ GLOBAL OPTIONS:
 
 COMMON OPTIONS (where applicable):
   --mode <strict|flexible|informal>   Analysis orthographic mode (default: strict)
-  --format <text|tsv|json>            Output format (default: text; NDJSON on stdin)
+  --format <text|tsv|json|conllu>     Output format (default: text; NDJSON on stdin)
   --dict <path>                       Load custom Zemberek .dict layer (repeatable)
 
 EXIT CODES:
@@ -142,16 +156,20 @@ Run 'kokek <SUBCOMMAND> --help' for subcommand details.",
 
         Some(HelpTopic::Analyze) => "\
 USAGE:
-  kokek analyze [--mode strict|flexible|informal] [--format text|tsv|json] [--dict <path>] [--word] [TEXT...]
+  kokek analyze [--mode strict|flexible|informal] [--format text|tsv|json|conllu] [--style <STYLE>] [--mwt copula-and-ki|copula-only|none] [--dict <path>] [--word] [TEXT...]
 
 DESCRIPTION:
   Segments text into sentences and tokens and disambiguates morphological analyses.
   With --word, lists all valid morphological candidate parses per input word.
+  With --format conllu, emits 10-column Universal Dependencies v2 CoNLL-U sentences.
   Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
 
 OPTIONS:
   -m, --mode <MODE>     strict (default), flexible, or informal
-  -f, --format <FMT>    text (default), tsv, or json (NDJSON when streaming stdin)
+  -f, --format <FMT>    text (default), tsv, json (NDJSON on stdin), or conllu
+      --style <STYLE>   Morphological notation: zemberek (default), oflazer, oflazer94,
+                        oflazer-sak, oflazer-starlang, apertium, unimorph, or leipzig
+      --mwt <MWT>       MWT splitting for --format conllu: copula-and-ki (default), copula-only, or none
   -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
   -w, --word            Emit all morphological candidates per word instead of disambiguating
   -h, --help            Print this help",
@@ -246,14 +264,14 @@ OPTIONS:
 
         Some(HelpTopic::Inspect) => "\
 USAGE:
-  kokek inspect <path> [--format text|json]
+  kokek inspect <path> [--format text|tsv|json]
 
 DESCRIPTION:
-  Validates a KKL1 lexicon or KKM1 quantized model binary artifact using zero-copy
+  Validates a KKL1/KKL2 lexicon or KKM1 quantized model binary artifact using zero-copy
   readers (header, layout, schema hash, and IEEE CRC-32) and prints a structured summary.
 
 OPTIONS:
-  -f, --format <FMT>    text (default) or json
+  -f, --format <FMT>    text (default), tsv, or json
   -h, --help            Print this help",
     }
 }
@@ -368,6 +386,50 @@ fn parse_format(raw: &str, allow_tsv: bool, hint: &'static str) -> Result<Output
     }
 }
 
+fn parse_analyze_format(raw: &str, hint: &'static str) -> Result<AnalyzeFormat, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "text" => Ok(AnalyzeFormat::Text),
+        "tsv" => Ok(AnalyzeFormat::Tsv),
+        "json" => Ok(AnalyzeFormat::Json),
+        "conllu" => Ok(AnalyzeFormat::Conllu),
+        _ => Err(CliError::usage(
+            format!("invalid --format {raw:?} (expected text, tsv, json, or conllu)"),
+            hint,
+        )),
+    }
+}
+
+fn parse_style(raw: &str, hint: &'static str) -> Result<MorphFormat, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "zemberek" => Ok(MorphFormat::ZemberekDefault),
+        "oflazer" => Ok(MorphFormat::Oflazer(OflazerDialect::MetuSabanci)),
+        "oflazer94" => Ok(MorphFormat::Oflazer(OflazerDialect::Oflazer94)),
+        "oflazer-sak" => Ok(MorphFormat::Oflazer(OflazerDialect::Sak2008)),
+        "oflazer-starlang" => Ok(MorphFormat::Oflazer(OflazerDialect::StarlangUpper)),
+        "apertium" => Ok(MorphFormat::Apertium),
+        "unimorph" => Ok(MorphFormat::UniMorph),
+        "leipzig" => Ok(MorphFormat::Leipzig),
+        _ => Err(CliError::usage(
+            format!(
+                "invalid --style {raw:?} (expected zemberek, oflazer, oflazer94, oflazer-sak, oflazer-starlang, apertium, unimorph, or leipzig)"
+            ),
+            hint,
+        )),
+    }
+}
+
+fn parse_mwt(raw: &str, hint: &'static str) -> Result<MwtSplitMode, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "copula-and-ki" => Ok(MwtSplitMode::CopulaAndKi),
+        "copula-only" => Ok(MwtSplitMode::CopulaOnly),
+        "none" => Ok(MwtSplitMode::None),
+        _ => Err(CliError::usage(
+            format!("invalid --mwt {raw:?} (expected copula-and-ki, copula-only, or none)"),
+            hint,
+        )),
+    }
+}
+
 fn parse_apostrophe(raw: &str, hint: &'static str) -> Result<ApostrophePolicy, CliError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "auto" => Ok(ApostrophePolicy::Auto),
@@ -435,7 +497,9 @@ pub(crate) fn parse_pos(raw: &str) -> Option<ParsedPos> {
 
 fn parse_analyze(args: &[String]) -> Result<Command, CliError> {
     let mut mode = AnalysisMode::Strict;
-    let mut format = OutputFormat::Text;
+    let mut format = AnalyzeFormat::Text;
+    let mut style = None;
+    let mut mwt = MwtSplitMode::CopulaAndKi;
     let mut dicts = Vec::new();
     let mut word_mode = false;
     let mut text = Vec::new();
@@ -463,7 +527,15 @@ fn parse_analyze(args: &[String]) -> Result<Command, CliError> {
             }
             "-f" | "--format" => {
                 let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
-                format = parse_format(val, true, ANALYZE_HINT)?;
+                format = parse_analyze_format(val, ANALYZE_HINT)?;
+            }
+            "--style" => {
+                let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
+                style = Some(parse_style(val, ANALYZE_HINT)?);
+            }
+            "--mwt" => {
+                let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
+                mwt = parse_mwt(val, ANALYZE_HINT)?;
             }
             "-d" | "--dict" => {
                 let val = take_value(args, &mut i, flag, inline, ANALYZE_HINT)?;
@@ -488,9 +560,18 @@ fn parse_analyze(args: &[String]) -> Result<Command, CliError> {
         i += 1;
     }
 
+    if format == AnalyzeFormat::Conllu && word_mode {
+        return Err(CliError::usage(
+            "--format conllu cannot be combined with --word (CoNLL-U requires sentence disambiguation)",
+            ANALYZE_HINT,
+        ));
+    }
+
     Ok(Command::Analyze {
         mode,
         format,
+        style,
+        mwt,
         dicts,
         word_mode,
         text,
@@ -859,7 +940,7 @@ fn parse_inspect(args: &[String]) -> Result<Command, CliError> {
             "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Inspect))),
             "-f" | "--format" => {
                 let val = take_value(args, &mut i, flag, inline, INSPECT_HINT)?;
-                format = parse_format(val, false, INSPECT_HINT)?;
+                format = parse_format(val, true, INSPECT_HINT)?;
             }
             other => {
                 return Err(CliError::usage(

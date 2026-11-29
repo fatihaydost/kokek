@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use kokek_core::{Analysis, Suggestion};
+use kokek_core::{Analysis, OutputFormat as MorphFormat, Suggestion};
 
 /// Appends `s` as an RFC 8259 JSON string literal (`"`, `\`, control characters `< 0x20`).
 pub(crate) fn push_json_str(out: &mut String, s: &str) {
@@ -52,7 +52,7 @@ pub(crate) fn push_json_f32(out: &mut String, val: f32) {
 }
 
 /// Appends a single [`Analysis`] JSON object with canonical English snake_case keys.
-pub(crate) fn push_analysis(out: &mut String, a: &Analysis) {
+pub(crate) fn push_analysis(out: &mut String, a: &Analysis, surface: &str, style: MorphFormat) {
     out.push_str("{\"root\":");
     push_json_str(out, &a.root);
     out.push_str(",\"stem\":");
@@ -89,17 +89,24 @@ pub(crate) fn push_analysis(out: &mut String, a: &Analysis) {
     }
     out.push_str("},\"ud_feats_str\":");
     push_json_str(out, &feats.to_string());
+    out.push_str(",\"formatted\":");
+    push_json_str(out, &a.format_as(surface, style));
     out.push('}');
 }
 
 /// Appends a JSON array of [`Analysis`] objects.
-pub(crate) fn push_analyses(out: &mut String, analyses: &[Analysis]) {
+pub(crate) fn push_analyses(
+    out: &mut String,
+    analyses: &[Analysis],
+    surface: &str,
+    style: MorphFormat,
+) {
     out.push('[');
     for (idx, a) in analyses.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
-        push_analysis(out, a);
+        push_analysis(out, a, surface, style);
     }
     out.push(']');
 }

@@ -21,6 +21,7 @@ enum ArtifactReport {
     Kkl1 {
         size_bytes: usize,
         header: Kkl1Header,
+        multi_pron_count: u32,
     },
     Kkm1Scalar {
         size_bytes: usize,
@@ -51,9 +52,14 @@ fn validate_artifact(bytes: Vec<u8>) -> Result<ArtifactReport, KokekError> {
 
     if magic == KKL1_MAGIC {
         let lex = CompiledLexicon::from_vec(bytes)?;
+        let header = lex.header();
+        let multi_pron_count = (0..header.root_count)
+            .filter(|&rid| lex.root_pronunciations(rid).len() > 1)
+            .count() as u32;
         return Ok(ArtifactReport::Kkl1 {
             size_bytes,
-            header: lex.header(),
+            header,
+            multi_pron_count,
         });
     }
 
@@ -136,7 +142,11 @@ pub(crate) fn run_inspect(
     let mut buf = String::with_capacity(512);
     match format {
         OutputFormat::Text => match report {
-            ArtifactReport::Kkl1 { size_bytes, header } => {
+            ArtifactReport::Kkl1 {
+                size_bytes,
+                header,
+                multi_pron_count,
+            } => {
                 let includes_proper = (header.flags & FLAG_INCLUDES_CORPUS_PROPER) != 0;
                 let profile = if includes_proper {
                     "full: includes corpus proper nouns"
@@ -166,13 +176,16 @@ pub(crate) fn run_inspect(
                     header.ascii_stem_count, header.ascii_target_count
                 );
                 let _ = writeln!(buf, "abbreviations: {}", header.abbr_count);
+                let _ = writeln!(buf, "extra_attr_count: {}", header.extra_attr_count);
+                let _ = writeln!(buf, "multi_pron_count: {multi_pron_count}");
                 let _ = writeln!(
                     buf,
-                    "extras: ham={} pron={} comp={} vstem={}",
+                    "extras: ham={} pron={} (multi_pron={multi_pron_count}) comp={} vstem={} attrs={}",
                     header.extra_ham_count,
                     header.extra_pron_count,
                     header.extra_comp_count,
-                    header.extra_vstem_count
+                    header.extra_vstem_count,
+                    header.extra_attr_count,
                 );
             }
             ArtifactReport::Kkm1Scalar { size_bytes, header } => {
@@ -210,13 +223,17 @@ pub(crate) fn run_inspect(
         },
         OutputFormat::Json => {
             match report {
-                ArtifactReport::Kkl1 { size_bytes, header } => {
+                ArtifactReport::Kkl1 {
+                    size_bytes,
+                    header,
+                    multi_pron_count,
+                } => {
                     let includes_proper = (header.flags & FLAG_INCLUDES_CORPUS_PROPER) != 0;
                     buf.push_str("{\"format\":\"KKL1\",\"path\":");
                     push_json_str(&mut buf, &path_str);
                     let _ = write!(
                         buf,
-                        ",\"size_bytes\":{size_bytes},\"version\":{},\"flags\":\"0x{:04x}\",\"includes_corpus_proper\":{includes_proper},\"lexicon_hash\":\"0x{:016x}\",\"crc32\":\"0x{:08x}\",\"crc32_valid\":true,\"root_count\":{},\"verified_root_count\":{},\"stem_count\":{},\"stem_record_count\":{},\"ascii_stem_count\":{},\"ascii_target_count\":{},\"abbr_count\":{},\"extra_ham_count\":{},\"extra_pron_count\":{},\"extra_comp_count\":{},\"extra_vstem_count\":{}}}",
+                        ",\"size_bytes\":{size_bytes},\"version\":{},\"flags\":\"0x{:04x}\",\"includes_corpus_proper\":{includes_proper},\"lexicon_hash\":\"0x{:016x}\",\"crc32\":\"0x{:08x}\",\"crc32_valid\":true,\"root_count\":{},\"verified_root_count\":{},\"stem_count\":{},\"stem_record_count\":{},\"ascii_stem_count\":{},\"ascii_target_count\":{},\"abbr_count\":{},\"extra_ham_count\":{},\"extra_pron_count\":{},\"multi_pron_count\":{multi_pron_count},\"extra_comp_count\":{},\"extra_vstem_count\":{},\"extra_attr_count\":{}}}",
                         header.version,
                         header.flags,
                         header.lexicon_hash,
@@ -232,6 +249,7 @@ pub(crate) fn run_inspect(
                         header.extra_pron_count,
                         header.extra_comp_count,
                         header.extra_vstem_count,
+                        header.extra_attr_count,
                     );
                 }
                 ArtifactReport::Kkm1Scalar { size_bytes, header } => {
@@ -281,12 +299,73 @@ pub(crate) fn run_inspect(
             }
             buf.push('\n');
         }
-        OutputFormat::Tsv => {
-            return Err(CliError::usage(
-                "invalid --format \"tsv\" for 'inspect' (expected text or json)",
-                "Try 'kokek inspect --help' for usage.",
-            ));
-        }
+        OutputFormat::Tsv => match report {
+            ArtifactReport::Kkl1 {
+                size_bytes,
+                header,
+                multi_pron_count,
+            } => {
+                let includes_proper = (header.flags & FLAG_INCLUDES_CORPUS_PROPER) != 0;
+                let _ = writeln!(buf, "format\tKKL1");
+                let _ = writeln!(buf, "path\t{path_str}");
+                let _ = writeln!(buf, "size_bytes\t{size_bytes}");
+                let _ = writeln!(buf, "version\t{}", header.version);
+                let _ = writeln!(buf, "flags\t0x{:04x}", header.flags);
+                let _ = writeln!(buf, "includes_corpus_proper\t{includes_proper}");
+                let _ = writeln!(buf, "lexicon_hash\t0x{:016x}", header.lexicon_hash);
+                let _ = writeln!(buf, "crc32\t0x{:08x}", header.crc32);
+                let _ = writeln!(buf, "crc32_valid\ttrue");
+                let _ = writeln!(buf, "root_count\t{}", header.root_count);
+                let _ = writeln!(buf, "verified_root_count\t{}", header.verified_root_count);
+                let _ = writeln!(buf, "stem_count\t{}", header.stem_count);
+                let _ = writeln!(buf, "stem_record_count\t{}", header.stem_record_count);
+                let _ = writeln!(buf, "ascii_stem_count\t{}", header.ascii_stem_count);
+                let _ = writeln!(buf, "ascii_target_count\t{}", header.ascii_target_count);
+                let _ = writeln!(buf, "abbr_count\t{}", header.abbr_count);
+                let _ = writeln!(buf, "extra_ham_count\t{}", header.extra_ham_count);
+                let _ = writeln!(buf, "extra_pron_count\t{}", header.extra_pron_count);
+                let _ = writeln!(buf, "multi_pron_count\t{multi_pron_count}");
+                let _ = writeln!(buf, "extra_comp_count\t{}", header.extra_comp_count);
+                let _ = writeln!(buf, "extra_vstem_count\t{}", header.extra_vstem_count);
+                let _ = writeln!(buf, "extra_attr_count\t{}", header.extra_attr_count);
+            }
+            ArtifactReport::Kkm1Scalar { size_bytes, header } => {
+                let _ = writeln!(buf, "format\tKKM1");
+                let _ = writeln!(buf, "path\t{path_str}");
+                let _ = writeln!(buf, "size_bytes\t{size_bytes}");
+                let _ = writeln!(buf, "version\t{}", header.version);
+                let _ = writeln!(buf, "model_kind\t{}", model_kind_label(header.model_kind));
+                let _ = writeln!(buf, "quant_type\t{}", quant_type_label(header.quant_type));
+                let _ = writeln!(buf, "schema_hash\t0x{:016x}", header.schema_hash);
+                let _ = writeln!(buf, "schema_valid\ttrue");
+                let _ = writeln!(buf, "scale\t{}", header.scale);
+                let _ = writeln!(buf, "entry_count\t{}", header.entry_count);
+                let _ = writeln!(buf, "table_capacity\t{}", header.table_capacity);
+                let _ = writeln!(buf, "crc32\t0x{:08x}", header.crc32);
+                let _ = writeln!(buf, "crc32_valid\ttrue");
+            }
+            ArtifactReport::Kkm1Upos {
+                size_bytes,
+                header,
+                subheader,
+            } => {
+                let _ = writeln!(buf, "format\tKKM1");
+                let _ = writeln!(buf, "path\t{path_str}");
+                let _ = writeln!(buf, "size_bytes\t{size_bytes}");
+                let _ = writeln!(buf, "version\t{}", header.version);
+                let _ = writeln!(buf, "model_kind\t{}", model_kind_label(header.model_kind));
+                let _ = writeln!(buf, "quant_type\t{}", quant_type_label(header.quant_type));
+                let _ = writeln!(buf, "schema_hash\t0x{:016x}", header.schema_hash);
+                let _ = writeln!(buf, "schema_valid\ttrue");
+                let _ = writeln!(buf, "scale\t{}", header.scale);
+                let _ = writeln!(buf, "entry_count\t{}", header.entry_count);
+                let _ = writeln!(buf, "posting_count\t{}", subheader.posting_count);
+                let _ = writeln!(buf, "num_tags\t{}", subheader.num_tags);
+                let _ = writeln!(buf, "table_capacity\t{}", header.table_capacity);
+                let _ = writeln!(buf, "crc32\t0x{:08x}", header.crc32);
+                let _ = writeln!(buf, "crc32_valid\ttrue");
+            }
+        },
     }
 
     out.write_str(&buf)
