@@ -93,12 +93,12 @@ pub(crate) fn upos_modeli() -> &'static QuantizedUposModel {
     }
 }
 
-/// Sınırlı (azami 4.096 yuva, 2. görülme kabul politikası + sıfır-klonlu kuyruk lemma depolaması
+/// Sınırlı (azami 2.048 yuva, 2. görülme kabul politikası + sıfır-klonlu kuyruk lemma depolaması
 /// ile tek-geçişli hapax kirletmesiz ve düşük RSS'li) iş-parçacığı yerel UD kelime önbelleği.
 /// `(sözlük, overlay, secim/lemma/upos model imzaları)` anahtarı tablo düzeyinde tutulur;
 /// `CacheConfig::Disabled` veya `F32` modellerde devreye girmez ve çıktı `cumle_tam_sec_pos_koru`
 /// ile %100 bit-birebir aynıdır.
-const UD_CACHE_MAX_CAP: usize = 4096;
+const UD_CACHE_MAX_CAP: usize = 2048;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct UdCacheKey {
@@ -496,16 +496,22 @@ fn normalize_word_for_ud(
     )
 }
 
+/// Hem önbellekli (`UdWordEntry`) hem tek-geçişli geçici (`EphemeralUdWord`) UD kelime kaydı için
+/// ortak tek kaynaklı hazırlık: normalizasyon, Havuz-3 lemma adayları, sözlük/tür maskeleri ile
+/// durağan `secim` ve `lemma` nicemli öznitelik puanlarını doğrudan verilen tamponlara yazar.
 #[allow(clippy::too_many_arguments)]
-fn compute_ud_word_entry(
+#[inline]
+fn prepare_ud_word_into(
     word: &str,
-    adaylar: Arc<Vec<Analysis>>,
+    adaylar: &[Analysis],
     lex: LexiconView<'_>,
     analysis_model: &QuantizedModel,
     lemma_model: &QuantizedModel,
     kesimler: &mut Vec<crate::disambig::context::KesimOzeti>,
-    tmp_lemmas: &mut Vec<Analysis>,
-) -> UdWordEntry {
+    extra_lemmas_out: &mut Vec<Analysis>,
+    secim_out: &mut Vec<(FastAdayOzeti, i32)>,
+    lemma_out: &mut Vec<LemmaCandPre>,
+) -> (UdWordMeta, LemmaDelta, String) {
     let (
         kucuk_sapkasiz,
         parca,
@@ -524,13 +530,13 @@ fn compute_ud_word_entry(
         &duz_apo
     };
 
-    tmp_lemmas.clear();
+    let extra_start = extra_lemmas_out.len();
     let delta =
-        lemma_adaylari_pos_koru_delta(word, &kucuk_sapkasiz, duz_slice, &adaylar, tmp_lemmas);
+        lemma_adaylari_pos_koru_delta(word, &kucuk_sapkasiz, duz_slice, adaylar, extra_lemmas_out);
     let (lemma_base, lemma_extra): (&[Analysis], &[Analysis]) = match delta {
-        LemmaDelta::Identical => (adaylar.as_slice(), &[]),
-        LemmaDelta::AppendOnly => (adaylar.as_slice(), tmp_lemmas.as_slice()),
-        LemmaDelta::Replaced => (tmp_lemmas.as_slice(), &[]),
+        LemmaDelta::Identical => (adaylar, &[]),
+        LemmaDelta::AppendOnly => (adaylar, &extra_lemmas_out[extra_start..]),
+        LemmaDelta::Replaced => (&extra_lemmas_out[extra_start..], &[]),
     };
 
     kesimler.clear();
@@ -551,170 +557,8 @@ fn compute_ud_word_entry(
     };
 
     let compute_secim_static = adaylar.len() > 1;
-    let secim_pre: Box<[(FastAdayOzeti, i32)]> = if adaylar.is_empty() {
-        Box::new([])
-    } else {
-        adaylar
-            .iter()
-            .map(|a| {
-                let oz = FastAdayOzeti::cikar(a);
-                let sq = if compute_secim_static {
-                    let keys = tekli_static_keys(parca[0], parca[2], &oz);
-                    analysis_model.sum_quantized_i16(&keys)
-                } else {
-                    0
-                };
-                (oz, sq)
-            })
-            .collect()
-    };
-
-    let lemma_total = lemma_base.len() + lemma_extra.len();
-    let lemma_pre: Box<[LemmaCandPre]> = if lemma_total > 1 {
-        let bt = turler_mask & 0xfffff;
-        let kc = usize::from(char_len);
-        lemma_base
-            .iter()
-            .chain(lemma_extra.iter())
-            .enumerate()
-            .map(|(j, a)| {
-                let kes = kesimler[j];
-                let (keys, t, r, son, k) = lemma_static_keys(
-                    parca,
-                    bt,
-                    kc,
-                    duz_slice,
-                    a,
-                    kes.kesilen,
-                    u64::from(kes.derin_tur),
-                    u64::from(kes.kesilen_say),
-                    u64::from(kes.kesilen_sinif),
-                    kes.sozlukte,
-                );
-                let static_q = lemma_model.sum_quantized_i16(&keys);
-                LemmaCandPre {
-                    t,
-                    k,
-                    r,
-                    son,
-                    static_q,
-                }
-            })
-            .collect()
-    } else {
-        Box::new([])
-    };
-
-    let lemma_store = match delta {
-        LemmaDelta::Identical => CachedLemmaStore::Identical,
-        LemmaDelta::AppendOnly => {
-            CachedLemmaStore::AppendOnly(tmp_lemmas.drain(..).collect::<Box<[Analysis]>>())
-        }
-        LemmaDelta::Replaced => {
-            CachedLemmaStore::Replaced(tmp_lemmas.drain(..).collect::<Box<[Analysis]>>())
-        }
-    };
-
-    let duz_owned = if duz_apo.is_empty() {
-        kucuk_sapkasiz
-    } else {
-        duz_apo
-    };
-
-    UdWordEntry {
-        adaylar,
-        lemma_store,
-        duz: duz_owned.into_boxed_str(),
-        meta: UdWordMeta {
-            parca,
-            w5,
-            buyuk,
-            sekil: sek,
-            char_len,
-            punct_cls,
-            propn_tier_duz,
-            soru_eki,
-            zamir_sinifi,
-            sozluk_mask,
-            turler_mask,
-        },
-        secim_pre,
-        lemma_pre,
-    }
-}
-
-/// İlk görülme (hapax) kelimeler için sıfır `Arc` / sıfır `Box` / sıfır `adaylar` klonlu geçici
-/// kayıt üretir; tüm ara tamponlar `scratch` içinde cümleler arası yeniden kullanılır.
-fn push_ephemeral_ud_word(
-    word: &str,
-    adaylar: Arc<Vec<Analysis>>,
-    lex: LexiconView<'_>,
-    analysis_model: &QuantizedModel,
-    lemma_model: &QuantizedModel,
-    scratch: &mut UdSentScratch,
-) -> usize {
-    let (
-        kucuk_sapkasiz,
-        parca,
-        w5,
-        buyuk,
-        sek,
-        char_len,
-        punct_cls,
-        soru_eki,
-        zamir_sinifi,
-        duz_apo,
-    ) = normalize_word_for_ud(word);
-    let duz_slice: &str = if duz_apo.is_empty() {
-        &kucuk_sapkasiz
-    } else {
-        &duz_apo
-    };
-
-    let extra_start = scratch.eph_extra_lemmas.len();
-    let delta = lemma_adaylari_pos_koru_delta(
-        word,
-        &kucuk_sapkasiz,
-        duz_slice,
-        &adaylar,
-        &mut scratch.eph_extra_lemmas,
-    );
-    let extra_end = scratch.eph_extra_lemmas.len();
-    let lemma_store = match delta {
-        LemmaDelta::Identical => EphLemmaStore::Identical,
-        LemmaDelta::AppendOnly => EphLemmaStore::AppendOnly(extra_start, extra_end),
-        LemmaDelta::Replaced => EphLemmaStore::Replaced(extra_start, extra_end),
-    };
-    let (lemma_base, lemma_extra): (&[Analysis], &[Analysis]) = match lemma_store {
-        EphLemmaStore::Identical => (adaylar.as_slice(), &[]),
-        EphLemmaStore::AppendOnly(s, e) => (adaylar.as_slice(), &scratch.eph_extra_lemmas[s..e]),
-        EphLemmaStore::Replaced(s, e) => (&scratch.eph_extra_lemmas[s..e], &[]),
-    };
-
-    scratch.kesimler.clear();
-    let (sozluk_mask, turler_mask) = compute_word_turler_kesimler(
-        duz_slice,
-        buyuk,
-        lemma_base,
-        lemma_extra,
-        Some(lex),
-        None,
-        &mut scratch.kesimler,
-    );
-
-    let propn_tier_duz = if buyuk {
-        lex.root_tier(duz_slice, Pos::ProperNoun)
-    } else {
-        0
-    };
-
-    let duz_start = scratch.eph_duz.len();
-    scratch.eph_duz.push_str(duz_slice);
-    let duz_end = scratch.eph_duz.len();
-
-    let secim_start = scratch.eph_secim.len();
-    let compute_secim_static = adaylar.len() > 1;
-    for a in adaylar.iter() {
+    secim_out.reserve(adaylar.len());
+    for a in adaylar {
         let oz = FastAdayOzeti::cikar(a);
         let sq = if compute_secim_static {
             let keys = tekli_static_keys(parca[0], parca[2], &oz);
@@ -722,16 +566,16 @@ fn push_ephemeral_ud_word(
         } else {
             0
         };
-        scratch.eph_secim.push((oz, sq));
+        secim_out.push((oz, sq));
     }
-    let secim_end = scratch.eph_secim.len();
 
-    let lemma_start = scratch.eph_lemma.len();
-    if lemma_base.len() + lemma_extra.len() > 1 {
+    let lemma_total = lemma_base.len() + lemma_extra.len();
+    if lemma_total > 1 {
+        lemma_out.reserve(lemma_total);
         let bt = turler_mask & 0xfffff;
         let kc = usize::from(char_len);
         for (j, a) in lemma_base.iter().chain(lemma_extra.iter()).enumerate() {
-            let kes = scratch.kesimler[j];
+            let kes = kesimler[j];
             let (keys, t, r, son, k) = lemma_static_keys(
                 parca,
                 bt,
@@ -745,7 +589,7 @@ fn push_ephemeral_ud_word(
                 kes.sozlukte,
             );
             let static_q = lemma_model.sum_quantized_i16(&keys);
-            scratch.eph_lemma.push(LemmaCandPre {
+            lemma_out.push(LemmaCandPre {
                 t,
                 k,
                 r,
@@ -754,26 +598,113 @@ fn push_ephemeral_ud_word(
             });
         }
     }
-    let lemma_end = scratch.eph_lemma.len();
 
+    let duz_owned = if duz_apo.is_empty() {
+        kucuk_sapkasiz
+    } else {
+        duz_apo
+    };
+
+    let meta = UdWordMeta {
+        parca,
+        w5,
+        buyuk,
+        sekil: sek,
+        char_len,
+        punct_cls,
+        propn_tier_duz,
+        soru_eki,
+        zamir_sinifi,
+        sozluk_mask,
+        turler_mask,
+    };
+    (meta, delta, duz_owned)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_ud_word_entry(
+    word: &str,
+    adaylar: Arc<Vec<Analysis>>,
+    lex: LexiconView<'_>,
+    analysis_model: &QuantizedModel,
+    lemma_model: &QuantizedModel,
+    kesimler: &mut Vec<crate::disambig::context::KesimOzeti>,
+    tmp_lemmas: &mut Vec<Analysis>,
+) -> UdWordEntry {
+    tmp_lemmas.clear();
+    let mut secim_vec = Vec::with_capacity(adaylar.len());
+    let mut lemma_vec = Vec::new();
+    let (meta, delta, duz_owned) = prepare_ud_word_into(
+        word,
+        &adaylar,
+        lex,
+        analysis_model,
+        lemma_model,
+        kesimler,
+        tmp_lemmas,
+        &mut secim_vec,
+        &mut lemma_vec,
+    );
+    let lemma_store = match delta {
+        LemmaDelta::Identical => CachedLemmaStore::Identical,
+        LemmaDelta::AppendOnly => {
+            CachedLemmaStore::AppendOnly(tmp_lemmas.drain(..).collect::<Box<[Analysis]>>())
+        }
+        LemmaDelta::Replaced => {
+            CachedLemmaStore::Replaced(tmp_lemmas.drain(..).collect::<Box<[Analysis]>>())
+        }
+    };
+    UdWordEntry {
+        adaylar,
+        lemma_store,
+        duz: duz_owned.into_boxed_str(),
+        meta,
+        secim_pre: secim_vec.into_boxed_slice(),
+        lemma_pre: lemma_vec.into_boxed_slice(),
+    }
+}
+
+/// İlk görülme (hapax) kelimeler için sıfır `Arc` / sıfır `Box` / sıfır `adaylar` klonlu geçici
+/// kayıt üretir; tüm ara tamponlar `scratch` içinde cümleler arası yeniden kullanılır.
+fn push_ephemeral_ud_word(
+    word: &str,
+    adaylar: Arc<Vec<Analysis>>,
+    lex: LexiconView<'_>,
+    analysis_model: &QuantizedModel,
+    lemma_model: &QuantizedModel,
+    scratch: &mut UdSentScratch,
+) -> usize {
+    let extra_start = scratch.eph_extra_lemmas.len();
+    let secim_start = scratch.eph_secim.len();
+    let lemma_start = scratch.eph_lemma.len();
+    let (meta, delta, duz_owned) = prepare_ud_word_into(
+        word,
+        &adaylar,
+        lex,
+        analysis_model,
+        lemma_model,
+        &mut scratch.kesimler,
+        &mut scratch.eph_extra_lemmas,
+        &mut scratch.eph_secim,
+        &mut scratch.eph_lemma,
+    );
+    let extra_end = scratch.eph_extra_lemmas.len();
+    let secim_end = scratch.eph_secim.len();
+    let lemma_end = scratch.eph_lemma.len();
+    let duz_start = scratch.eph_duz.len();
+    scratch.eph_duz.push_str(&duz_owned);
+    let duz_end = scratch.eph_duz.len();
+    let lemma_store = match delta {
+        LemmaDelta::Identical => EphLemmaStore::Identical,
+        LemmaDelta::AppendOnly => EphLemmaStore::AppendOnly(extra_start, extra_end),
+        LemmaDelta::Replaced => EphLemmaStore::Replaced(extra_start, extra_end),
+    };
     let idx = scratch.eph_entries.len();
     scratch.eph_entries.push(EphemeralUdWord {
         adaylar,
         lemma_store,
         duz_range: (duz_start, duz_end),
-        meta: UdWordMeta {
-            parca,
-            w5,
-            buyuk,
-            sekil: sek,
-            char_len,
-            punct_cls,
-            propn_tier_duz,
-            soru_eki,
-            zamir_sinifi,
-            sozluk_mask,
-            turler_mask,
-        },
+        meta,
         secim_range: (secim_start, secim_end),
         lemma_range: (lemma_start, lemma_end),
     });

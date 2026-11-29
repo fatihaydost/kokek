@@ -1,6 +1,6 @@
 //! Feature extraction for morphological disambiguation, UD lemma selection, and UPOS tagging.
 
-use crate::automaton::{Analysis, MorphemeId, derived_pos_step, turetme_eki};
+use crate::automaton::{Analysis, MorphemeId, derived_pos_step};
 use crate::lexicon::binutil::fnv1a_64;
 use crate::lexicon::{Pos, PronounKind, fx, tur_no};
 use crate::phonology::{kucult, sapkasiz_harf};
@@ -578,43 +578,8 @@ pub(super) fn ek_sinifi(kimlik: &str) -> u8 {
     }
 }
 
-/// Hal ekinin bit sırası (`1..=7`); hal eki değilse `0`.
-#[inline]
-pub(super) fn hal_kodu(kimlik: &str) -> u64 {
-    match kimlik {
-        "Dat" => 1,
-        "Abl" => 2,
-        "Ins" => 3,
-        "Gen" => 4,
-        "Loc" => 5,
-        "Acc" => 6,
-        "Equ" => 7,
-        _ => 0,
-    }
-}
-
-/// Fiilimsi ekinin sınıfı: `1` `-mAk`, `2` `-mA`, `3` diğer isim-fiiller, `4` sıfat-fiil, `5` zarf-fiil.
-#[inline]
-fn fiilimsi_sinifi(kimlik: &str) -> u64 {
-    match kimlik {
-        "Inf1" => 1,
-        "Inf2" => 2,
-        "Inf3" | "ActOf" | "NotState" => 3,
-        "PastPart" | "FutPart" | "NarrPart" | "PresPart" | "AorPart" | "FeelLike" => 4,
-        "ByDoingSo"
-        | "AfterDoingSo"
-        | "When"
-        | "While"
-        | "SinceDoingSo"
-        | "WithoutHavingDoneSo"
-        | "WithoutBeingAbleToHaveDoneSo"
-        | "AsLongAs"
-        | "Adamantly" => 5,
-        _ => 0,
-    }
-}
-
-/// `MorphemeId` tabanlı sıfır dize karmalı fiilimsi sınıfı (`fiilimsi_sinifi` ile birebir).
+/// `MorphemeId` tabanlı sıfır dize karmalı fiilimsi sınıfı (`1` `-mAk`, `2` `-mA`, `3` diğer
+/// isim-fiiller, `4` sıfat-fiil, `5` zarf-fiil).
 #[inline(always)]
 const fn fiilimsi_sinifi_id(id: MorphemeId) -> u8 {
     use MorphemeId::*;
@@ -697,52 +662,15 @@ pub(super) fn upos_turler_ozeti(a: &Analysis) -> (u64, u64, u64, bool, bool) {
 /// Analizden kök türü, `derived_pos()`, UD etkin tür, son yapım eki, fiilimsi sınıfı ve çekim özeti çıkarır.
 #[inline]
 pub(super) fn upos_analiz_ozeti(a: &Analysis) -> (u64, u64, u64, u64, u64, u64) {
-    let kt = tur_no(a.pos);
-    let kst = tur_no(a.derived_pos());
-    let mut son_yapim = EKSIZ;
-    let mut fiilimsi = 0u64;
-    let mut cekim = 0u64;
-    let mut guncel_fiil = a.pos == Pos::Verb;
-    for e in &a.morphemes {
-        let k = e.id.as_str();
-        if turetme_eki(k) {
-            son_yapim = fx(k);
-            fiilimsi = fiilimsi_sinifi(k);
-            cekim = 0;
-            guncel_fiil = matches!(
-                k,
-                "Become"
-                    | "Acquire"
-                    | "Caus"
-                    | "Pass"
-                    | "Able"
-                    | "Unable"
-                    | "EverSince"
-                    | "Repeat"
-                    | "Almost"
-                    | "Hastily"
-                    | "Stay"
-                    | "Start"
-            );
-        } else {
-            match k {
-                "A3pl" if !guncel_fiil => cekim |= 1,
-                "P1sg" | "P2sg" | "P3sg" | "P1pl" | "P2pl" | "P3pl" => cekim |= 2,
-                "Acc" | "Dat" | "Loc" | "Abl" | "Gen" | "Ins" | "Equ" => cekim |= 4,
-                "Cop" => cekim |= 8,
-                "Past" | "Narr" | "Cond" if !guncel_fiil => cekim |= 8,
-                _ => {}
-            }
-        }
-    }
-    let udt = if fiilimsi != 0 {
-        tur_no(Pos::Verb)
-    } else if kst == tur_no(Pos::Adjective) && (cekim & 7) != 0 {
-        tur_no(Pos::Noun)
-    } else {
-        kst
-    };
-    (kt, kst, udt, son_yapim, fiilimsi, cekim)
+    let (kt, kst, udt, fiilimsi, cekim, _, son_yapim, _, _, _, _, _) = upos_analiz_tam_hizli(a);
+    (
+        u64::from(kt),
+        u64::from(kst),
+        u64::from(udt),
+        son_yapim,
+        u64::from(fiilimsi),
+        u64::from(cekim),
+    )
 }
 
 /// Konum `i` için `ozellikler_lemma_hizli` sabit bağlamı (adaylar arasında tek kez hesaplanır).

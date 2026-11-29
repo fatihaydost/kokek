@@ -48,6 +48,10 @@ Between Zemberek `0.17.1` (2020) and `0.20.1` (2026-03-04), Zemberek updated bot
    - Disabling `pruneCyclicPathsInPlace` on those `107` words in `zemberek-morphology-0.20.1.jar` confirms **`299/299` unique `(word, seg)` pairs are valid `0.20.1` cyclic morphotactic parses (`notInUnpruned = 0`, `inUnprunedButNotCycle = 0`)**.
    - `kokek-core` deliberately preserves all `107` valid Turkish words rather than breaking valid morphology to imitate a Java BFS queue-size heuristic, and does **not** hide them inside `olc_kume`'s 8-entry allowlist.
 
+7. **Documented numeral/alphanumeric edge delta on `sayi_kume.tsv` (`34 FP / 41 FN` on `23,488` words):**
+   - Alongside the `0`-FN non-numeral suites, `sayi_kume.tsv` exhibits `34` FP and `41` FN (`23,414/23,488 = 99.7%` exact words; `v0.3`: `5 FP / 16 FN`).
+   - The `34` FP stem primarily from the new runtime alphanumeric `Pos::ProperNoun` analyzer (`A46'dan`, `H7'ye`, `3G'ye`), while the `41` FN come from edge numeric/compound-numeral suffix and punctuation-attached rules in Zemberek `0.20.1`'s `Numeral` parser not mirrored verbatim in `kokek-core`'s numeric fast path. Both FP and FN counts remain outside the `olc_kume` allowlist and are reported openly.
+
 ## Consequences
 
 - **Measured Zemberek `0.20.1` golden suite parity (`olc_kume`, `0` `#428/#430` allowlist hits on these suites):**
@@ -59,7 +63,7 @@ Between Zemberek `0.17.1` (2020) and `0.20.1` (2026-03-04), Zemberek updated bot
 | `kapali_kume.tsv` | `88,520` | `88,520` (`100.0%`) | `11,296` | **`0`** | **`0`** | `100.00%` exact |
 | `kume.tsv` | `163,112` | `163,017` (`99.9%`) | `267,267` | `279`* | **`0`** | *100% (`94` words) proven Zemberek `size>30` BFS artifact |
 | `fiil_tur_kume.tsv` | `167,504` | `167,491` (`100.0%`) | `258,328` | `23`* | **`0`** | *100% (`13` words) proven Zemberek `size>30` BFS artifact |
-| `sayi_kume.tsv` | `23,488` | `23,414` (`99.7%`) | `5,829` | `34` | `41` | Includes new runtime alphanumeric `Pos::ProperNoun` stems (`A46'dan`, `H7'ye`) |
+| `sayi_kume.tsv` | `23,488` | `23,414` (`99.7%`) | `5,829` | `34` | `41` | Runtime alphanumeric `Pos::ProperNoun` stems (`34` FP) + edge numeric rules (`41` FN) |
 
 - Across all **`1,348,715`** non-numeral golden words (`kume` + `fiil_kume` + `isim_tur_kume` + `fiil_tur_kume` + `kapali_kume`), `kokek-core` achieves **`100.00%` recall (`0` FN)** and **`100.00%` morphotactic precision** (with `0` non-artifact discrepancies).
 - `Strict` speed on the 99.8% non-circumflex, single-pronunciation hot path remains zero-heap and unchanged; `0` external dependencies, `#![forbid(unsafe_code)]`, and `0` production `.unwrap()`/`.expect()` invariants hold unconditionally.

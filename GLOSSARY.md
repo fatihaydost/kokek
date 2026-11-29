@@ -73,7 +73,7 @@ Exact morphotactic candidate-set equality (zero extra and zero missing analyses)
 _Avoid_: Approximate match, compatibility score, recall parity
 
 **OutputFormat**:
-A lossless rendering format that serializes a `kokek` `Analysis` into a standard Turkish NLP notation (`Zemberek`, `Oflazer` dialects, `Leipzig` interlinear glossing, or `UD` CoNLL-U).
+A lossless rendering format that serializes a `kokek` `Analysis` into a standard Turkish NLP notation (`Zemberek`, `Oflazer` dialects, `Apertium`, `UniMorph`, `Leipzig` interlinear glossing, or `UD` CoNLL-U).
 _Avoid_: Formatter string, export template, print style
 
 **ConlluSentence**:

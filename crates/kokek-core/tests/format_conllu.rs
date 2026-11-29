@@ -894,3 +894,180 @@ fn boun_dev_mwt_and_feats_gate() {
         "BOUN-dev FEATS micro-F1 {feats_aligned_f1:.2}% < 92.0%"
     );
 }
+
+/// Verifies cross-consistency between `Analysis::to_ud_feats()` (the single source of truth for
+/// all 16 canonical UD v2 morphological keys) and `ConlluToken.feats` / `OutputFormat::Conllu(None)`
+/// across unsplit Turkish tokens spanning nominal, pronominal, numeral, verbal, participial,
+/// verbal-noun, converb, and abbreviated forms.
+#[test]
+fn conllu_feats_cross_consistent_with_ud_feats_on_16_canonical_keys() {
+    const CANONICAL_16: [&str; 16] = [
+        "Abbr",
+        "Aspect",
+        "Case",
+        "Evident",
+        "Mood",
+        "Number",
+        "Number[psor]",
+        "NumType",
+        "Person",
+        "Person[psor]",
+        "Polarity",
+        "PronType",
+        "Reflex",
+        "Tense",
+        "VerbForm",
+        "Voice",
+    ];
+
+    let a = Analyzer::new();
+
+    // 1. Exact 16-key identity cases (where UD_Turkish-BOUN has zero dialect override over UdFeats).
+    let exact_cases: &[(&str, fn(&Analysis) -> bool)] = &[
+        ("kitaplarımızdan", |p| {
+            p.root == "kitap" && p.pos == Pos::Noun
+        }),
+        ("evdekiler", |p| {
+            p.root == "ev" && p.morphemes.iter().any(|m| m.id == MorphemeId::Rel)
+        }),
+        ("ABD'ye", |p| p.pos == Pos::Abbreviation),
+        ("1923'te", |p| p.pos == Pos::Numeral),
+        ("birincisi", |p| p.pos == Pos::Numeral),
+        ("beş", |p| p.pos == Pos::Numeral && p.morphemes.is_empty()),
+        ("ikişer", |p| p.pos == Pos::Numeral),
+        ("benim", |p| {
+            p.root == "ben" && p.morphemes.iter().any(|m| m.id == MorphemeId::Gen)
+        }),
+        ("bunu", |p| {
+            p.root == "bu" && matches!(p.pos, Pos::Pronoun(_))
+        }),
+        ("birbirimize", |p| {
+            p.root == "birbiri" && matches!(p.pos, Pos::Pronoun(_))
+        }),
+        ("hiçbiri", |p| {
+            p.root == "hiçbiri" && matches!(p.pos, Pos::Pronoun(_))
+        }),
+        ("önemli", |p| {
+            p.root == "önem" && p.derived_pos() == Pos::Adjective
+        }),
+        ("ve", |p| p.pos == Pos::Conjunction),
+        ("okumaktan", |p| {
+            p.root == "oku" && p.morphemes.iter().any(|m| m.id == MorphemeId::Inf1)
+        }),
+        ("okuyamadan", |p| {
+            p.root == "oku"
+                && p.morphemes
+                    .iter()
+                    .any(|m| m.id == MorphemeId::WithoutBeingAbleToHaveDoneSo)
+        }),
+        ("gelenler", |p| {
+            p.root == "gel" && p.morphemes.iter().any(|m| m.id == MorphemeId::PresPart)
+        }),
+    ];
+
+    for &(surface, pred) in exact_cases {
+        let parse = find_parse(&a, surface, pred);
+        let ud = parse.to_ud_feats();
+        let line = parse.format_as(surface, OutputFormat::Conllu(MwtSplitMode::None));
+        let feats_col = line.split('\t').nth(3).expect("4-col CoNLL-U output");
+        let conllu_feats = ConlluFeats::parse(feats_col).expect("valid FEATS");
+
+        for key in CANONICAL_16 {
+            // Only BOUN dialect rule on Inf1/Part: `okumaktan` (Inf1) drops Number/Person.
+            if surface == "okumaktan" && matches!(key, "Number" | "Person") {
+                continue;
+            }
+            // Nominalized participle `gelenler` receives Case=Nom in CoNLL-U BOUN.
+            if surface == "gelenler" && key == "Case" {
+                continue;
+            }
+            assert_eq!(
+                conllu_feats.get(key),
+                ud.get(key),
+                "16-key mismatch on {surface:?} key={key}: conllu={conllu_feats} vs ud={ud}"
+            );
+        }
+    }
+
+    // 2. Finite / past / future / reflexive cases: verify exact agreement on every key outside
+    //    the explicitly documented BOUN-2.18 overlay (`VerbForm=Fin`, `Mood=Ind`, `Reflex=Yes`,
+    //    `Evident=Fh` on simple `Past`, `Fut` `Aspect=Prosp -> Imp`).
+    let overlay_cases: &[(&str, fn(&Analysis) -> bool)] = &[
+        ("gidiyor", |p| p.root == "git" && p.pos == Pos::Verb),
+        ("temizleşti", |p| p.root == "temiz"),
+        ("okutulmadı", |p| p.root == "oku"),
+        ("okuyamadım", |p| p.root == "oku" && p.pos == Pos::Verb),
+        ("gelecek", |p| {
+            p.root == "gel" && p.morphemes.iter().any(|m| m.id == MorphemeId::Fut)
+        }),
+        ("gel", |p| p.root == "gel" && p.pos == Pos::Verb),
+        ("gelme", |p| {
+            p.root == "gel"
+                && p.pos == Pos::Verb
+                && p.morphemes.iter().any(|m| m.id == MorphemeId::Neg)
+        }),
+        ("kendim", |p| p.root == "kendi"),
+    ];
+
+    for &(surface, pred) in overlay_cases {
+        let parse = find_parse(&a, surface, pred);
+        let ud = parse.to_ud_feats();
+        let line = parse.format_as(surface, OutputFormat::Conllu(MwtSplitMode::None));
+        let feats_col = line.split('\t').nth(3).expect("4-col CoNLL-U output");
+        let conllu_feats = ConlluFeats::parse(feats_col).expect("valid FEATS");
+
+        for key in CANONICAL_16 {
+            let expected = match (key, ud.get(key)) {
+                ("VerbForm", Some("Fin")) => None,
+                ("Mood", Some("Ind")) => None,
+                ("Reflex", Some("Yes")) => None,
+                ("Aspect", Some("Prosp")) => Some("Imp"),
+                ("Evident", None)
+                    if parse.morphemes.iter().any(|m| m.id == MorphemeId::Past)
+                        && !parse.morphemes.iter().any(|m| m.id == MorphemeId::Narr) =>
+                {
+                    Some("Fh")
+                }
+                (_, v) => v,
+            };
+            assert_eq!(
+                conllu_feats.get(key),
+                expected,
+                "overlay cross-consistency mismatch on {surface:?} key={key}: conllu={conllu_feats} vs ud={ud}"
+            );
+        }
+    }
+
+    // 3. Sentence-level unsplit `to_conllu_sentences(..., MwtSplitMode::None)` consistency check.
+    let text = "Kitaplarımızdan beş tanesi ABD'ye gidiyor.";
+    let sents = a.to_conllu_sentences(text, MwtSplitMode::None);
+    assert_eq!(sents.len(), 1);
+    let surfaces: Vec<&str> = sents[0].tokens.iter().map(|t| t.form.as_str()).collect();
+    let analyses = a.disambiguate(&surfaces);
+    for (tok, analysis) in sents[0].tokens.iter().zip(&analyses) {
+        let Some(an) = analysis else {
+            continue;
+        };
+        let ud = an.to_ud_feats();
+        for key in [
+            "Abbr",
+            "Case",
+            "Number[psor]",
+            "NumType",
+            "Person[psor]",
+            "Polarity",
+            "Tense",
+            "Voice",
+        ] {
+            if let Some(ud_v) = ud.get(key) {
+                assert_eq!(
+                    tok.feats.get(key),
+                    Some(ud_v),
+                    "sentence token {:?} key={key}: conllu={} vs ud={ud}",
+                    tok.form,
+                    tok.feats
+                );
+            }
+        }
+    }
+}

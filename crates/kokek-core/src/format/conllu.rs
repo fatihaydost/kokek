@@ -18,9 +18,8 @@ use crate::types::{Pos, PronounKind, SpanKind, UposTag};
 use crate::ud::UdFeats;
 
 use super::ig::{
-    InflectionalGroup, extract_surface_stem, is_degil, is_imek, is_implicit_imperative,
-    is_lexical_derivation, is_participle, is_primary_tam, is_vnoun, pronoun_implicit_agreement,
-    resolve_root_lemma, split_inflectional_groups, tail_has_agreement,
+    InflectionalGroup, extract_surface_stem, is_degil, is_imek, is_lexical_derivation,
+    is_participle, is_primary_tam, is_vnoun, resolve_root_lemma, split_inflectional_groups,
 };
 
 /// Multi-Word Token (`i-j`) splitting mode for Turkish UD v2 CoNLL-U export.
@@ -682,20 +681,161 @@ fn project_unknown(surface: &str, kind: SpanKind) -> ProjectedToken {
     }
 }
 
-fn project_question_particle(morphemes: &[Morpheme]) -> ProjectedToken {
-    let mut feats = ConlluFeats::default();
-    let mut voices = Vec::new();
-    let mut moods = BTreeSet::new();
-    extract_inflectional_feats(morphemes, true, &mut feats, &mut voices, &mut moods);
+/// Projects canonical 16 UD v2 features from `Analysis::to_ud_feats()` (single source of truth),
+/// slicing `morphemes` only for MWT split sub-tokens.
+fn ud_feats_from_analysis(analysis: &Analysis, mds: &[Morpheme], is_full: bool) -> ConlluFeats {
+    let ud = if is_full {
+        analysis.to_ud_feats()
+    } else {
+        Analysis {
+            root: analysis.root.clone(),
+            dictionary_form: analysis.dictionary_form.clone(),
+            pos: analysis.pos,
+            morphemes: mds.to_vec(),
+            stem_override: analysis.stem_override.clone(),
+        }
+        .to_ud_feats()
+    };
+    ConlluFeats::from(ud)
+}
+
+/// Applies the compact UD_Turkish-BOUN CoNLL-U dialect overlay on top of `UdFeats`:
+/// strips default finite/indicative markers (`VerbForm=Fin`, `Mood=Ind`, `Reflex=Yes`),
+/// distinguishes direct vs. inferential past (`Evident=Fh`), joins compound moods/voices,
+/// and fills BOUN-specific aspect/modality values not modeled in the 16-field `UdFeats`.
+fn apply_boun_morpheme_overlay(
+    morphemes: &[Morpheme],
+    is_question_particle: bool,
+    feats: &mut ConlluFeats,
+) {
+    if feats.get("VerbForm") == Some("Fin") {
+        feats.remove("VerbForm");
+    }
+    if feats.get("Mood") == Some("Ind") {
+        feats.remove("Mood");
+    }
+    feats.remove("Reflex");
+
+    let mut voices: Vec<&'static str> = Vec::with_capacity(2);
+    let mut moods: BTreeSet<&'static str> = BTreeSet::new();
+    let mut seen_past = false;
+    let mut seen_narr = false;
+    let mut has_other_aspect = false;
+
+    for m in morphemes {
+        match m.id {
+            MorphemeId::Caus => voices.push("Cau"),
+            MorphemeId::Pass => voices.push("Pass"),
+            MorphemeId::Reflex => voices.push("Rfl"),
+            MorphemeId::Recip => voices.push("Rcp"),
+
+            MorphemeId::Able | MorphemeId::Unable => {
+                moods.insert("Pot");
+            }
+            MorphemeId::Opt => {
+                moods.insert("Opt");
+            }
+            MorphemeId::Desr => {
+                moods.insert("Des");
+            }
+            MorphemeId::Cond => {
+                moods.insert("Cnd");
+            }
+            MorphemeId::Neces => {
+                moods.insert("Nec");
+                feats.insert_if_absent("Tense", "Pres");
+            }
+            MorphemeId::Cop => {
+                moods.insert("Gen");
+            }
+            MorphemeId::FeelLike => {
+                moods.insert("Des");
+            }
+
+            MorphemeId::Hastily => {
+                feats.insert("Aspect", "Rapid");
+                has_other_aspect = true;
+            }
+            MorphemeId::Stay | MorphemeId::EverSince | MorphemeId::Repeat => {
+                feats.insert("Aspect", "Dur");
+                has_other_aspect = true;
+            }
+            MorphemeId::Almost => {
+                feats.insert("Aspect", "Prosp");
+                has_other_aspect = true;
+            }
+            MorphemeId::Prog1 | MorphemeId::Prog2 | MorphemeId::Aor | MorphemeId::AorPart => {
+                has_other_aspect = true;
+            }
+            MorphemeId::Fut | MorphemeId::FutPart => {
+                feats.insert("Aspect", "Imp");
+                has_other_aspect = true;
+            }
+            MorphemeId::PastPart | MorphemeId::NarrPart => {
+                feats.insert("Aspect", "Perf");
+                has_other_aspect = true;
+            }
+            MorphemeId::ByDoingSo => {
+                feats.insert_if_absent("Aspect", "Imp");
+                has_other_aspect = true;
+            }
+            MorphemeId::When => {
+                feats.insert_if_absent("Aspect", "Perf");
+                has_other_aspect = true;
+            }
+            MorphemeId::NotState => {
+                feats.insert("Polarity", "Neg");
+            }
+            MorphemeId::AsIf => {
+                feats.insert("VerbForm", "Conv");
+            }
+            MorphemeId::Past => {
+                if seen_narr {
+                    feats.remove("Evident");
+                } else {
+                    feats.insert("Evident", "Fh");
+                }
+                seen_past = true;
+            }
+            MorphemeId::Narr => {
+                seen_narr = true;
+            }
+            MorphemeId::Pres if is_question_particle && !seen_past && !seen_narr => {
+                feats.remove("Tense");
+            }
+            _ => {}
+        }
+    }
+
+    if seen_narr && !seen_past && !has_other_aspect && feats.get("Aspect") == Some("Perf") {
+        feats.remove("Aspect");
+    }
+    if voices.len() > 1 {
+        let joined: String = voices.into_iter().collect();
+        feats.insert("Voice", joined);
+    }
+    if moods.len() > 1 {
+        let joined: String = moods.into_iter().collect();
+        feats.insert("Mood", joined);
+    } else if moods.len() == 1
+        && let Some(&only) = moods.iter().next()
+    {
+        feats.insert("Mood", only);
+    }
+}
+
+fn project_question_particle(
+    analysis: &Analysis,
+    mds: &[Morpheme],
+    is_full: bool,
+) -> ProjectedToken {
+    let mut feats = ud_feats_from_analysis(analysis, mds, is_full);
+    apply_boun_morpheme_overlay(mds, true, &mut feats);
     feats.insert_if_absent("Number", "Sing");
     feats.insert_if_absent("Person", "3");
     feats.insert_if_absent("Tense", "Pres");
     if feats.get("Tense") == Some("Pres") {
         feats.insert_if_absent("Aspect", "Imp");
-    }
-    if !moods.is_empty() {
-        let joined: String = moods.into_iter().collect();
-        feats.insert("Mood", joined);
     }
     ProjectedToken {
         lemma: "mi".to_string(),
@@ -706,15 +846,22 @@ fn project_question_particle(morphemes: &[Morpheme]) -> ProjectedToken {
     }
 }
 
-fn project_overt_auxiliary(analysis: &Analysis, morphemes: &[Morpheme]) -> ProjectedToken {
+fn project_overt_auxiliary(analysis: &Analysis, mds: &[Morpheme], is_full: bool) -> ProjectedToken {
     let degil = is_degil(analysis);
-    let mut feats = ConlluFeats::default();
-    let mut voices = Vec::new();
-    let mut moods = BTreeSet::new();
-    extract_inflectional_feats(morphemes, false, &mut feats, &mut voices, &mut moods);
-    if !moods.is_empty() {
-        let joined: String = moods.into_iter().collect();
-        feats.insert("Mood", joined);
+    let mut feats = ud_feats_from_analysis(analysis, mds, is_full);
+    apply_boun_morpheme_overlay(mds, false, &mut feats);
+    if !mds.iter().any(|m| {
+        matches!(
+            m.id,
+            MorphemeId::Past
+                | MorphemeId::Narr
+                | MorphemeId::Cond
+                | MorphemeId::Cop
+                | MorphemeId::While
+        )
+    }) && feats.get("Mood") == Some("Imp")
+    {
+        feats.remove("Mood");
     }
     if feats.get("VerbForm").is_none() {
         feats.insert_if_absent("Number", "Sing");
@@ -731,11 +878,25 @@ fn project_overt_auxiliary(analysis: &Analysis, morphemes: &[Morpheme]) -> Proje
     }
 }
 
-fn project_existential(analysis: &Analysis, morphemes: &[Morpheme]) -> ProjectedToken {
-    let mut feats = ConlluFeats::default();
-    let mut voices = Vec::new();
-    let mut moods = BTreeSet::new();
-    extract_inflectional_feats(morphemes, false, &mut feats, &mut voices, &mut moods);
+fn project_existential(analysis: &Analysis, mds: &[Morpheme], is_full: bool) -> ProjectedToken {
+    let mut feats = ud_feats_from_analysis(analysis, mds, is_full);
+    apply_boun_morpheme_overlay(mds, false, &mut feats);
+    let has_explicit_case = mds.iter().any(|m| {
+        matches!(
+            m.id,
+            MorphemeId::Nom
+                | MorphemeId::Acc
+                | MorphemeId::Dat
+                | MorphemeId::Loc
+                | MorphemeId::Abl
+                | MorphemeId::Gen
+                | MorphemeId::Ins
+                | MorphemeId::Equ
+        )
+    });
+    if !has_explicit_case {
+        feats.remove("Case");
+    }
     feats.insert_if_absent("Number", "Sing");
     feats.insert_if_absent("Person", "3");
     feats.insert(
@@ -752,18 +913,19 @@ fn project_existential(analysis: &Analysis, morphemes: &[Morpheme]) -> Projected
 }
 
 fn project_bound_copula(copula_morphemes: &[Morpheme]) -> ProjectedToken {
-    let mut feats = ConlluFeats::default();
-    let mut voices = Vec::new();
-    let mut moods = BTreeSet::new();
-    extract_inflectional_feats(copula_morphemes, false, &mut feats, &mut voices, &mut moods);
+    let synthetic = Analysis {
+        root: "i".to_string(),
+        dictionary_form: "i".to_string(),
+        pos: Pos::Question,
+        morphemes: copula_morphemes.to_vec(),
+        stem_override: None,
+    };
+    let mut feats = ConlluFeats::from(synthetic.to_ud_feats());
+    apply_boun_morpheme_overlay(copula_morphemes, false, &mut feats);
     let has_cop = copula_morphemes.iter().any(|m| m.id == MorphemeId::Cop);
     let has_past = copula_morphemes.iter().any(|m| m.id == MorphemeId::Past);
     if has_cop {
         feats.insert_if_absent("Aspect", "Perf");
-    }
-    if !moods.is_empty() {
-        let joined: String = moods.into_iter().collect();
-        feats.insert("Mood", joined);
     }
     if feats.get("VerbForm").is_none() {
         feats.insert_if_absent("Number", "Sing");
@@ -792,13 +954,15 @@ fn project_bound_ki(ki_tail: &[Morpheme], is_inflected_pronominal: bool) -> Proj
             derived_from: None,
         };
     }
-    let mut feats = ConlluFeats::default();
-    let mut voices = Vec::new();
-    let mut moods = BTreeSet::new();
-    extract_inflectional_feats(ki_tail, false, &mut feats, &mut voices, &mut moods);
-    feats.insert_if_absent("Case", "Nom");
-    feats.insert_if_absent("Number", "Sing");
-    feats.insert_if_absent("Person", "3");
+    let synthetic = Analysis {
+        root: "ki".to_string(),
+        dictionary_form: "ki".to_string(),
+        pos: Pos::Noun,
+        morphemes: ki_tail.to_vec(),
+        stem_override: None,
+    };
+    let mut feats = ConlluFeats::from(synthetic.to_ud_feats());
+    apply_boun_morpheme_overlay(ki_tail, false, &mut feats);
     ProjectedToken {
         lemma: "ki".to_string(),
         upos: UposTag::Pron,
@@ -816,6 +980,7 @@ fn project_analysis_slice(
     surface: &str,
 ) -> ProjectedToken {
     let end_group = end_group.min(igs.len().saturating_sub(1));
+    let is_full = explicit_morphemes.is_none() && end_group + 1 == igs.len();
     let mds: &[Morpheme] = match explicit_morphemes {
         Some(slice) => slice,
         None => {
@@ -825,16 +990,16 @@ fn project_analysis_slice(
     };
 
     if analysis.pos == Pos::Question {
-        return project_question_particle(mds);
+        return project_question_particle(analysis, mds, is_full);
     }
     if is_imek(analysis) || is_degil(analysis) {
-        return project_overt_auxiliary(analysis, mds);
+        return project_overt_auxiliary(analysis, mds, is_full);
     }
     if matches!(analysis.pos, Pos::Adjective | Pos::Noun)
         && matches!(analysis.root.as_str(), "var" | "yok")
         && end_group == 0
     {
-        return project_existential(analysis, mds);
+        return project_existential(analysis, mds, is_full);
     }
 
     let base_root_lemma = resolve_root_lemma(analysis, surface, true);
@@ -939,47 +1104,55 @@ fn project_analysis_slice(
         zero_nominalized_num,
     );
 
-    let mut feats = ConlluFeats::default();
-    let mut voices: Vec<&'static str> = Vec::with_capacity(2);
-    let mut moods: BTreeSet<&'static str> = BTreeSet::new();
+    // Single source of truth: all 16 standard UD v2 features flow from `Analysis::to_ud_feats()`.
+    let mut feats = ud_feats_from_analysis(analysis, mds, is_full);
+    apply_boun_morpheme_overlay(active_mds, false, &mut feats);
 
-    apply_root_lexical_feats(analysis, upos, is_derived, &mut feats);
-    extract_inflectional_feats(active_mds, false, &mut feats, &mut voices, &mut moods);
-
-    // Bare imperative verb (`gel`, `gelme`, `okut`, `gelin`).
-    let last_ig = igs[end_group];
-    if upos == UposTag::Verb
-        && !has_participle
-        && !has_vnoun
-        && !has_converb
-        && explicit_morphemes.is_none()
-        && is_implicit_imperative(analysis, last_ig, true)
-    {
-        moods.insert("Imp");
-        if !tail_has_agreement(last_ig.tail(analysis)) {
-            feats.insert_if_absent("Number", "Sing");
-            feats.insert_if_absent("Person", "2");
+    // CoNLL-U / BOUN category-specific keys not in the 16-field `UdFeats`.
+    if !is_derived {
+        if analysis.pos == Pos::Duplicator {
+            feats.insert("Echo", "Rdp");
+        }
+        match upos {
+            UposTag::Det => {
+                let pt = match analysis.root.as_str() {
+                    "bu" | "şu" | "o" | "her" | "tüm" | "bütün" => "Dem",
+                    "hiçbir" => "Neg",
+                    "hangi" | "kaç" => "Int",
+                    _ => "Ind",
+                };
+                feats.insert("PronType", pt);
+            }
+            UposTag::Pron => {
+                if is_negative_pronoun(&analysis.root) {
+                    feats.insert("PronType", "Neg");
+                } else if is_locative_pronoun(&analysis.root) {
+                    feats.insert("PronType", "Loc");
+                }
+            }
+            _ => {}
         }
     }
 
-    if !voices.is_empty() {
-        let joined: String = voices.into_iter().collect();
-        feats.insert("Voice", joined);
+    if matches!(upos, UposTag::Noun | UposTag::Propn | UposTag::Pron) || zero_nominalized_num {
+        feats.insert_if_absent("Case", "Nom");
+        feats.insert_if_absent("Number", "Sing");
+        feats.insert_if_absent("Person", "3");
+    } else if upos == UposTag::Verb {
+        if has_vnoun && has_inf1 {
+            clear_agreement(&mut feats);
+        } else if has_participle {
+            let has_nom_or_plur =
+                feats.get("Case").is_some() || feats.get("Number") == Some("Plur");
+            if has_nom_or_plur {
+                feats.insert_if_absent("Case", "Nom");
+                feats.insert_if_absent("Number", "Sing");
+                feats.insert_if_absent("Person", "3");
+            } else {
+                clear_agreement(&mut feats);
+            }
+        }
     }
-    if !moods.is_empty() {
-        let joined: String = moods.into_iter().collect();
-        feats.insert("Mood", joined);
-    }
-
-    apply_default_category_feats(
-        upos,
-        has_participle,
-        has_vnoun,
-        has_inf1,
-        has_converb,
-        zero_nominalized_num,
-        &mut feats,
-    );
 
     ProjectedToken {
         lemma: current_lemma,
@@ -1076,381 +1249,9 @@ fn determine_xpos(
     if upos == UposTag::Adj { "Adj" } else { "_" }
 }
 
-fn apply_root_lexical_feats(
-    analysis: &Analysis,
-    upos: UposTag,
-    is_derived: bool,
-    feats: &mut ConlluFeats,
-) {
-    if is_derived {
-        return;
-    }
-    if analysis.pos == Pos::Abbreviation {
-        feats.insert("Abbr", "Yes");
-    }
-    if analysis.pos == Pos::Duplicator {
-        feats.insert("Echo", "Rdp");
-    }
-    match upos {
-        UposTag::Num => {
-            let nt = if analysis.root.ends_with('.') {
-                "Ord"
-            } else if let Some((_, id, _)) = crate::ud::sayi_temel_koku(&analysis.root) {
-                match id {
-                    MorphemeId::Ord => "Ord",
-                    MorphemeId::Dist => "Dist",
-                    _ => "Card",
-                }
-            } else {
-                "Card"
-            };
-            feats.insert("NumType", nt);
-        }
-        UposTag::Det => {
-            let pt = match analysis.root.as_str() {
-                "bu" | "şu" | "o" | "her" | "tüm" | "bütün" => "Dem",
-                "hiçbir" => "Neg",
-                "hangi" | "kaç" => "Int",
-                _ => "Ind",
-            };
-            feats.insert("PronType", pt);
-        }
-        UposTag::Pron => {
-            if analysis.root == "birbiri" {
-                feats.insert("PronType", "Rcp");
-            } else if is_negative_pronoun(&analysis.root) {
-                feats.insert("PronType", "Neg");
-            } else if is_locative_pronoun(&analysis.root) {
-                feats.insert("PronType", "Loc");
-            } else if let Pos::Pronoun(kind) = analysis.pos {
-                match kind {
-                    PronounKind::Personal => {
-                        feats.insert("PronType", "Prs");
-                        match pronoun_implicit_agreement(&analysis.root) {
-                            MorphemeId::A1sg => {
-                                feats.insert("Number", "Sing");
-                                feats.insert("Person", "1");
-                            }
-                            MorphemeId::A2sg => {
-                                feats.insert("Number", "Sing");
-                                feats.insert("Person", "2");
-                            }
-                            MorphemeId::A1pl => {
-                                feats.insert("Number", "Plur");
-                                feats.insert("Person", "1");
-                            }
-                            MorphemeId::A2pl => {
-                                feats.insert("Number", "Plur");
-                                feats.insert("Person", "2");
-                            }
-                            _ => {
-                                feats.insert("Number", "Sing");
-                                feats.insert("Person", "3");
-                            }
-                        }
-                    }
-                    PronounKind::Demonstrative => feats.insert("PronType", "Dem"),
-                    PronounKind::Question => feats.insert("PronType", "Int"),
-                    PronounKind::Reflexive => feats.insert("PronType", "Prs"),
-                    PronounKind::Quantifier | PronounKind::Other => {
-                        feats.insert("PronType", "Ind");
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 fn clear_agreement(feats: &mut ConlluFeats) {
     feats.remove("Number");
     feats.remove("Person");
-}
-
-fn extract_inflectional_feats(
-    morphemes: &[Morpheme],
-    is_question_particle: bool,
-    feats: &mut ConlluFeats,
-    voices: &mut Vec<&'static str>,
-    moods: &mut BTreeSet<&'static str>,
-) {
-    let mut seen_past = false;
-    let mut seen_narr = false;
-
-    for m in morphemes {
-        let id = m.id;
-        if is_lexical_derivation(id) || id == MorphemeId::Rel {
-            feats.remove("Case");
-            feats.remove("Number");
-            feats.remove("Person");
-            feats.remove("Number[psor]");
-            feats.remove("Person[psor]");
-            feats.remove("VerbForm");
-            feats.remove("Aspect");
-            feats.remove("Tense");
-            feats.remove("Polarity");
-            feats.remove("Evident");
-            feats.remove("Mood");
-            feats.remove("Voice");
-            voices.clear();
-            moods.clear();
-            continue;
-        }
-
-        match id {
-            MorphemeId::A1sg => {
-                feats.insert("Number", "Sing");
-                feats.insert("Person", "1");
-            }
-            MorphemeId::A2sg => {
-                feats.insert("Number", "Sing");
-                feats.insert("Person", "2");
-            }
-            MorphemeId::A3sg => {
-                feats.insert("Number", "Sing");
-                feats.insert("Person", "3");
-            }
-            MorphemeId::A1pl => {
-                feats.insert("Number", "Plur");
-                feats.insert("Person", "1");
-            }
-            MorphemeId::A2pl => {
-                feats.insert("Number", "Plur");
-                feats.insert("Person", "2");
-            }
-            MorphemeId::A3pl => {
-                feats.insert("Number", "Plur");
-                feats.insert("Person", "3");
-            }
-
-            MorphemeId::P1sg => {
-                feats.insert("Number[psor]", "Sing");
-                feats.insert("Person[psor]", "1");
-            }
-            MorphemeId::P2sg => {
-                feats.insert("Number[psor]", "Sing");
-                feats.insert("Person[psor]", "2");
-            }
-            MorphemeId::P3sg => {
-                feats.insert("Number[psor]", "Sing");
-                feats.insert("Person[psor]", "3");
-            }
-            MorphemeId::P1pl => {
-                feats.insert("Number[psor]", "Plur");
-                feats.insert("Person[psor]", "1");
-            }
-            MorphemeId::P2pl => {
-                feats.insert("Number[psor]", "Plur");
-                feats.insert("Person[psor]", "2");
-            }
-            MorphemeId::P3pl => {
-                feats.insert("Number[psor]", "Plur");
-                feats.insert("Person[psor]", "3");
-            }
-
-            MorphemeId::Nom
-            | MorphemeId::Acc
-            | MorphemeId::Dat
-            | MorphemeId::Loc
-            | MorphemeId::Abl
-            | MorphemeId::Gen
-            | MorphemeId::Ins
-            | MorphemeId::Equ => {
-                feats.insert("Case", id.as_str());
-            }
-
-            MorphemeId::Caus => voices.push("Cau"),
-            MorphemeId::Pass => voices.push("Pass"),
-            MorphemeId::Reflex => voices.push("Rfl"),
-            MorphemeId::Recip => voices.push("Rcp"),
-
-            MorphemeId::Neg => feats.insert("Polarity", "Neg"),
-            MorphemeId::Able => {
-                moods.insert("Pot");
-            }
-            MorphemeId::Unable => {
-                moods.insert("Pot");
-                feats.insert("Polarity", "Neg");
-            }
-
-            MorphemeId::Hastily => feats.insert("Aspect", "Rapid"),
-            MorphemeId::Stay | MorphemeId::EverSince | MorphemeId::Repeat => {
-                feats.insert("Aspect", "Dur");
-            }
-            MorphemeId::Almost => feats.insert("Aspect", "Prosp"),
-
-            MorphemeId::Past => {
-                if seen_narr {
-                    feats.insert("Tense", "Pqp");
-                    feats.insert_if_absent("Aspect", "Perf");
-                    feats.remove("Evident");
-                } else {
-                    feats.insert_if_absent("Aspect", "Perf");
-                    feats.insert("Evident", "Fh");
-                    feats.insert("Tense", "Past");
-                }
-                seen_past = true;
-            }
-            MorphemeId::Narr => {
-                if seen_past {
-                    feats.insert("Tense", "Pqp");
-                    feats.insert_if_absent("Aspect", "Perf");
-                } else {
-                    feats.insert("Evident", "Nfh");
-                    feats.insert("Tense", "Past");
-                }
-                seen_narr = true;
-            }
-            MorphemeId::Prog1 | MorphemeId::Prog2 => {
-                feats.insert("Aspect", "Prog");
-                feats.insert("Tense", "Pres");
-            }
-            MorphemeId::Aor => {
-                feats.insert("Aspect", "Hab");
-                feats.insert("Tense", "Pres");
-            }
-            MorphemeId::Fut => {
-                feats.insert("Aspect", "Imp");
-                feats.insert("Tense", "Fut");
-            }
-            MorphemeId::Pres => {
-                if !is_question_particle {
-                    feats.insert_if_absent("Tense", "Pres");
-                }
-            }
-            MorphemeId::Opt => {
-                moods.insert("Opt");
-            }
-            MorphemeId::Desr => {
-                moods.insert("Des");
-            }
-            MorphemeId::Cond => {
-                moods.insert("Cnd");
-            }
-            MorphemeId::Neces => {
-                moods.insert("Nec");
-                feats.insert_if_absent("Tense", "Pres");
-            }
-            MorphemeId::Cop => {
-                moods.insert("Gen");
-            }
-
-            MorphemeId::PresPart => {
-                feats.insert("VerbForm", "Part");
-                feats.insert("Tense", "Pres");
-                clear_agreement(feats);
-            }
-            MorphemeId::PastPart => {
-                feats.insert("VerbForm", "Part");
-                feats.insert("Aspect", "Perf");
-                feats.insert("Tense", "Past");
-                clear_agreement(feats);
-            }
-            MorphemeId::NarrPart => {
-                feats.insert("VerbForm", "Part");
-                feats.insert("Aspect", "Perf");
-                feats.insert("Evident", "Nfh");
-                feats.insert("Tense", "Past");
-                clear_agreement(feats);
-            }
-            MorphemeId::FutPart => {
-                feats.insert("VerbForm", "Part");
-                feats.insert("Aspect", "Imp");
-                feats.insert("Tense", "Fut");
-                clear_agreement(feats);
-            }
-            MorphemeId::AorPart => {
-                feats.insert("VerbForm", "Part");
-                feats.insert("Aspect", "Hab");
-                feats.insert("Tense", "Pres");
-            }
-            MorphemeId::FeelLike => {
-                feats.insert("VerbForm", "Part");
-                moods.insert("Des");
-            }
-
-            MorphemeId::Inf1
-            | MorphemeId::Inf2
-            | MorphemeId::Inf3
-            | MorphemeId::ActOf
-            | MorphemeId::NotState => {
-                feats.insert("VerbForm", "Vnoun");
-                if id == MorphemeId::NotState {
-                    feats.insert("Polarity", "Neg");
-                }
-                clear_agreement(feats);
-            }
-
-            MorphemeId::ByDoingSo
-            | MorphemeId::While
-            | MorphemeId::When
-            | MorphemeId::SinceDoingSo
-            | MorphemeId::AsLongAs
-            | MorphemeId::AfterDoingSo
-            | MorphemeId::Adamantly
-            | MorphemeId::AsIf
-            | MorphemeId::WithoutHavingDoneSo
-            | MorphemeId::WithoutBeingAbleToHaveDoneSo => {
-                feats.insert("VerbForm", "Conv");
-                match id {
-                    MorphemeId::ByDoingSo => feats.insert_if_absent("Aspect", "Imp"),
-                    MorphemeId::When => feats.insert_if_absent("Aspect", "Perf"),
-                    MorphemeId::WithoutHavingDoneSo => feats.insert("Polarity", "Neg"),
-                    MorphemeId::WithoutBeingAbleToHaveDoneSo => {
-                        moods.insert("Pot");
-                        feats.insert("Polarity", "Neg");
-                    }
-                    _ => {}
-                }
-                if id != MorphemeId::While {
-                    clear_agreement(feats);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn apply_default_category_feats(
-    upos: UposTag,
-    has_participle: bool,
-    has_vnoun: bool,
-    has_inf1: bool,
-    has_converb: bool,
-    zero_nominalized_num: bool,
-    feats: &mut ConlluFeats,
-) {
-    if matches!(upos, UposTag::Noun | UposTag::Propn | UposTag::Pron) || zero_nominalized_num {
-        feats.insert_if_absent("Case", "Nom");
-        feats.insert_if_absent("Number", "Sing");
-        feats.insert_if_absent("Person", "3");
-        return;
-    }
-    if upos == UposTag::Verb {
-        feats.insert_if_absent("Polarity", "Pos");
-        if has_vnoun {
-            feats.insert_if_absent("Case", "Nom");
-            if has_inf1 {
-                clear_agreement(feats);
-            } else {
-                feats.insert_if_absent("Number", "Sing");
-                feats.insert_if_absent("Person", "3");
-            }
-        } else if has_participle {
-            let has_nom_or_plur =
-                feats.get("Case").is_some() || feats.get("Number") == Some("Plur");
-            if has_nom_or_plur {
-                feats.insert_if_absent("Case", "Nom");
-                feats.insert_if_absent("Number", "Sing");
-                feats.insert_if_absent("Person", "3");
-            } else {
-                clear_agreement(feats);
-            }
-        } else if !has_converb {
-            feats.insert_if_absent("Number", "Sing");
-            feats.insert_if_absent("Person", "3");
-        }
-    }
 }
 
 #[inline]

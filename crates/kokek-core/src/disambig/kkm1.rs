@@ -1550,8 +1550,8 @@ mod tests {
         let upos_bytes = std::fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
         let upos =
             Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
-        assert_eq!(upos.header().entry_count, 53_603);
-        assert_eq!(upos.subheader().posting_count, 99_322);
+        assert_eq!(upos.header().entry_count, 110_000);
+        assert_eq!(upos.subheader().posting_count, 309_679);
         assert_eq!(upos.subheader().num_tags, 17);
 
         // 32-bit overflow craft on UPOS entry_count = u32::MAX with recomputed CRC-32.

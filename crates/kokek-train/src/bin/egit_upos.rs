@@ -94,14 +94,39 @@ struct Ornek {
     alan: usize,
 }
 
-fn ornek_yap(k: Vec<String>, a: Vec<usize>, alan: usize, c: &Analyzer) -> Ornek {
+fn analyzer_with_lemma_path(yol: Option<&str>) -> Analyzer {
+    match yol {
+        Some(p) => {
+            let bytes =
+                std::fs::read(p).unwrap_or_else(|e| panic!("LEMMA_MODEL okunamadı ({p}): {e}"));
+            Analyzer::builder()
+                .with_lemma_model_bytes(bytes)
+                .unwrap_or_else(|e| panic!("LEMMA_MODEL geçersiz ({p}): {e}"))
+                .build()
+                .expect("Analyzer::builder başarısız")
+        }
+        None => Analyzer::new(),
+    }
+}
+
+fn ornek_yap(
+    k: Vec<String>,
+    a: Vec<usize>,
+    alan: usize,
+    c: &Analyzer,
+    use_chosen_lemma: bool,
+) -> Ornek {
     let ham: Vec<&str> = k.iter().map(String::as_str).collect();
     let kok = c.disambiguate(&ham);
     let lemma = ham
         .iter()
         .map(|w| c.lemma_candidates_preserving_pos(w))
         .collect();
-    let chosen_lemma = c.disambiguate_lemma(&ham);
+    let chosen_lemma = if use_chosen_lemma {
+        c.disambiguate_lemma(&ham)
+    } else {
+        vec![None; ham.len()]
+    };
     Ornek {
         kelimeler: k,
         altin: a,
@@ -112,9 +137,16 @@ fn ornek_yap(k: Vec<String>, a: Vec<usize>, alan: usize, c: &Analyzer) -> Ornek 
     }
 }
 
-fn oku(yol: &str, alan: usize, alt_ekle: bool, c: &Analyzer) -> Vec<Ornek> {
+fn oku_with_analyzers(
+    yol: &str,
+    alan: usize,
+    alt_ekle: bool,
+    analyzers: &[Analyzer],
+    use_chosen_lemma: bool,
+) -> Vec<Ornek> {
     let metin = std::fs::read_to_string(yol).expect("ud");
     let mut v = Vec::new();
+    let mut sent_idx = 0usize;
     for blok in metin.split("\n\n") {
         let (mut k, mut a): (Vec<String>, Vec<usize>) = (Vec::new(), Vec::new());
         let (mut alt_k, mut alt_a): (Vec<String>, Vec<usize>) = (Vec::new(), Vec::new());
@@ -153,12 +185,25 @@ fn oku(yol: &str, alan: usize, alt_ekle: bool, c: &Analyzer) -> Vec<Ornek> {
         if k.is_empty() {
             continue;
         }
-        v.push(ornek_yap(k, a, alan, c));
+        let c = &analyzers[sent_idx % analyzers.len()];
+        sent_idx += 1;
+        v.push(ornek_yap(k, a, alan, c, use_chosen_lemma));
         if alt_ekle && coklu_var && !alt_k.is_empty() {
-            v.push(ornek_yap(alt_k, alt_a, alan, c));
+            v.push(ornek_yap(alt_k, alt_a, alan, c, use_chosen_lemma));
         }
     }
     v
+}
+
+fn oku(yol: &str, alan: usize, alt_ekle: bool, c: &Analyzer) -> Vec<Ornek> {
+    let use_chosen_lemma = std::env::var("NO_CHOSEN_LEMMA").ok().as_deref() != Some("1");
+    oku_with_analyzers(
+        yol,
+        alan,
+        alt_ekle,
+        std::slice::from_ref(c),
+        use_chosen_lemma,
+    )
 }
 
 /// Gruplu ortalamalı algılayıcı (`feat & !31 -> [f32; 17]`): 17× daha az karma araması.
@@ -998,10 +1043,12 @@ fn kiyas_calistir(args: &[String]) {
         .map_or(UPOS_VITERBI_BEAM, |s| s.parse().unwrap());
     let ma = YukluUpos::yukle(yol_a);
     let mb = YukluUpos::yukle(yol_b);
-    let c = Analyzer::new();
+    let lemma_yol = std::env::var("LEMMA_MODEL").ok();
+    let c = analyzer_with_lemma_path(lemma_yol.as_deref());
 
     let (mut top_da, mut top_db, mut top_n, mut top_b, mut top_c) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
+    let (mut top_agree, mut top_sent_agree, mut top_sents) = (0usize, 0usize, 0usize);
     let (mut top_ta, mut top_tb) = (0.0f64, 0.0f64);
 
     for yol in args[4].split(',') {
@@ -1052,8 +1099,13 @@ fn kiyas_calistir(args: &[String]) {
         let tb = tb0.elapsed().as_secs_f64();
 
         let (mut da, mut db, mut bc_b, mut bc_c) = (0usize, 0usize, 0usize, 0usize);
+        let (mut agree, mut sent_agree) = (0usize, 0usize);
         for ((pa, pb), (_, _, _, _, altin)) in tahmin_a.iter().zip(&tahmin_b).zip(&cumleler) {
+            if pa == pb {
+                sent_agree += 1;
+            }
             for ((&ya, &yb), &g) in pa.iter().zip(pb).zip(altin) {
+                agree += usize::from(ya == yb);
                 let ok_a = ya == g;
                 let ok_b = yb == g;
                 da += usize::from(ok_a);
@@ -1068,17 +1120,23 @@ fn kiyas_calistir(args: &[String]) {
         let acc_a = 100.0 * da as f64 / n as f64;
         let acc_b = 100.0 * db as f64 / n as f64;
         let p = mcnemar_kesin_p(bc_b, bc_c);
+        let agree_pct = 100.0 * agree as f64 / n as f64;
+        let sent_pct = 100.0 * sent_agree as f64 / cumleler.len().max(1) as f64;
         println!(
-            "{yol}: A={acc_a:.3}% ({da}/{n}, {:.0} tok/s) | B={acc_b:.3}% ({db}/{n}, {:.0} tok/s) | delta={:+.3} pp | McNemar b={bc_b}, c={bc_c}, p={p:.3e}",
+            "{yol}: A={acc_a:.3}% ({da}/{n}, {:.0} tok/s) | B={acc_b:.3}% ({db}/{n}, {:.0} tok/s) | delta={:+.3} pp | uyum={agree_pct:.4}% ({agree}/{n}, cumle={sent_pct:.3}% {sent_agree}/{}) | McNemar b={bc_b}, c={bc_c}, p={p:.3e}",
             n as f64 / ta,
             n as f64 / tb,
             acc_b - acc_a,
+            cumleler.len(),
         );
         top_da += da;
         top_db += db;
         top_n += n;
         top_b += bc_b;
         top_c += bc_c;
+        top_agree += agree;
+        top_sent_agree += sent_agree;
+        top_sents += cumleler.len();
         top_ta += ta;
         top_tb += tb;
     }
@@ -1086,8 +1144,10 @@ fn kiyas_calistir(args: &[String]) {
         let acc_a = 100.0 * top_da as f64 / top_n as f64;
         let acc_b = 100.0 * top_db as f64 / top_n as f64;
         let p = mcnemar_kesin_p(top_b, top_c);
+        let agree_pct = 100.0 * top_agree as f64 / top_n as f64;
+        let sent_pct = 100.0 * top_sent_agree as f64 / top_sents.max(1) as f64;
         println!(
-            "MIKRO: A={acc_a:.3}% ({top_da}/{top_n}, {:.0} tok/s) | B={acc_b:.3}% ({top_db}/{top_n}, {:.0} tok/s) | delta={:+.3} pp | McNemar b={top_b}, c={top_c}, p={p:.3e}",
+            "MIKRO: A={acc_a:.3}% ({top_da}/{top_n}, {:.0} tok/s) | B={acc_b:.3}% ({top_db}/{top_n}, {:.0} tok/s) | delta={:+.3} pp | uyum={agree_pct:.4}% ({top_agree}/{top_n}, cumle={sent_pct:.3}% {top_sent_agree}/{top_sents}) | McNemar b={top_b}, c={top_c}, p={p:.3e}",
             top_n as f64 / top_ta,
             top_n as f64 / top_tb,
             acc_b - acc_a,
@@ -1210,8 +1270,18 @@ fn main() {
     let marj: f32 = std::env::var("MARJ")
         .ok()
         .map_or(if mira { 100.0 } else { 0.0 }, |s| s.parse().unwrap());
-    let c = Analyzer::new();
-    let oku_hep = |s: &str, alt_ekle: bool| -> Vec<Ornek> {
+    let use_chosen_lemma = std::env::var("NO_CHOSEN_LEMMA").ok().as_deref() != Some("1");
+    let sabit_tur = std::env::var("SABIT_TUR").ok().as_deref() == Some("1");
+    let lemma_yol = std::env::var("LEMMA_MODEL").ok();
+    let c = analyzer_with_lemma_path(lemma_yol.as_deref());
+    let train_analyzers: Vec<Analyzer> = match std::env::var("OOF_LEMMA_MODELS").ok() {
+        Some(list) if !list.trim().is_empty() => list
+            .split(',')
+            .map(|p| analyzer_with_lemma_path(Some(p.trim())))
+            .collect(),
+        _ => vec![analyzer_with_lemma_path(lemma_yol.as_deref())],
+    };
+    let oku_hep = |s: &str, alt_ekle: bool, analyzers: &[Analyzer]| -> Vec<Ornek> {
         s.split(',')
             .enumerate()
             .flat_map(|(i, y)| {
@@ -1229,11 +1299,14 @@ fn main() {
                 } else {
                     (i + 3).min(7)
                 };
-                oku(y, alan, alt_ekle, &c)
+                oku_with_analyzers(y, alan, alt_ekle, analyzers, use_chosen_lemma)
             })
             .collect()
     };
-    let (ornekler, gel) = (oku_hep(&a[1], true), oku_hep(&a[2], false));
+    let (ornekler, gel) = (
+        oku_hep(&a[1], true, &train_analyzers),
+        oku_hep(&a[2], false, std::slice::from_ref(&c)),
+    );
     let ham_egitim: Vec<Vec<&str>> = ornekler
         .iter()
         .map(|o| o.kelimeler.iter().map(String::as_str).collect())
@@ -1250,7 +1323,9 @@ fn main() {
     let ozet_egitim: Vec<UposCumleOzeti> = cumle_egitim
         .iter()
         .zip(&ornekler)
-        .map(|(cu, o)| UposCumleOzeti::from_slices(cu, &o.kok, Some(&o.chosen_lemma)))
+        .map(|(cu, o)| {
+            UposCumleOzeti::from_slices(cu, &o.kok, use_chosen_lemma.then_some(&o.chosen_lemma))
+        })
         .collect();
 
     let ham_gel: Vec<Vec<&str>> = gel
@@ -1269,13 +1344,15 @@ fn main() {
     let ozet_gel: Vec<UposCumleOzeti> = cumle_gel
         .iter()
         .zip(&gel)
-        .map(|(cu, o)| UposCumleOzeti::from_slices(cu, &o.kok, Some(&o.chosen_lemma)))
+        .map(|(cu, o)| {
+            UposCumleOzeti::from_slices(cu, &o.kok, use_chosen_lemma.then_some(&o.chosen_lemma))
+        })
         .collect();
 
     let mut sira: Vec<usize> = (0..ornekler.len()).collect();
     let alan_ac = std::env::var("ALAN").is_ok();
     eprintln!(
-        "UPOS eğitim v2: mod={} beam={} early={} mira={} mira_c={} marj={} alan={} turlar={} · eğitim {} · geliştirme {} cümle",
+        "UPOS eğitim v2: mod={} beam={} early={} mira={} mira_c={} marj={} alan={} turlar={} chosen_lemma={} oof_folds={} sabit_tur={} · eğitim {} · geliştirme {} cümle",
         mod_sec.ad(),
         beam,
         early,
@@ -1284,6 +1361,9 @@ fn main() {
         marj,
         alan_ac,
         turlar,
+        use_chosen_lemma,
+        train_analyzers.len(),
+        sabit_tur,
         ornekler.len(),
         gel.len()
     );
@@ -1591,13 +1671,17 @@ fn main() {
             m.agirlik.len(),
             tur_bas.elapsed().as_secs_f64()
         );
-        if en_iyi.as_ref().is_none_or(|(b, _, _)| d > *b) {
+        if sabit_tur || en_iyi.as_ref().is_none_or(|(b, _, _)| d > *b) {
             en_iyi = Some((d, tur, m));
         }
     }
 
     let (en_d, en_tur, mut m) = en_iyi.unwrap();
-    eprintln!("en iyi tur: {en_tur} (geliştirme %{en_d:.3})");
+    if sabit_tur {
+        eprintln!("sabit son tur: {en_tur} (geliştirme %{en_d:.3})");
+    } else {
+        eprintln!("en iyi tur: {en_tur} (geliştirme %{en_d:.3})");
+    }
 
     let budama_k: usize = std::env::var("BUDAMA_K")
         .ok()
@@ -1605,7 +1689,7 @@ fn main() {
     let ince_tur: usize = std::env::var("INCE_TUR")
         .ok()
         .map_or(4, |s| s.parse().unwrap());
-    if budama_k > 0 && mira && mod_sec == EgitimModu::Viterbi2 {
+    if budama_k > 0 && mod_sec == EgitimModu::Viterbi2 {
         // Anahtar-grubu L2 budaması: üst `budama_k` benzersiz özellik anahtarını koru.
         let mut gruplar: IdMap<[f32; UPOS_N]> = IdMap::default();
         for (&k, &w) in &m.agirlik {
@@ -1618,7 +1702,7 @@ fn main() {
                 (fk, l2)
             })
             .collect();
-        sirali.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        sirali.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         sirali.truncate(budama_k);
 
         let mut e2 = UposEgitici::default();
@@ -1758,11 +1842,21 @@ fn main() {
                             write_idx += 1;
                         }
                     }
-                    let loss = marj * (hamming as f32);
-                    let viol = loss - dot;
-                    if viol > 0.0 && norm_sq > 0.0 {
-                        let eff_norm = if alan_ac { 2.0 * norm_sq } else { norm_sq };
-                        let tau = (viol / eff_norm).min(mira_c2);
+                    let tau_opt = if mira {
+                        let loss = marj * (hamming as f32);
+                        let viol = loss - dot;
+                        if viol > 0.0 && norm_sq > 0.0 {
+                            let eff_norm = if alan_ac { 2.0 * norm_sq } else { norm_sq };
+                            Some((viol / eff_norm).min(mira_c2))
+                        } else {
+                            None
+                        }
+                    } else if write_idx > 0 {
+                        Some(0.5f32)
+                    } else {
+                        None
+                    };
+                    if let Some(tau) = tau_opt {
                         for &(k, cnt) in &diff_buf[..write_idx] {
                             let fk = k & !31;
                             let tag = (k & 31) as usize;
@@ -1787,13 +1881,15 @@ fn main() {
                 mf.agirlik.len(),
                 ft_bas.elapsed().as_secs_f64()
             );
-            if df >= en_iyi2.0 {
+            if sabit_tur || df >= en_iyi2.0 {
                 en_iyi2 = (df, ft, mf);
             }
         }
         eprintln!(
-            "2. aşama en iyi ince tur: {} (geliştirme %{:.3})",
-            en_iyi2.1, en_iyi2.0
+            "2. aşama {} ince tur: {} (geliştirme %{:.3})",
+            if sabit_tur { "sabit son" } else { "en iyi" },
+            en_iyi2.1,
+            en_iyi2.0
         );
         m = en_iyi2.2;
     }
@@ -1811,16 +1907,21 @@ fn main() {
     };
 
     if std::env::var("ESIK_TARA").ok().as_deref() == Some("1") {
+        let grid: &[f32] = if mira {
+            &[
+                0.0, 0.0005, 0.001, 0.0015, 0.002, 0.0025, 0.003, 0.004, 0.005, 0.007, 0.01,
+            ]
+        } else {
+            &[0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0]
+        };
         let mut onceki_n = usize::MAX;
-        for es in [
-            0.0f32, 0.0005, 0.001, 0.0015, 0.002, 0.003, 0.004, 0.005, 0.008, 0.01, 0.015, 0.02,
-        ] {
+        for &es in grid {
             let mut dm = Model {
                 agirlik: m.agirlik.clone(),
             };
             dm.agirlik.retain(|_, w| w.abs() >= es);
             let n_oz = dm.agirlik.len();
-            if es > 0.0 && (n_oz == onceki_n || !(5_000..=1_200_000).contains(&n_oz)) {
+            if es > 0.0 && (n_oz == onceki_n || !(5_000..=1_500_000).contains(&n_oz)) {
                 continue;
             }
             onceki_n = n_oz;
@@ -1844,6 +1945,31 @@ fn main() {
         "eşik {esik}: M={m_son} P={p_son} (~{mb_son:.2} MB), geliştirme %{d_son:.3} ({dogru_son}/{toplam_son}) · toplam {:.1}s",
         t_bas.elapsed().as_secs_f64()
     );
+    {
+        let um_son = UposModel::modelden(&m);
+        let mut alan_stat = [(0usize, 0usize); 8];
+        for ((x, cu), oz) in gel.iter().zip(&cumle_gel).zip(&ozet_gel) {
+            let tahmin = match mod_sec {
+                EgitimModu::Greedy => um_son.sec_acgozlu_ozet(cu, oz),
+                EgitimModu::Viterbi1 => um_son.sec_viterbi1_ozet(cu, oz),
+                EgitimModu::Viterbi2 => um_son.sec_viterbi2_ozet(cu, oz, beam),
+            };
+            let st = &mut alan_stat[x.alan];
+            for (y, g) in tahmin.iter().zip(&x.altin) {
+                st.1 += 1;
+                st.0 += usize::from(y == g);
+            }
+        }
+        for (a_idx, ad) in [(0, "BOUN"), (1, "Kenet"), (2, "Penn")] {
+            let (d, n) = alan_stat[a_idx];
+            if n > 0 {
+                eprintln!(
+                    "  geliştirme-{ad}: %{:.3} ({d}/{n})",
+                    100.0 * d as f64 / n as f64
+                );
+            }
+        }
+    }
     if let Ok(ud) = std::env::var("UD") {
         let (mut td, mut tn) = (0usize, 0usize);
         for y in ud.split(',') {
