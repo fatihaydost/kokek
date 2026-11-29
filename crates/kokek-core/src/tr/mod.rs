@@ -8,6 +8,7 @@ pub use crate::analyze::fallback::{
 };
 pub use crate::automaton as morfotaktik;
 pub use crate::disambig as secim;
+pub use crate::format as bicim;
 pub use crate::lexicon as sozluk;
 pub use crate::lexicon::{FiilGovde, Govde, Kok, Oznitelik, Sozluk};
 pub use crate::phonology as ses;
@@ -36,6 +37,20 @@ pub type Kelime = crate::Token;
 /// Turkish type alias for [`crate::Reading`].
 #[cfg(feature = "ud")]
 pub type Okuma = crate::ud::Reading;
+/// Turkish type alias for [`crate::OutputFormat`].
+pub type CiktiBicimi = crate::OutputFormat;
+/// Turkish type alias for [`crate::OflazerDialect`].
+pub type OflazerLehcesi = crate::OflazerDialect;
+/// Turkish type alias for [`crate::MwtSplitMode`].
+pub type MwtBolmeKipi = crate::MwtSplitMode;
+/// Turkish type alias for [`crate::ConlluSentence`].
+pub type ConlluCumle = crate::ConlluSentence;
+/// Turkish type alias for [`crate::ConlluToken`].
+pub type ConlluBirim = crate::ConlluToken;
+/// Turkish type alias for [`crate::ConlluMwtSpan`].
+pub type ConlluMwtAralik = crate::ConlluMwtSpan;
+/// Turkish type alias for [`crate::ConlluFeats`].
+pub type ConlluOznitelikler = crate::ConlluFeats;
 
 /// Turkish method aliases on [`crate::Analysis`].
 pub trait AnalizTrExt {

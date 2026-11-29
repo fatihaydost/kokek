@@ -12,6 +12,7 @@ pub mod analyze;
 pub mod automaton;
 pub mod disambig;
 pub mod error;
+pub mod format;
 pub mod generate;
 pub mod lexicon;
 pub mod normalize;
@@ -31,6 +32,10 @@ pub use analyze::{
 pub use automaton::{Analysis, Morpheme, MorphemeId};
 pub use disambig::{QuantizedModel, QuantizedUposModel};
 pub use error::{KokekError, Result};
+pub use format::{
+    ConlluEmptyNode, ConlluFeats, ConlluMwtSpan, ConlluSentence, ConlluToken, MwtSplitMode,
+    OflazerDialect, OutputFormat,
+};
 pub use generate::{ApostrophePolicy, SuffixSpec};
 pub use lexicon::{CompiledLexicon, OverlayLexicon};
 pub use normalize::Suggestion;
