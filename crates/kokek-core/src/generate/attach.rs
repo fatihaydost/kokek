@@ -11,7 +11,9 @@ use crate::phonology::{
     Baglam, kisaltma_okunusu, kucult, sapkasiz, sayi_okunusu, turkce_buyut_harf,
 };
 
-use super::inflect::{generate_for_kok_ref, generate_forms, generate_suffix_only};
+use super::inflect::{
+    english_lower_sapkasiz, generate_for_kok_ref, generate_forms, generate_suffix_only,
+};
 
 /// Apostrophe insertion policy for [`crate::Analyzer::attach`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -244,6 +246,33 @@ fn strip_lookup_key(word: &str) -> String {
     sapkasiz(&stripped)
 }
 
+fn strip_lookup_key_en(word: &str, stripped: &str) -> Option<String> {
+    if !word.contains('I') {
+        return None;
+    }
+    let clean: String = english_lower_sapkasiz(word)
+        .chars()
+        .filter(|&c| !matches!(c, '.' | '-' | '\'' | '’'))
+        .collect();
+    (!clean.is_empty() && clean != stripped).then_some(clean)
+}
+
+fn for_each_matching_root<'a>(
+    lex: LexiconView<'a>,
+    stripped: &str,
+    en_stripped: Option<&str>,
+    mut f: impl FnMut(KokRef<'a>, Option<&'a str>),
+) {
+    lex.for_each_canonical_root(stripped, &mut f);
+    if let Some(en) = en_stripped {
+        lex.for_each_canonical_root(en, |kok, vstem| {
+            if kok.ext_flags.contains(ExtRootFlags::LOCALE_EN) {
+                f(kok, vstem);
+            }
+        });
+    }
+}
+
 const COMMON_POS_ORDER: [Pos; 19] = [
     Pos::Noun,
     Pos::Adjective,
@@ -349,19 +378,24 @@ fn attach_proper_noun(
     lex: LexiconView<'_>,
     word: &str,
     norm: &str,
+    en_stripped: Option<&str>,
     spec: &SuffixSpec<'_>,
 ) -> Option<String> {
     let mut prop_okunus: Option<&str> = None;
+    let mut prop_kok: &str = norm;
     let mut prop_ters = false;
+    let mut prop_no_quote = false;
     let mut found_prop = false;
     let mut primary_noun_checked = false;
     let mut primary_noun_ters = false;
 
-    lex.for_each_canonical_root(norm, |kok, _| {
+    for_each_matching_root(lex, norm, en_stripped, |kok, _| {
         if kok.tur == Pos::ProperNoun && !found_prop {
             found_prop = true;
+            prop_kok = kok.kok;
             prop_okunus = kok.okunus;
             prop_ters = kok.oz.ters_uyum;
+            prop_no_quote = kok.ext_flags.contains(ExtRootFlags::NO_QUOTE);
         } else if kok.tur == Pos::Noun && kok.verified && !primary_noun_checked {
             primary_noun_checked = true;
             primary_noun_ters = kok.oz.ters_uyum;
@@ -371,18 +405,22 @@ fn attach_proper_noun(
     // Proper names derived from front-harmonic loanwords (e.g. İkbal, Kemal, Hilâl, Hayal)
     // inherit `InverseHarmony` from their primary verified common-noun lexicon entry.
     let ters_uyum = prop_ters || primary_noun_ters;
-    let reading = prop_okunus.unwrap_or(norm);
+    let reading = prop_okunus.unwrap_or(prop_kok);
     let b = Baglam::kokten(reading, ters_uyum)?;
     let kok = KokRef {
-        kok: norm,
-        ham: norm,
+        kok: prop_kok,
+        ham: prop_kok,
         okunus: prop_okunus,
         tur: Pos::ProperNoun,
         oz: Oznitelik {
             ters_uyum,
             ..Oznitelik::default()
         },
-        ext_flags: ExtRootFlags::EMPTY,
+        ext_flags: if prop_no_quote {
+            ExtRootFlags::NO_QUOTE
+        } else {
+            ExtRootFlags::EMPTY
+        },
         zaman: false,
         bilesik_kok: None,
         verified: true,
@@ -392,7 +430,7 @@ fn attach_proper_noun(
     Some(join_suffix(
         word,
         &suffix,
-        resolve_apostrophe(spec.apostrophe, true),
+        resolve_apostrophe(spec.apostrophe, !prop_no_quote),
     ))
 }
 
@@ -400,11 +438,12 @@ fn attach_common_with_apostrophe(
     lex: LexiconView<'_>,
     word: &str,
     norm: &str,
+    en_stripped: Option<&str>,
     pos: Pos,
     spec: &SuffixSpec<'_>,
 ) -> Option<String> {
     let mut chosen: Option<KokRef<'_>> = None;
-    lex.for_each_canonical_root(norm, |kok, _| {
+    for_each_matching_root(lex, norm, en_stripped, |kok, _| {
         if kok.tur == pos && chosen.is_none() {
             chosen = Some(kok);
         }
@@ -446,6 +485,8 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
     if stripped.is_empty() {
         return word.to_string();
     }
+    let en_stripped = strip_lookup_key_en(word, &stripped);
+    let en_ref = en_stripped.as_deref();
 
     let mut alpha_count = 0usize;
     let mut all_alpha_upper = true;
@@ -467,7 +508,7 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
     let mut has_abbr = false;
     let mut has_proper = false;
     let mut has_common = false;
-    lex.for_each_canonical_root(&stripped, |kok, _| match kok.tur {
+    for_each_matching_root(lex, &stripped, en_ref, |kok, _| match kok.tur {
         Pos::Abbreviation => has_abbr = true,
         Pos::ProperNoun => has_proper = true,
         _ => has_common = true,
@@ -498,7 +539,7 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
         }
         Some(_) => false,
     };
-    if is_proper && let Some(res) = attach_proper_noun(lex, word, &stripped, spec) {
+    if is_proper && let Some(res) = attach_proper_noun(lex, word, &stripped, en_ref, spec) {
         return res;
     }
 
@@ -511,10 +552,16 @@ pub(crate) fn attach_suffix(lex: LexiconView<'_>, word: &str, spec: &SuffixSpec<
     let force_apos = resolve_apostrophe(spec.apostrophe, false);
     for &pos in pos_candidates {
         if force_apos {
-            if let Some(res) = attach_common_with_apostrophe(lex, word, &stripped, pos, spec) {
+            if let Some(res) =
+                attach_common_with_apostrophe(lex, word, &stripped, en_ref, pos, spec)
+            {
                 return res;
             }
-        } else if let Ok(forms) = generate_forms(lex, &stripped, pos, morphemes)
+        } else if let Ok(forms) =
+            generate_forms(lex, &stripped, pos, morphemes).or_else(|e| match en_ref {
+                Some(en) => generate_forms(lex, en, pos, morphemes),
+                None => Err(e),
+            })
             && let Some(first) = forms.into_iter().next()
         {
             if word.contains('-')

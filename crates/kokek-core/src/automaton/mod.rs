@@ -7,9 +7,9 @@ pub(crate) mod table;
 pub(crate) mod transition;
 
 pub use state::{
-    Durum, EkId, I_ABLE, I_ABLE_PASTPART, I_ADJ, I_AGT, I_AORPART, I_ASIF, I_DIM, I_FUTPART,
-    I_INF1, I_INF2, I_INF3, I_JUSTLIKE, I_LY, I_NARRPART, I_NESS, I_PASTPART, I_PRESPART,
-    I_RELATED, I_WITH, I_WITHOUT, MorphemeId, STATE_COUNT,
+    Durum, EkId, I_ABLE, I_ABLE_PASTPART, I_ADJ, I_AGT, I_AORPART, I_ASIF, I_DIM, I_FEELLIKE,
+    I_FUTPART, I_INF1, I_INF2, I_INF3, I_JUSTLIKE, I_LY, I_NARRPART, I_NESS, I_PASTPART,
+    I_PRESPART, I_RELATED, I_WITH, I_WITHOUT, MorphemeId, STATE_COUNT,
 };
 pub(crate) use transition::derived_pos_step;
 pub use transition::{Analysis, Morpheme};

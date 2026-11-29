@@ -189,7 +189,7 @@ fn yedek_govde_gecerli_mi(govde: &str) -> bool {
 /// and at least 1 vowel; leaves short pure-ASCII suffixes (`-de`, `-te`, `-in`, `-la`) untouched.
 pub fn fallback_root(word: &str) -> String {
     let kucuk = sapkasiz(&kucult(word));
-    if let Some((on, _)) = kucuk.split_once(kesme_mi) {
+    if let Some((on, _)) = kucuk.rsplit_once(kesme_mi) {
         return if on.is_empty() { kucuk } else { on.to_string() };
     }
     for &ek in YEDEK_ARAMA_EKLERI {

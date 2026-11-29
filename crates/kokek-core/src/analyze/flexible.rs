@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use crate::automaton::Analysis;
 use crate::disambig::{Cumle, yuzey_w_w3};
+use crate::lexicon::ExtRootFlags;
 use crate::normalize::{adaylardan_yuzey, analiz_yuzeyi};
 #[cfg(any(test, feature = "train-hooks"))]
 use crate::phonology::cumle_turkce_harfli;
@@ -150,6 +151,19 @@ impl Analyzer {
         self.lexicon_view().root_tier(&a.root, a.pos)
     }
 
+    /// Analiz kökü `ExtRootFlags::VULGAR` taşıyor mu?
+    #[inline]
+    pub(crate) fn is_vulgar_analysis(&self, a: &Analysis) -> bool {
+        let lex = self.lexicon_view();
+        let mut vulgar = false;
+        lex.for_each_canonical_root(&a.root, |kok, _| {
+            if kok.tur == a.pos && kok.ext_flags.contains(ExtRootFlags::VULGAR) {
+                vulgar = true;
+            }
+        });
+        vulgar
+    }
+
     /// `normal` yalnızca OOV/derlem-özel-isim (`katman < 2`) veya büyük-harfli kesmeli cins isim
     /// (`Corum'dan`) ürettiyse `analyze_ascii` içindeki daha güvenilir adayları döndürür.
     fn esnek_oncelikli_adaylar(
@@ -171,6 +185,9 @@ impl Analyzer {
                 .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|a| {
+                    if self.is_vulgar_analysis(a) {
+                        return false;
+                    }
                     if !kesmeli && kucuk_bas && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
                     {
                         return false;
@@ -205,7 +222,8 @@ impl Analyzer {
                 .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|a| {
-                    matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
+                    !self.is_vulgar_analysis(a)
+                        && matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
                         && !a.root.is_ascii()
                         && self.sozluk_katmani(a) == 2
                 })
@@ -227,7 +245,11 @@ impl Analyzer {
         let lex = self.lexicon_view();
         let normal = self.analyze_strict(kelime);
         if normal.is_empty() {
-            let ascii = self.analyze_ascii(kelime);
+            let ascii: Vec<Analysis> = self
+                .analyze_ascii(kelime)
+                .into_iter()
+                .filter(|a| !self.is_vulgar_analysis(a))
+                .collect();
             if ascii.is_empty() {
                 return (ascii, Cow::Borrowed(kelime), false, false);
             }
@@ -237,6 +259,20 @@ impl Analyzer {
         let kucuk_bas = kelime.chars().next().is_some_and(char::is_lowercase);
         let kesmeli = kelime.chars().any(kesme_mi);
         let belirsiz_ascii = kelime.is_ascii() && ascii_katlanabilir_mi(kelime);
+
+        // Yalnızca `Vulgar` köklere eşlenen ASCII eşyazımlı girdide (`sik` → `sık`/`şık`)
+        // temiz doğrulanmış Türkçe ikizleri yeğle; ikizi olmayan küfürleri (`orospu`, `piç`) koru.
+        if belirsiz_ascii && normal.iter().all(|a| self.is_vulgar_analysis(a)) {
+            let temiz_ikiz: Vec<Analysis> = self
+                .analyze_ascii(kelime)
+                .into_iter()
+                .filter(|a| !self.is_vulgar_analysis(a) && self.sozluk_katmani(a) == 2)
+                .collect();
+            if !temiz_ikiz.is_empty() {
+                let yuzey = adaylardan_yuzey(lex, kelime, &temiz_ikiz);
+                return (temiz_ikiz, yuzey, true, false);
+            }
+        }
 
         if let Some(secilen) =
             self.esnek_oncelikli_adaylar(kelime, &normal, kucuk_bas, kesmeli, belirsiz_ascii)
@@ -263,6 +299,9 @@ impl Analyzer {
                 .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|a| {
+                    if self.is_vulgar_analysis(a) {
+                        return false;
+                    }
                     let turkce_harfli = !a.root.is_ascii()
                         || !a.dictionary_form.is_ascii()
                         || a.morphemes.iter().any(|e| !e.surface.is_ascii());
@@ -289,7 +328,8 @@ impl Analyzer {
                 .analyze_ascii(kelime)
                 .into_iter()
                 .filter(|b| {
-                    b.pos == Pos::Noun
+                    !self.is_vulgar_analysis(b)
+                        && b.pos == Pos::Noun
                         && (!b.root.is_ascii() || b.morphemes.iter().any(|e| !e.surface.is_ascii()))
                         && normal
                             .iter()
@@ -338,12 +378,28 @@ impl Analyzer {
         }
 
         let (adaylar, yuzey, onarildi) = if normal.is_empty() {
-            let ascii = self.analyze_ascii(kelime);
+            let ascii: Vec<Analysis> = self
+                .analyze_ascii(kelime)
+                .into_iter()
+                .filter(|a| !self.is_vulgar_analysis(a))
+                .collect();
             if ascii.is_empty() {
                 return (ascii, Cow::Borrowed(kelime), false, Vec::new(), Vec::new());
             }
             let y = adaylardan_yuzey(lex, kelime, &ascii);
             (ascii, y, true)
+        } else if normal.iter().all(|a| self.is_vulgar_analysis(a)) {
+            let temiz_ikiz: Vec<Analysis> = self
+                .analyze_ascii(kelime)
+                .into_iter()
+                .filter(|a| !self.is_vulgar_analysis(a) && self.sozluk_katmani(a) == 2)
+                .collect();
+            if !temiz_ikiz.is_empty() {
+                let y = adaylardan_yuzey(lex, kelime, &temiz_ikiz);
+                (temiz_ikiz, y, true)
+            } else {
+                (normal.clone(), Cow::Borrowed(kelime), false)
+            }
         } else {
             let bas_buyuk = kelime.chars().next().is_some_and(char::is_uppercase);
             let kucuk_bas = kelime.chars().next().is_some_and(char::is_lowercase);
@@ -356,11 +412,15 @@ impl Analyzer {
             } else {
                 let esnek = self.analyze_ascii(kelime);
                 let ortak_tier2_var = normal.iter().chain(&esnek).any(|a| {
-                    self.sozluk_katmani(a) == 2
+                    !self.is_vulgar_analysis(a)
+                        && self.sozluk_katmani(a) == 2
                         && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
                 });
                 let mut birlesik = normal.clone();
                 for a in esnek {
+                    if self.is_vulgar_analysis(&a) && !normal.contains(&a) {
+                        continue;
+                    }
                     if !kesmeli
                         && !bas_buyuk
                         && ortak_tier2_var
@@ -546,6 +606,9 @@ impl Analyzer {
                 let mut yeni_adaylar: Vec<Analysis> = Vec::new();
                 let mut yeni_ww3: Vec<(u64, u64)> = Vec::new();
                 for a in esnek.iter() {
+                    if self.is_vulgar_analysis(a) {
+                        continue;
+                    }
                     if !buyuk_i
                         && a.root.is_ascii()
                         && a.morphemes.iter().all(|e| e.surface.is_ascii())

@@ -25,11 +25,11 @@ use crate::automaton::{
     guards::{GuardId, History, eval_guard},
     table::{PAT_EMPTY, state_active_edges, state_edges, state_meta},
 };
-use crate::lexicon::{CompiledLexicon, FiilGovde, FxHasher, LexiconView, StemHitRef};
+use crate::lexicon::{CompiledLexicon, ExtRootFlags, FiilGovde, FxHasher, LexiconView, StemHitRef};
 use crate::normalize::analiz_yuzeyi;
 use crate::phonology::{
-    Baglam, NextCharConstraint, PrefilterMask, ascii_katla, eslestir, kesme_mi, kucult,
-    realize_pattern, sapkasiz, sayi_okunusu, turkce_buyut_harf, unlu_mu,
+    Baglam, NextCharConstraint, PrefilterMask, ascii_katla, ascii_katlanabilir_mi, eslestir,
+    kesme_mi, kucult, realize_pattern, sapkasiz, sayi_okunusu, turkce_buyut_harf, unlu_mu,
 };
 use crate::types::Pos;
 
@@ -773,6 +773,18 @@ impl CandidateCollector {
     }
 }
 
+/// Returns `true` iff `(a.root, a.pos)` resolves to an `ExtRootFlags::VULGAR` lexicon entry.
+#[inline]
+fn is_vulgar_analysis(lex: LexiconView<'_>, a: &Analysis) -> bool {
+    let mut vulgar = false;
+    lex.for_each_canonical_root(&a.root, |kok, _| {
+        if kok.tur == a.pos && kok.ext_flags.contains(ExtRootFlags::VULGAR) {
+            vulgar = true;
+        }
+    });
+    vulgar
+}
+
 /// Evaluates an analysis slice under minimum tier requirement (`min_raw_tier`: `2` for verified,
 /// `1` for corpus-proper fallback) and returns the best `(rank_tier, morpheme_count)`.
 #[inline]
@@ -785,6 +797,9 @@ fn best_analysis_meta(
     let mut best: Option<(u8, usize)> = None;
     for a in analyses {
         if profile.lowercase_no_apos && a.pos == Pos::Abbreviation {
+            continue;
+        }
+        if is_vulgar_analysis(lex, a) {
             continue;
         }
         let raw_tier = lex.root_tier(&a.root, a.pos);
@@ -1464,6 +1479,9 @@ fn expand_stems(
             continue;
         }
         let hit = sm.hit;
+        if hit.kok.ext_flags.contains(ExtRootFlags::VULGAR) {
+            continue;
+        }
         let raw_tier = if hit.kok.verified { 2 } else { 1 };
         if raw_tier < min_raw_tier {
             continue;
@@ -1553,6 +1571,9 @@ fn probe_ascii_variant(
         return;
     }
     for a in &analyses {
+        if is_vulgar_analysis(lex, a) {
+            continue;
+        }
         let raw_tier = lex.root_tier(&a.root, a.pos);
         if raw_tier < min_raw_tier {
             continue;
@@ -2354,13 +2375,28 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
 
     // Layer 0 — Fast Path: valid verified (Tier-2) Turkish word (rejects OOV tier-0 fallbacks
     // and noisy corpus-proper tier-1 entries such as `Istanbul` / `Kitab`).
+    // If all strict Tier-2 parses are `VULGAR` (`sik`) AND clean verified ASCII twins exist
+    // (`sık`, `şık`), defer to Layer A so clean twins are suggested instead of profanity.
     let strict = analyzer.analyze_strict(word);
-    let has_verified_strict = strict.iter().any(|a| lex.root_tier(&a.root, a.pos) == 2);
+    let has_clean_verified_strict = strict
+        .iter()
+        .any(|a| lex.root_tier(&a.root, a.pos) == 2 && !is_vulgar_analysis(lex, a));
+    let has_verified_strict =
+        has_clean_verified_strict || strict.iter().any(|a| lex.root_tier(&a.root, a.pos) == 2);
     if has_verified_strict {
-        return vec![Suggestion {
-            word: word.to_string(),
-            distance: 0.0,
-        }];
+        let vulgar_only_with_clean_twin = !has_clean_verified_strict
+            && word.is_ascii()
+            && ascii_katlanabilir_mi(word)
+            && analyzer
+                .analyze_ascii(&ascii_katla(word))
+                .iter()
+                .any(|a| lex.root_tier(&a.root, a.pos) == 2 && !is_vulgar_analysis(lex, a));
+        if !vulgar_only_with_clean_twin {
+            return vec![Suggestion {
+                word: word.to_string(),
+                distance: 0.0,
+            }];
+        }
     }
 
     // DoS / malformed input guards.
@@ -2462,7 +2498,10 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
     // Tier-1 (`proper-from-corpus.dict`) fallback ONLY when verified Tier-2 search found zero
     // suggestions AND the input starts uppercase (e.g. `Microsoft`, `Googla` -> `Google`).
     if collector.entries.is_empty() && !first_lower {
-        if strict.iter().any(|a| lex.root_tier(&a.root, a.pos) == 1) {
+        if strict
+            .iter()
+            .any(|a| lex.root_tier(&a.root, a.pos) == 1 && !is_vulgar_analysis(lex, a))
+        {
             return vec![Suggestion {
                 word: word.to_string(),
                 distance: 0.0,
