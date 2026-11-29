@@ -920,10 +920,11 @@ fn conllu_feats_cross_consistent_with_ud_feats_on_16_canonical_keys() {
         "Voice",
     ];
 
+    type AnalysisCase = (&'static str, fn(&Analysis) -> bool);
     let a = Analyzer::new();
 
     // 1. Exact 16-key identity cases (where UD_Turkish-BOUN has zero dialect override over UdFeats).
-    let exact_cases: &[(&str, fn(&Analysis) -> bool)] = &[
+    let exact_cases: &[AnalysisCase] = &[
         ("kitaplarımızdan", |p| {
             p.root == "kitap" && p.pos == Pos::Noun
         }),
@@ -992,7 +993,7 @@ fn conllu_feats_cross_consistent_with_ud_feats_on_16_canonical_keys() {
     // 2. Finite / past / future / reflexive cases: verify exact agreement on every key outside
     //    the explicitly documented BOUN-2.18 overlay (`VerbForm=Fin`, `Mood=Ind`, `Reflex=Yes`,
     //    `Evident=Fh` on simple `Past`, `Fut` `Aspect=Prosp -> Imp`).
-    let overlay_cases: &[(&str, fn(&Analysis) -> bool)] = &[
+    let overlay_cases: &[AnalysisCase] = &[
         ("gidiyor", |p| p.root == "git" && p.pos == Pos::Verb),
         ("temizleşti", |p| p.root == "temiz"),
         ("okutulmadı", |p| p.root == "oku"),
