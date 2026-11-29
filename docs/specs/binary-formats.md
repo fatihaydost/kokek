@@ -425,15 +425,15 @@ pub struct Analyzer {
 - **Thread safety (`Send + Sync`):** Both `CompiledLexicon` (immutable byte slice) and `Arc<OverlayLexicon>` (immutable behind `Arc`, CoW on `&mut self`) are unconditionally `Send + Sync` with zero `Mutex` contention during concurrent analysis.
 - **Layer priority:** All runtime-added overlay roots are treated as **tier-2 (verified)** in `sozluk_katmani()` (matching `src/lib.rs:926`), and `stem_base` checks `base` first then `overlay`.
 
-### 3.6 `KKL1` Performance, Memory & Load-Time Budget
+### 3.6 `KKL2` (`version = 2`) Performance, Memory & Load-Time Budget
 
-| Metric | Legacy `430af6a` | `KKL1` (`lexicon.kkl1`) | Improvement |
+| Metric | Legacy `430af6a` | `KKL2` (`lexicon.kkl1` v0.4) | Improvement |
 |---|---:|---:|---|
-| On-disk / `.rodata` size (raw) | `817,143 B` text (+ `368,797 B` dup in WASM = `1,185,940 B`) | **`1,799,760 B`** (`1.72 MiB`) | Pre-indexed zero-copy binary |
-| Compressed size (`gzip -9`) | `~246,600 B` text (not indexed) | **`647,005 B`** (`0.62 MiB`) | Includes all 4 indices |
+| On-disk / `.rodata` size (raw) | `817,143 B` text (+ `368,797 B` dup in WASM = `1,185,940 B`) | **`1,828,200 B`** (`1.74 MiB`; slim **`1,209,400 B`**) | Pre-indexed zero-copy binary (+`410` `extra_attrs`, `75` multi-pron) |
+| Compressed size (`gzip -9`) | `~246,600 B` text (not indexed) | **`655,784 B`** (`0.63 MiB`; slim **`440,913 B`**) | Includes all 4 indices + sparse v2 sections |
 | Cold load time (static embedded) | `108.4 ms` (`Sozluk::yukle`) + `160.5 ms` (`govde`) + `4.7 ms` (`bolutleme`) | **`< 0.01 ms`** (`from_static_verified`) | **>10,000× faster** |
-| Cold load time (external file w/ CRC-32) | N/A | **`~1.4 ms`** (`1.72 MiB @ ~1.2 GB/s`) | Well under `< 3 ms` target |
-| Heap RSS (lexicon only) | `48.0 MB` (`VmHWM` `64.9 MB` -> `124.2 MB` after `govde()`) | **`0 bytes` heap** (`1.72 MiB` `.rodata`/mmap) | **>35× RSS reduction** |
+| Cold load time (external file w/ CRC-32) | N/A | **`~1.4 ms`** (`1.74 MiB @ ~1.2 GB/s`) | Well under `< 3 ms` target |
+| Heap RSS (lexicon only) | `48.0 MB` (`VmHWM` `64.9 MB` -> `124.2 MB` after `govde()`) | **`0 bytes` heap** (`1.74 MiB` `.rodata`/mmap) | **>35× RSS reduction** |
 | WASM `sozluk_sifirla()` | `~138 ms` (full re-parse) | **`~10 ns`** (`overlay = None`) | **>10,000,000× faster** |
 
 ---
@@ -465,7 +465,7 @@ Canonical filenames:
 
 | Byte Offset | Size | Field | Type | Value / Semantics |
 |---:|---:|---|---|---|
-| `32..36` | 4 | `posting_count` | `u32` | Total `(tag, weight)` pairs `P` (`120_160`). Must satisfy `posting_count <= 0x001F_FFFF` (`2,097,151`, fits 21-bit offset). |
+| `32..36` | 4 | `posting_count` | `u32` | Total `(tag, weight)` pairs `P` (v0.4 `309,679` across `110,000` unique feature keys; `1,944,264 B`). Must satisfy `posting_count <= 0x001F_FFFF` (`2,097,151`, fits 21-bit offset). |
 | `36..37` | 1 | `num_tags` | `u8` | Number of UPOS classes (`17`). Must satisfy `1..=32`. |
 | `37..40` | 3 | `reserved` | `[u8; 3]` | Must be `[0, 0, 0]`. |
 
@@ -495,9 +495,12 @@ pub const ANALYSIS_SCHEMA_HASH: u64 = fnv1a_64(
 pub const LEMMA_SCHEMA_HASH: u64 = fnv1a_64(
     b"kokek:kkm1:lemma:v1|fx=517cc1b727220a95|pos=1..19|tpl=1..21,31..49,70..84"
 );
-pub const UPOS_SCHEMA_HASH: u64 = fnv1a_64(
+pub const UPOS_SCHEMA_HASH_V1: u64 = fnv1a_64(
     b"kokek:kkm1:upos:v1|fx=517cc1b727220a95|pos=1..19|upos=17|tpl=100..163"
 );
+pub const UPOS_SCHEMA_HASH: u64 = fnv1a_64(
+    b"kokek:kkm1:upos:v2c|fx=517cc1b727220a95|pos=1..19|upos=17|pool=3|stat=53|ctx=40|tpl=100..246"
+); // 0x4eddcc8fe36e7009 (v0.4 Pool-3 5-fold OOF chosen_lemma + compact UdFeats + 53 static + 40 context)
 ```
 
 Both `kokek-train` (when writing `KKM1`) and `kokek-core` (when loading `KKM1`) import these exact constants from `kokek-core`. Any mismatch returns `Err(KokekError::SchemaMismatch { model, expected, found })`.
@@ -644,20 +647,13 @@ For each feature `f` in `upos_ozellikleri`:
 | Default (`--no-default-features` / MIT+Apache-2.0): `lexicon.kkl1` + `secim.kkm1` | `108.4 ms` init + `160.5 ms` `govde()`; `VmHWM` `64.9 -> 124.2 MB` | **`< 0.1 ms`** static (`~2.5 ms` w/ CRC); **`~6–9 MB` RSS** (`3.10 MiB` `.rodata` + `~2.5 MiB` runtime/binary + `~1.5 MiB` thread-local cache) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
 | Full (`--features ud`): adds `lemma.kkm1` + `upos.kkm1` | `+19.9 ms`, `VmHWM` `72.4 -> 130+ MB` | **`< 0.1 ms`** static; **`~9–12 MB` RSS** (`+2.00 MiB` `.rodata`, `0 B` heap) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
 
-### 5.2 WASM Binary Size Analysis & Path to `< 2.2 MB raw`
+### 5.2 WASM Binary Size Analysis & `< 2.3 MB raw` Hard Gate (`v0.4+`)
 
-At baseline `430af6a`, `wasm/kokek_wasm.wasm` (built with `default-features = false`, i.e., NO `lemma`/`upos`) is:
-- **Raw:** `3,549,457 B` (`3.39 MiB`) = `322,482 B` code + `3,179,380 B` data (`secim.bin` `1,973 KB` + 6 `.dict` `817 KB` + duplicate `master-dictionary.dict` `369 KB`) + `47,595 B` metadata.
-- **Gzip-9 (wire transfer):** `2,377,138 B` (`2.27 MiB`).
+At baseline `430af6a`, `wasm/kokek_wasm.wasm` (built with `default-features = false`, i.e., NO `lemma`/`upos`) was `3,549,457 B` raw (`2,377,138 B` gzip-9).
 
-With `KKL1` (full 6-dict) + `secim.kkm1` (unpruned 164,452 features):
-- `lexicon.kkl1` (`1,799,760 B` raw / `647,005 B` gz9) + `secim.kkm1` (`1,450,824 B` raw / `1,356,065 B` gz9) + refactored WASM code (`~280,000 B` raw / `~105,000 B` gz9) = **`~3.53 MB` (`3.37 MiB`) raw / `~2.11 MB` (`2.01 MiB`) gzip-9** (**-269 KB / -11.3% smaller over the wire**, startup **`138.7 ms -> < 2 ms`**, WASM linear-memory heap drops by **>40 MB**).
-
-**Why full-parity zero-copy WASM raw stays near `~3.53 MB`, and the two levers to hit `< 2.2 MB raw`:**
-Pure uncompressed zero-copy storage has a physical floor for the full 6-dict lexicon + unpruned 164k-weight model (`516 KB` UTF-8 strings + `764 KB` root/stem records + `1,316 KB` 164k `(lo48, i16)` entries = `2.60 MB` before any index or WASM code). `KKL1` and `KKM1` explicitly support two orthogonal, format-compatible levers for the **`< 2.2 MB raw` WASM-slim target**:
-1. **`KKM1` J7 + magnitude pruning (in `kokek-train`):** Removing ablation-harmful L4/L5 features (J7, see `docs/specs/core-engine.md` §4) and pruning near-zero weights (`|w| < τ`) reduces `secim.kkm1` from `164,452` -> `~75,000–85,000` entries (`~735–815 KB` raw).
-2. **`KKL1` verified-only profile (`FLAG_INCLUDES_CORPUS_PROPER = 0`):** Omitting `proper-from-corpus.dict` (`26,690` noisy web proper nouns, keeping all 5 verified Zemberek dicts = `40,080` roots / `42,671` stems / `47,521` records) shrinks `lexicon.kkl1` by **~38%** (`1,799,760 B` -> **`~1,120,000 B` raw / `~425 KB` gz9**).
-- **Combined WASM-slim raw size:** `~1,120 KB (KKL1 slim) + ~780 KB (secim.kkm1 pruned) + ~280 KB (code)` = **`~2.18 MB` (`2.08 MiB`) raw (`< 2.2 MB`) / `~1.25 MB` gzip-9**, using the **exact same `KKL1`/`KKM1` readers**! (Full native `kokek-core` always ships full 6-dict `lexicon.kkl1` to guarantee 100.00% 1,293,700-word Zemberek 0.17.1 strict parity.)
+In **v0.4 (`KKL2` + `0.20.1` morphotactics + unified `kokek-core::format` exposed identically on full and slim WASM)**, Fatih approved raising the `tools/wasm.sh` slim hard ceiling from `< 2.2 MB` (`v0.3-arch`, preserved on its frozen branch) to **`< 2,300,000 B` (`< 2.3 MB`) raw** so `secim_slim.kkm1` preserves full `τ = 1.45` accuracy and slim keeps full `formatAnalysis` + `toConllu` API parity:
+- **Full WASM (`wasm/kokek_wasm.wasm`):** `3,748,184 B` raw / `2,215,932 B` gzip-9 (`lexicon.kkl1` `1,828,200 B` + `secim.kkm1` `1,464,208 B` + code).
+- **Slim WASM (`wasm/kokek_wasm_slim.wasm`):** **`2,293,075 B` raw (`< 2,300,000 B` hard gate) / `1,159,356 B` gzip-9** (`lexicon_slim.kkl1` `1,209,400 B` [5 verified Zemberek 2026 dicts = `40,815` roots / `43,319` stems] + `secim_slim.kkm1` `627,856 B` [`τ = 1.45`, `61,581` entries] + shared `kokek-core` + `format` code).
 
 ---
 

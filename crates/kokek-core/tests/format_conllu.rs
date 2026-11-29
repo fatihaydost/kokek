@@ -1072,3 +1072,47 @@ fn conllu_feats_cross_consistent_with_ud_feats_on_16_canonical_keys() {
         }
     }
 }
+
+#[test]
+fn uppercase_turkish_i_and_flexible_mwt_char_slicing() {
+    let strict = Analyzer::new();
+
+    // Uppercase Turkish I (1B) <-> ı (2B) and İ (2B) <-> i (1B) must slice by Unicode char count,
+    // never raw UTF-8 byte lengths.
+    let s1 = strict.to_conllu_sentences("BAŞLIYORLARMIŞ.", MwtSplitMode::CopulaAndKi);
+    assert_eq!(s1.len(), 1);
+    assert_eq!(s1[0].mwt_spans.len(), 1);
+    assert_eq!(s1[0].mwt_spans[0].form, "BAŞLIYORLARMIŞ");
+    assert_eq!(s1[0].tokens[0].form, "BAŞLIYORLAR");
+    assert_eq!(s1[0].tokens[1].form, "MIŞ");
+
+    let s2 = strict.to_conllu_sentences("EVDEYİM.", MwtSplitMode::CopulaAndKi);
+    assert_eq!(s2.len(), 1);
+    assert_eq!(s2[0].mwt_spans.len(), 1);
+    assert_eq!(s2[0].mwt_spans[0].form, "EVDEYİM");
+    assert_eq!(s2[0].tokens[0].form, "EVDE");
+    assert_eq!(s2[0].tokens[1].form, "YİM");
+
+    let parse_kitap = find_parse(&strict, "KİTAPLARIMIZDAN", |p| {
+        p.root == "kitap" && p.pos == Pos::Noun
+    });
+    let zemberek_fmt = parse_kitap.format_as("KİTAPLARIMIZDAN", OutputFormat::ZemberekDefault);
+    assert!(
+        zemberek_fmt.contains("] KİTAP:Noun"),
+        "expected stem KİTAP in ZemberekDefault, got: {zemberek_fmt}"
+    );
+    let leipzig_fmt = parse_kitap.format_as("KİTAPLARIMIZDAN", OutputFormat::Leipzig);
+    assert!(
+        leipzig_fmt.starts_with("KİTAP-"),
+        "expected stem KİTAP- in Leipzig, got: {leipzig_fmt}"
+    );
+
+    // Flexible ASCII-folded MWT slicing (`basliyorlarmis` has 1B `s`/`i` vs 2B `ş`/`ı`).
+    let flex = Analyzer::new().with_mode(kokek_core::AnalysisMode::Flexible);
+    let s3 = flex.to_conllu_sentences("basliyorlarmis.", MwtSplitMode::CopulaAndKi);
+    assert_eq!(s3.len(), 1);
+    assert_eq!(s3[0].mwt_spans.len(), 1);
+    assert_eq!(s3[0].mwt_spans[0].form, "basliyorlarmis");
+    assert_eq!(s3[0].tokens[0].form, "basliyorlar");
+    assert_eq!(s3[0].tokens[1].form, "mis");
+}

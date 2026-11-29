@@ -1501,3 +1501,16 @@ fn broken_pipe_exits_cleanly_without_panic() {
         stderr_str(&out)
     );
 }
+
+#[test]
+fn analyze_rejects_style_with_format_conllu() {
+    let out = run_cli(&[
+        "analyze", "--format", "conllu", "--style", "oflazer", "Evdeki.",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr_str(&out).contains("--style"),
+        "expected --style conflict message, got: {}",
+        stderr_str(&out)
+    );
+}

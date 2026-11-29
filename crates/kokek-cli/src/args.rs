@@ -566,6 +566,12 @@ fn parse_analyze(args: &[String]) -> Result<Command, CliError> {
             ANALYZE_HINT,
         ));
     }
+    if format == AnalyzeFormat::Conllu && style.is_some() {
+        return Err(CliError::usage(
+            "--format conllu cannot be combined with --style (use --mwt to configure CoNLL-U MWT splitting)",
+            ANALYZE_HINT,
+        ));
+    }
 
     Ok(Command::Analyze {
         mode,

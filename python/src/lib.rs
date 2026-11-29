@@ -100,7 +100,7 @@ fn parse_style(style: &str) -> PyResult<CoreOutputFormat> {
         "leipzig" => Ok(CoreOutputFormat::Leipzig),
         "conllu" => Ok(CoreOutputFormat::Conllu(MwtSplitMode::CopulaAndKi)),
         _ => Err(PyValueError::new_err(format!(
-            "invalid style {style:?}: expected 'zemberek', 'oflazer', 'oflazer94', 'oflazer-sak', 'oflazer-starlang', 'apertium', 'unimorph', or 'leipzig'"
+            "invalid style {style:?}: expected 'zemberek', 'oflazer', 'oflazer94', 'oflazer-sak', 'oflazer-starlang', 'apertium', 'unimorph', 'leipzig', or 'conllu'"
         ))),
     }
 }

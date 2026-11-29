@@ -1255,16 +1255,10 @@ fn clear_agreement(feats: &mut ConlluFeats) {
 }
 
 #[inline]
-fn can_slice_tail(form: &str, tail_len: usize) -> bool {
-    if tail_len == 0 || tail_len >= form.len() {
-        return false;
-    }
-    let cut = form.len() - tail_len;
-    if !form.is_char_boundary(cut) {
-        return false;
-    }
+fn tail_cut_no_apostrophe(form: &str, tail_chars: usize) -> Option<usize> {
+    let cut = super::ig::tail_char_cut(form, tail_chars)?;
     let tail_slice = &form[cut..];
-    !tail_slice.chars().any(kesme_mi)
+    (!tail_slice.chars().any(kesme_mi)).then_some(cut)
 }
 
 #[inline]
@@ -1294,8 +1288,7 @@ fn find_secondary_copula_index(tail: &[Morpheme]) -> Option<usize> {
 }
 
 #[inline]
-fn slice_mwt_forms(form: &str, tail_len: usize) -> (String, String) {
-    let mut cut = form.len() - tail_len;
+fn slice_mwt_forms(form: &str, mut cut: usize) -> (String, String) {
     if let Some(prev) = form[..cut].chars().next_back()
         && kesme_mi(prev)
         && cut > prev.len_utf8()
@@ -1318,9 +1311,9 @@ fn try_split_mwt(form: &str, analysis: &Analysis, mode: MwtSplitMode) -> Option<
             let prev = igs[gc - 2];
             let last = igs[gc - 1];
             if prev.is_zero_copula() && last.derivation == Some(MorphemeId::While) {
-                let cop_len = prev.surface_byte_len(analysis) + last.surface_byte_len(analysis);
-                if can_slice_tail(form, cop_len) {
-                    let (form1, form2) = slice_mwt_forms(form, cop_len);
+                let cop_chars = prev.surface_char_len(analysis) + last.surface_char_len(analysis);
+                if let Some(cut) = tail_cut_no_apostrophe(form, cop_chars) {
+                    let (form1, form2) = slice_mwt_forms(form, cut);
                     let cop_start = prev.tail_start as usize;
                     let cop_mds = &analysis.morphemes[cop_start..];
                     let part1 = project_analysis_slice(analysis, &igs, gc - 3, None, &form1);
@@ -1345,9 +1338,9 @@ fn try_split_mwt(form: &str, analysis: &Analysis, mode: MwtSplitMode) -> Option<
                 .iter()
                 .any(|m| matches!(m.id, MorphemeId::While | MorphemeId::AsIf))
         {
-            let cop_len = last.surface_byte_len(analysis);
-            if can_slice_tail(form, cop_len) {
-                let (form1, form2) = slice_mwt_forms(form, cop_len);
+            let cop_chars = last.surface_char_len(analysis);
+            if let Some(cut) = tail_cut_no_apostrophe(form, cop_chars) {
+                let (form1, form2) = slice_mwt_forms(form, cut);
                 let part1 = project_analysis_slice(analysis, &igs, gc - 2, None, &form1);
                 let part2 = project_bound_copula(last.tail(analysis));
                 let derived_from = part1.derived_from.clone();
@@ -1375,9 +1368,9 @@ fn try_split_mwt(form: &str, analysis: &Analysis, mode: MwtSplitMode) -> Option<
         let last_tail = last.tail(analysis);
         if let Some(sec_rel_idx) = find_secondary_copula_index(last_tail) {
             let cop_slice = &last_tail[sec_rel_idx..];
-            let cop_len: usize = cop_slice.iter().map(|m| m.surface.len()).sum();
-            if can_slice_tail(form, cop_len) {
-                let (form1, form2) = slice_mwt_forms(form, cop_len);
+            let cop_chars: usize = cop_slice.iter().map(|m| m.surface.chars().count()).sum();
+            if let Some(cut) = tail_cut_no_apostrophe(form, cop_chars) {
+                let (form1, form2) = slice_mwt_forms(form, cut);
                 let host_end = (last.tail_start as usize) + sec_rel_idx;
                 let host_mds = &analysis.morphemes[..host_end];
                 let mut part1 =
@@ -1414,16 +1407,13 @@ fn try_split_bound_ki(
         }
     }
     let rel_g = rel_idx?;
-    let mut ki_len = 0usize;
+    let mut ki_chars = 0usize;
     for &ig in &igs[rel_g..] {
-        ki_len += ig.surface_byte_len(analysis);
+        ki_chars += ig.surface_char_len(analysis);
     }
-    if !can_slice_tail(form, ki_len) {
-        return None;
-    }
+    let cut = tail_cut_no_apostrophe(form, ki_chars)?;
 
     let is_inflected_pron = rel_g + 1 < gc || matches!(igs[rel_g].pos, Pos::Pronoun(_));
-    let cut = form.len() - ki_len;
     let form1 = form[..cut].to_string();
     let form2 = form[cut..].to_string();
     let ki_tail_start = (igs[rel_g].tail_start as usize).min(analysis.morphemes.len());

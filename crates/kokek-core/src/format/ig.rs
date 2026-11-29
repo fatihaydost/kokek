@@ -67,12 +67,12 @@ impl InflectionalGroup {
         matches!(self.derivation, Some(MorphemeId::Zero)) && matches!(self.pos, Pos::Verb)
     }
 
-    /// Total UTF-8 byte length of all surface morphemes (derivation + tail) in this IG.
+    /// Total Unicode scalar (`char`) count of all surface morphemes (derivation + tail) in this IG.
     #[inline]
-    pub(crate) fn surface_byte_len(self, analysis: &Analysis) -> usize {
-        let mut len = self.deriv_surface(analysis).len();
+    pub(crate) fn surface_char_len(self, analysis: &Analysis) -> usize {
+        let mut len = self.deriv_surface(analysis).chars().count();
         for m in self.tail(analysis) {
-            len += m.surface.len();
+            len += m.surface.chars().count();
         }
         len
     }
@@ -673,21 +673,40 @@ pub(crate) fn resolve_root_lemma(
     }
 }
 
+/// Returns the UTF-8 byte offset `cut > 0` that strips exactly `tail_chars` trailing Unicode
+/// scalar values from `form`, or `None` if `tail_chars == 0` or `tail_chars >= form.chars().count()`.
+///
+/// Using character counts rather than UTF-8 byte lengths keeps slicing exact when uppercase
+/// Turkish `I` (1 B) <-> `ı` (2 B), `İ` (2 B) <-> `i` (1 B), or `Flexible` ASCII-folded forms
+/// differ in byte width from canonical lowercase morpheme surfaces.
+#[inline]
+pub(crate) fn tail_char_cut(form: &str, tail_chars: usize) -> Option<usize> {
+    if tail_chars == 0 {
+        return None;
+    }
+    form.char_indices()
+        .rev()
+        .nth(tail_chars - 1)
+        .map(|(idx, _)| idx)
+        .filter(|&cut| cut > 0)
+}
+
 /// Extracts the realized surface stem of `analysis` from `surface` by stripping the trailing
 /// suffix morphemes (plus any apostrophe immediately preceding the suffix chain).
 pub(crate) fn extract_surface_stem<'a>(analysis: &'a Analysis, surface: &'a str) -> &'a str {
-    let suffix_bytes: usize = analysis.morphemes.iter().map(|m| m.surface.len()).sum();
-    if suffix_bytes == 0 {
+    let suffix_chars: usize = analysis
+        .morphemes
+        .iter()
+        .map(|m| m.surface.chars().count())
+        .sum();
+    if suffix_chars == 0 {
         return surface;
     }
-    if surface.len() > suffix_bytes {
-        let cut = surface.len() - suffix_bytes;
-        if surface.is_char_boundary(cut) {
-            let stem = &surface[..cut];
-            return stem.trim_end_matches(kesme_mi);
-        }
+    if let Some(cut) = tail_char_cut(surface, suffix_chars) {
+        let stem = &surface[..cut];
+        return stem.trim_end_matches(kesme_mi);
     }
-    // Fallback when surface and suffix byte lengths differ (e.g., apostrophe/case mismatch).
+    // Fallback when surface and suffix char lengths differ (e.g., apostrophe/contraction mismatch).
     if let Some(pos) = surface.find(kesme_mi) {
         return &surface[..pos];
     }

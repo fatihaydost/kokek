@@ -46,12 +46,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 KAYITLI_BINARY_SHA=""
+KAYITLI_SLIM_SHA=""
 OOF_DIR=""
 temizle_geciciler() {
     if [ -n "${KAYITLI_BINARY_SHA:-}" ] && [ -f "$KAYITLI_BINARY_SHA" ]; then
         cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
         rm -f "$KAYITLI_BINARY_SHA"
         KAYITLI_BINARY_SHA=""
+    fi
+    if [ -n "${KAYITLI_SLIM_SHA:-}" ] && [ -f "$KAYITLI_SLIM_SHA" ]; then
+        cp "$KAYITLI_SLIM_SHA" data/SLIM.sha256
+        rm -f "$KAYITLI_SLIM_SHA"
+        KAYITLI_SLIM_SHA=""
     fi
     if [ -n "${OOF_DIR:-}" ] && [ -d "$OOF_DIR" ]; then
         rm -rf "$OOF_DIR"
@@ -104,7 +110,9 @@ done
 ikilileri_dogrula() {
     echo "== İkili doğrulama (kokek-compiler verify)" >&2
     cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon.kkl1
+    cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon_slim.kkl1
     cargo run --release -p kokek-compiler -- verify --kkm1 data/secim.kkm1 --kind analysis --verify-accuracy data/secim.bin
+    cargo run --release -p kokek-compiler -- verify --kkm1 data/secim_slim.kkm1 --kind analysis
     cargo run --release -p kokek-compiler -- verify --kkm1 data/lemma.kkm1 --kind lemma --verify-accuracy data/lemma.bin
     cargo run --release -p kokek-compiler -- verify --kkm1 data/upos.kkm1 --kind upos --verify-accuracy data/upos.bin
 }
@@ -117,6 +125,7 @@ derle_ve_dogrula() {
 
     local sha_yaz="${MODELLER_SHA_YAZ:-0}"
     local binary_sha_vardi=0
+    local slim_sha_vardi=0
     if [ -f data/BINARY.sha256 ]; then
         binary_sha_vardi=1
         if [ "$sha_yaz" != 1 ]; then
@@ -125,18 +134,37 @@ derle_ve_dogrula() {
             cp data/BINARY.sha256 "$KAYITLI_BINARY_SHA"
         fi
     fi
+    if [ -f data/SLIM.sha256 ]; then
+        slim_sha_vardi=1
+        if [ "$sha_yaz" != 1 ]; then
+            KAYITLI_SLIM_SHA=$(mktemp)
+            cp data/SLIM.sha256 "$KAYITLI_SLIM_SHA"
+        fi
+    fi
 
     echo "== KKL1 + KKM1 derleme ve nicemleme doğrulaması (kokek-compiler build-all)" >&2
     cargo run --release -p kokek-compiler -- build-all --data-dir data --output-dir data --verify-accuracy
 
+    echo "== Slim KKL1 + KKM1 (tau=1.45) derleme ve doğrulaması (kokek-compiler build-slim)" >&2
+    cargo run --release -p kokek-compiler -- build-slim --data-dir data --output-dir data --verify-accuracy
+
     if [ "$sha_yaz" = 1 ]; then
-        echo "data/BINARY.sha256 yazıldı" >&2
-    elif [ "$binary_sha_vardi" = 1 ]; then
-        cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
-        rm -f "$KAYITLI_BINARY_SHA"
-        KAYITLI_BINARY_SHA=""
+        echo "data/BINARY.sha256 ve data/SLIM.sha256 yazıldı" >&2
     else
-        rm -f data/BINARY.sha256
+        if [ "$binary_sha_vardi" = 1 ]; then
+            cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
+            rm -f "$KAYITLI_BINARY_SHA"
+            KAYITLI_BINARY_SHA=""
+        else
+            rm -f data/BINARY.sha256
+        fi
+        if [ "$slim_sha_vardi" = 1 ]; then
+            cp "$KAYITLI_SLIM_SHA" data/SLIM.sha256
+            rm -f "$KAYITLI_SLIM_SHA"
+            KAYITLI_SLIM_SHA=""
+        else
+            rm -f data/SLIM.sha256
+        fi
     fi
 
     local sha_hata=0
@@ -148,6 +176,16 @@ derle_ve_dogrula() {
     else
         echo "uyarı: data/BINARY.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
         sha256sum data/lexicon.kkl1 data/secim.kkm1 data/lemma.kkm1 data/upos.kkm1
+    fi
+
+    if [ -f data/SLIM.sha256 ]; then
+        echo "== SHA-256 bütünlük denetimi (data/SLIM.sha256)" >&2
+        if ! sha256sum -c data/SLIM.sha256; then
+            sha_hata=1
+        fi
+    else
+        echo "uyarı: data/SLIM.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
+        sha256sum data/lexicon_slim.kkl1 data/secim_slim.kkm1
     fi
 
     if [ -f data/MODELLER.sha256 ]; then
@@ -169,10 +207,11 @@ derle_ve_dogrula() {
 
 if [ "$KIP" = "verify" ]; then
     echo "== Salt-okuma doğrulama (--verify-only; hiçbir dosya yazılmaz)" >&2
-    for f in data/BINARY.sha256 data/MODELLER.sha256; do
+    for f in data/BINARY.sha256 data/SLIM.sha256 data/MODELLER.sha256; do
         [ -f "$f" ] || { echo "eksik sağlama dosyası: $f" >&2; exit 1; }
     done
     sha256sum -c data/BINARY.sha256
+    sha256sum -c data/SLIM.sha256
     sha256sum -c data/MODELLER.sha256
     ikilileri_dogrula
     exit 0

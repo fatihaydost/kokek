@@ -23,9 +23,12 @@ use crate::phonology::{kucult, sapkali_var_mi, sapkasiz};
 use crate::types::{Pos, UposTag};
 
 pub use crate::disambig::{
-    UPOS, UPOS_VITERBI_BEAM, UposCumleOzeti, UposModel, compact_ud_feats, ozellikler_lemma,
-    upos_anahtar, upos_ozellikleri, upos_ozellikleri_emisyon, upos_ozellikleri_emisyon_v2,
-    upos_ozellikleri_gecis1, upos_ozellikleri_gecis1_v2, upos_ozellikleri_gecis2,
+    UPOS, UPOS_VITERBI_BEAM, UposModel, compact_ud_feats, ozellikler_lemma, upos_anahtar,
+    upos_ozellikleri, upos_ozellikleri_emisyon, upos_ozellikleri_gecis1, upos_ozellikleri_gecis2,
+};
+#[doc(hidden)]
+pub use crate::disambig::{
+    UposCumleOzeti, upos_ozellikleri_emisyon_v2, upos_ozellikleri_gecis1_v2,
     upos_ozellikleri_gecis2_v2, upos_ozellikleri_v2,
 };
 

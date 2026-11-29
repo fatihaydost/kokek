@@ -16,10 +16,14 @@ pub mod viterbi;
 pub use context::Cumle;
 pub use features::{
     ANALYSIS_SCHEMA_DESC_V2, ANALYSIS_SCHEMA_DESC_V3, ANALYSIS_SCHEMA_HASH_V3, FeatureSchema,
-    OzellikFn, UPOS, UposCumleOzeti, compact_ud_feats, ozellikler, ozellikler_lemma, tur_adi,
-    upos_anahtar, upos_ozellikleri, upos_ozellikleri_emisyon, upos_ozellikleri_emisyon_v2,
-    upos_ozellikleri_gecis1, upos_ozellikleri_gecis1_v2, upos_ozellikleri_gecis2,
-    upos_ozellikleri_gecis2_v2, upos_ozellikleri_v2, yuzey_w_w3,
+    OzellikFn, UPOS, compact_ud_feats, ozellikler, ozellikler_lemma, tur_adi, upos_anahtar,
+    upos_ozellikleri, upos_ozellikleri_emisyon, upos_ozellikleri_gecis1, upos_ozellikleri_gecis2,
+    yuzey_w_w3,
+};
+#[doc(hidden)]
+pub use features::{
+    UposCumleOzeti, upos_ozellikleri_emisyon_v2, upos_ozellikleri_gecis1_v2,
+    upos_ozellikleri_gecis2_v2, upos_ozellikleri_v2,
 };
 pub use kkm1::{
     ANALYSIS_SCHEMA_HASH, ANALYSIS_SCHEMA_HASH_V2, Kkm1Header, Kkm1ScalarReader, Kkm1UposReader,
