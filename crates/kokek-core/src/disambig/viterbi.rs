@@ -7,9 +7,11 @@ use crate::lexicon::{Pos, PronounKind, fx, tur_no};
 
 use super::context::{Cumle, KonumBaglami};
 use super::features::{
-    BAS, EKSIZ, OzellikFn, UPOS, h, ozellikler, upos_emisyon_ve_ozet, upos_gecis1_dizi,
-    upos_gecis2_dizi, upos_ozellikleri,
+    BAS, EKSIZ, OzellikFn, UPOS, UposCumleOzeti, UposEmitBuf, h, ozellikler, upos_emisyon_v2_stack,
+    upos_emisyon_v2_ve_ozet, upos_gecis1_v2_dizi, upos_gecis2_dizi, upos_ozellikleri_v2,
 };
+#[cfg(feature = "ud")]
+use super::features::{LemmaKonumBaglami, ozellikler_lemma_hizli};
 use super::kkm1::{
     Kkm1ScalarReader, Kkm1UposReader, QuantType, QuantizedModel, QuantizedUposModel, RadixIndex,
 };
@@ -990,6 +992,65 @@ impl QuantizedModel {
             }
         }
     }
+
+    /// Sıfır yığın ayırmalı, `ozellikler_lemma` ile bit-birebir hızlı açgözlü UD lemma seçimi.
+    #[cfg(feature = "ud")]
+    pub(crate) fn sec_lemma_fast(
+        &self,
+        c: &Cumle,
+        adaylar: &[Vec<Analysis>],
+    ) -> Vec<Option<usize>> {
+        let reader = self.as_reader();
+        match reader.header().quant_type {
+            QuantType::I16Linear => match reader.radix_index() {
+                Some(index) => {
+                    let tbl = Kkm1I16 {
+                        index,
+                        scale: reader.header().scale,
+                    };
+                    sec_lemma_fast_ic(&tbl, c, adaylar)
+                }
+                None => sec_lemma_fast_ic(&EmptyTable, c, adaylar),
+            },
+            QuantType::F32 => {
+                let tbl = Kkm1F32(reader);
+                sec_lemma_fast_ic(&tbl, c, adaylar)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "ud")]
+fn sec_lemma_fast_ic<S: ScoreTable>(
+    model: &S,
+    c: &Cumle,
+    adaylar: &[Vec<Analysis>],
+) -> Vec<Option<usize>> {
+    let mut secim: Vec<Option<usize>> = Vec::with_capacity(adaylar.len());
+    for (i, aday) in adaylar.iter().enumerate() {
+        if aday.len() == 1 {
+            secim.push(Some(0));
+            continue;
+        }
+        if aday.is_empty() {
+            secim.push(None);
+            continue;
+        }
+        let onceki = i
+            .checked_sub(1)
+            .and_then(|j| secim[j].map(|s| &adaylar[j][s]));
+        let kb = LemmaKonumBaglami::cikar(c, i, onceki);
+        let mut en: Option<(usize, f32)> = None;
+        for (k, a) in aday.iter().enumerate() {
+            let keys = ozellikler_lemma_hizli(c, &kb, i, Some(k), a);
+            let s = model.score_slice(&keys);
+            if en.is_none_or(|(_, e)| s > e) {
+                en = Some((k, s));
+            }
+        }
+        secim.push(en.map(|(k, _)| k));
+    }
+    secim
 }
 
 const UPOS_N: usize = UPOS.len();
@@ -1008,6 +1069,11 @@ trait UposScoreTable {
     const DP_NEG_INF: Self::Dp;
 
     fn add_feature(&self, feat: u64, scores: &mut [Self::Delta; UPOS_N]);
+    fn add_feature_slice(&self, feats: &[u64], scores: &mut [Self::Delta; UPOS_N]) {
+        for &k in feats {
+            self.add_feature(k, scores);
+        }
+    }
     fn dp_add(dp: Self::Dp, delta: Self::Delta) -> Self::Dp;
     fn delta_add(a: Self::Delta, b: Self::Delta) -> Self::Delta;
 }
@@ -1058,6 +1124,11 @@ impl UposScoreTable for Kkm1UposI16<'_> {
         self.0.accumulate_i32(feat, scores);
     }
 
+    #[inline]
+    fn add_feature_slice(&self, feats: &[u64], scores: &mut [i32; UPOS_N]) {
+        self.0.accumulate_i32_slice(feats, scores);
+    }
+
     #[inline(always)]
     fn dp_add(dp: i64, delta: i32) -> i64 {
         dp + i64::from(delta)
@@ -1103,17 +1174,16 @@ impl UposScoreTable for Kkm1UposF32<'_> {
 fn upos_sec_acgozlu_ic<S: UposScoreTable>(
     table: &S,
     c: &Cumle,
-    kok: &[Option<Analysis>],
+    oz: &UposCumleOzeti,
+    f: &mut Vec<u64>,
 ) -> Vec<usize> {
+    let n = oz.len();
     let (mut t1, mut t2) = (BAS, BAS);
-    let mut f = Vec::with_capacity(64);
-    let mut v = Vec::with_capacity(kok.len());
-    for (i, a) in kok.iter().enumerate() {
-        upos_ozellikleri(c, i, a.as_ref(), t1, t2, &mut f);
+    let mut v = Vec::with_capacity(n);
+    for i in 0..n {
+        upos_ozellikleri_v2(c, oz, i, t1, t2, f);
         let mut s = [S::DELTA_ZERO; UPOS_N];
-        for &k in &f {
-            table.add_feature(k, &mut s);
-        }
+        table.add_feature_slice(f, &mut s);
         let mut en = 0usize;
         let mut en_s = S::dp_add(S::DP_ZERO, s[0]);
         for (y, &dy) in s.iter().enumerate().skip(1) {
@@ -1133,42 +1203,34 @@ fn upos_sec_acgozlu_ic<S: UposScoreTable>(
 fn upos_sec_viterbi1_ic<S: UposScoreTable>(
     table: &S,
     c: &Cumle,
-    kok: &[Option<Analysis>],
+    oz: &UposCumleOzeti,
+    f: &mut Vec<u64>,
 ) -> Vec<usize> {
-    let n = kok.len();
+    let n = oz.len();
     if n == 0 {
         return Vec::new();
     }
     let mut back: Vec<[u8; UPOS_N]> = vec![[0u8; UPOS_N]; n];
     let mut prev_dp = [S::DP_ZERO; UPOS_N];
-    let mut f = Vec::with_capacity(64);
 
-    let oz0 = upos_emisyon_ve_ozet(c, 0, kok[0].as_ref(), &mut f);
+    let oz0 = upos_emisyon_v2_ve_ozet(c, oz, 0, f);
     let mut s0 = [S::DELTA_ZERO; UPOS_N];
-    for &k in &f {
-        table.add_feature(k, &mut s0);
-    }
-    for k in upos_gecis1_dizi(&oz0, BAS) {
-        table.add_feature(k, &mut s0);
-    }
+    table.add_feature_slice(f, &mut s0);
+    table.add_feature_slice(&upos_gecis1_v2_dizi(&oz0, BAS), &mut s0);
     for y in 0..UPOS_N {
         prev_dp[y] = S::dp_add(S::DP_ZERO, s0[y]);
     }
 
-    for (i, a) in kok.iter().enumerate().skip(1) {
-        let oz = upos_emisyon_ve_ozet(c, i, a.as_ref(), &mut f);
+    for (i, back_row) in back.iter_mut().enumerate().skip(1) {
+        let ko = upos_emisyon_v2_ve_ozet(c, oz, i, f);
         let mut emit = [S::DELTA_ZERO; UPOS_N];
-        for &k in &f {
-            table.add_feature(k, &mut emit);
-        }
+        table.add_feature_slice(f, &mut emit);
         let mut cur_dp = [S::DP_NEG_INF; UPOS_N];
         let mut bp = [0u8; UPOS_N];
         for (p, &p_score) in prev_dp.iter().enumerate() {
             let t1 = p as u64 + 1;
             let mut g1 = [S::DELTA_ZERO; UPOS_N];
-            for k in upos_gecis1_dizi(&oz, t1) {
-                table.add_feature(k, &mut g1);
-            }
+            table.add_feature_slice(&upos_gecis1_v2_dizi(&ko, t1), &mut g1);
             for y in 0..UPOS_N {
                 let cand = S::dp_add(p_score, g1[y]);
                 if cand > cur_dp[y] {
@@ -1180,7 +1242,7 @@ fn upos_sec_viterbi1_ic<S: UposScoreTable>(
         for y in 0..UPOS_N {
             cur_dp[y] = S::dp_add(cur_dp[y], emit[y]);
         }
-        back[i] = bp;
+        *back_row = bp;
         prev_dp = cur_dp;
     }
 
@@ -1208,40 +1270,296 @@ struct UposBeamState<D: Copy> {
     score: D,
 }
 
-/// 2. derece demetli Viterbi UPOS çözücüsü (`(t2, t1)` Markov birleştirmeli, tüm `h(100..163)`).
-fn upos_sec_viterbi2_ic<S: UposScoreTable>(
-    table: &S,
+/// Göreli demet budama marjı (`I16Linear` biriminde; `32_767 == max |w|`). En iyi durumdan
+/// bu marjdan fazla geride kalan kuyruk durumları elenir; `beam_len == 1` hızlı yolunu açar.
+const UPOS_BEAM_MARGIN_I64: i64 = 32_000;
+/// Kısa cümleler için yığın geri-izleme kapasitesi (64 sözcük; > 99.5% cümlede 0 yığın ayırma).
+const UPOS_BACK_STACK_N: usize = 64;
+
+/// İkinci derece demetli Viterbi UPOS çözücüsü (`I16Linear` hızlı yol: yığın emisyon tamponu,
+/// sabit `[i32; 32]` 4-yollu boru hattı, göreli-marj demet budama, `beam_len == 1` hızlı yol,
+/// `g1+emit` füzyonu ve boş `g2` kısayolu).
+fn upos_sec_viterbi2_i16_const<const MAX_B: usize>(
+    reader: Kkm1UposReader<'_>,
     c: &Cumle,
-    kok: &[Option<Analysis>],
+    oz: &UposCumleOzeti,
     beam: usize,
 ) -> Vec<usize> {
-    let n = kok.len();
+    let n = oz.len();
     if n == 0 {
         return Vec::new();
     }
-    let beam = beam.clamp(1, UPOS_MAX_BEAM);
-    let mut f = Vec::with_capacity(64);
+    let beam = beam.clamp(1, MAX_B);
+    let neg_inf = i64::MIN / 4;
+    let empty_state = UposBeamState {
+        prev2: NO_TAG,
+        prev1: 0,
+        score: neg_inf,
+    };
+    let mut prev_beam = [empty_state; MAX_B];
+    let mut cur_beam = [empty_state; MAX_B];
+    let mut back_stack = [(0u8, 0u8); 64 * 16];
+    let mut back_heap: Vec<(u8, u8)> = if n <= UPOS_BACK_STACK_N {
+        Vec::new()
+    } else {
+        vec![(0, 0); n * beam]
+    };
+    let back: &mut [(u8, u8)] = if n <= UPOS_BACK_STACK_N {
+        &mut back_stack[..n * beam]
+    } else {
+        &mut back_heap[..]
+    };
+    let mut emit_buf = UposEmitBuf::new();
+
+    // Konum 0: t1 = BAS, t2 = BAS.
+    let oz0 = upos_emisyon_v2_stack(c, oz, 0, &mut emit_buf);
+    let mut s0 = [0i32; 32];
+    reader.accumulate_i32_slice_32(emit_buf.as_slice(), &mut s0);
+    reader.accumulate_i32_slice_32(&upos_gecis1_v2_dizi(&oz0, BAS), &mut s0);
+    reader.accumulate_i32_slice_32(&upos_gecis2_dizi(&oz0, BAS, BAS), &mut s0);
+    let mut beam_len = 0usize;
+    for (y, &dy) in s0[..UPOS_N].iter().enumerate() {
+        let score = i64::from(dy);
+        if beam_len == beam && score <= prev_beam[beam - 1].score {
+            continue;
+        }
+        let mut pos = beam_len.min(beam - 1);
+        if beam_len < beam {
+            beam_len += 1;
+        }
+        while pos > 0 && score > prev_beam[pos - 1].score {
+            prev_beam[pos] = prev_beam[pos - 1];
+            pos -= 1;
+        }
+        prev_beam[pos] = UposBeamState {
+            prev2: NO_TAG,
+            prev1: y as u8,
+            score,
+        };
+    }
+    let min_keep0 = prev_beam[0].score - UPOS_BEAM_MARGIN_I64;
+    while beam_len > 1 && prev_beam[beam_len - 1].score < min_keep0 {
+        beam_len -= 1;
+    }
+    for slot in 0..beam_len {
+        back[slot] = (0, prev_beam[slot].prev1);
+    }
+
+    for i in 1..n {
+        let ko = upos_emisyon_v2_stack(c, oz, i, &mut emit_buf);
+        let mut emit = [0i32; 32];
+        reader.accumulate_i32_slice_32(emit_buf.as_slice(), &mut emit);
+
+        if beam_len == 1 {
+            // Hızlı yol: tek canlı önceki durum (`num_uniq == 1`), `g1 + g2` doğrudan `emit` üstüne.
+            let st = prev_beam[0];
+            let p1 = st.prev1;
+            let t1 = u64::from(p1) + 1;
+            let t2 = if st.prev2 == NO_TAG {
+                BAS
+            } else {
+                u64::from(st.prev2) + 1
+            };
+            reader.accumulate_i32_slice_32(&upos_gecis1_v2_dizi(&ko, t1), &mut emit);
+            reader.accumulate_i32_slice_32(&upos_gecis2_dizi(&ko, t1, t2), &mut emit);
+
+            let mut cur_len = 0usize;
+            let mut threshold = neg_inf;
+            let base = st.score;
+            for (y, &dy) in emit[..UPOS_N].iter().enumerate() {
+                let score = base + i64::from(dy);
+                if cur_len == beam && score <= threshold {
+                    continue;
+                }
+                let mut pos = cur_len.min(beam - 1);
+                if cur_len < beam {
+                    cur_len += 1;
+                }
+                while pos > 0 && score > cur_beam[pos - 1].score {
+                    cur_beam[pos] = cur_beam[pos - 1];
+                    pos -= 1;
+                }
+                cur_beam[pos] = UposBeamState {
+                    prev2: p1,
+                    prev1: y as u8,
+                    score,
+                };
+                if cur_len == beam {
+                    threshold = cur_beam[beam - 1].score;
+                }
+            }
+            let min_keep = cur_beam[0].score - UPOS_BEAM_MARGIN_I64;
+            while cur_len > 1 && cur_beam[cur_len - 1].score < min_keep {
+                cur_len -= 1;
+            }
+            let row = i * beam;
+            for slot in 0..cur_len {
+                prev_beam[slot] = cur_beam[slot];
+                back[row + slot] = (0, cur_beam[slot].prev1);
+            }
+            beam_len = cur_len;
+            continue;
+        }
+
+        // Aynı `prev1` için `emit + g1` skorunu tek seferde 4-yollu boru hattıyla hesapla.
+        let mut uniq_prev1 = [0u8; MAX_B];
+        let mut num_uniq = 0usize;
+        let mut state_to_uniq = [0u8; MAX_B];
+        let mut g1_plus_emit = [[0i32; 32]; MAX_B];
+        for b in 0..beam_len {
+            let p1 = prev_beam[b].prev1;
+            let u = match uniq_prev1[..num_uniq].iter().position(|&x| x == p1) {
+                Some(pos) => pos,
+                None => {
+                    let pos = num_uniq;
+                    uniq_prev1[pos] = p1;
+                    g1_plus_emit[pos] = emit;
+                    let t1 = u64::from(p1) + 1;
+                    reader.accumulate_i32_slice_32(
+                        &upos_gecis1_v2_dizi(&ko, t1),
+                        &mut g1_plus_emit[pos],
+                    );
+                    num_uniq += 1;
+                    pos
+                }
+            };
+            state_to_uniq[b] = u as u8;
+        }
+
+        // Tüm `beam_len * 2` adet 2. derece geçiş anahtarını tek 4-yollu toplu sorguda ara.
+        let mut g2_keys = [0u64; 32];
+        let mut g2_ranges = [(0usize, 0usize); 32];
+        for b in 0..beam_len {
+            let st = prev_beam[b];
+            let t1 = u64::from(st.prev1) + 1;
+            let t2 = if st.prev2 == NO_TAG {
+                BAS
+            } else {
+                u64::from(st.prev2) + 1
+            };
+            let pair = upos_gecis2_dizi(&ko, t1, t2);
+            g2_keys[b * 2] = pair[0];
+            g2_keys[b * 2 + 1] = pair[1];
+        }
+        let g2_count = beam_len * 2;
+        reader.batch_find_postings(&g2_keys[..g2_count], &mut g2_ranges[..g2_count]);
+
+        // Kesin 2. derece Markov birleştirmesi (`g1` + `emit` dışarı alındı; tamsayı toplamı kesin).
+        let mut recomb_score = [[neg_inf; UPOS_N]; MAX_B];
+        let mut recomb_parent = [[0u8; UPOS_N]; MAX_B];
+        for b in 0..beam_len {
+            let st = prev_beam[b];
+            let u = state_to_uniq[b] as usize;
+            let r0 = g2_ranges[b * 2];
+            let r1 = g2_ranges[b * 2 + 1];
+            let rs = &mut recomb_score[u];
+            let rp = &mut recomb_parent[u];
+            if r0.0 >= r0.1 && r1.0 >= r1.1 {
+                let cand = st.score;
+                for y in 0..UPOS_N {
+                    if cand > rs[y] {
+                        rs[y] = cand;
+                        rp[y] = b as u8;
+                    }
+                }
+            } else {
+                let mut g2 = [0i32; 32];
+                reader.accumulate_postings_range_32(r0, &mut g2);
+                reader.accumulate_postings_range_32(r1, &mut g2);
+                for y in 0..UPOS_N {
+                    let cand = st.score + i64::from(g2[y]);
+                    if cand > rs[y] {
+                        rs[y] = cand;
+                        rp[y] = b as u8;
+                    }
+                }
+            }
+        }
+
+        let mut cur_len = 0usize;
+        let mut cur_parent = [0u8; MAX_B];
+        let mut threshold = neg_inf;
+        for u in 0..num_uniq {
+            let p1 = uniq_prev1[u];
+            let rs = &recomb_score[u];
+            let rp = &recomb_parent[u];
+            let ge = &g1_plus_emit[u];
+            for y in 0..UPOS_N {
+                let score = rs[y] + i64::from(ge[y]);
+                if cur_len == beam && score <= threshold {
+                    continue;
+                }
+                let mut pos = cur_len.min(beam - 1);
+                if cur_len < beam {
+                    cur_len += 1;
+                }
+                while pos > 0 && score > cur_beam[pos - 1].score {
+                    cur_beam[pos] = cur_beam[pos - 1];
+                    cur_parent[pos] = cur_parent[pos - 1];
+                    pos -= 1;
+                }
+                cur_beam[pos] = UposBeamState {
+                    prev2: p1,
+                    prev1: y as u8,
+                    score,
+                };
+                cur_parent[pos] = rp[y];
+                if cur_len == beam {
+                    threshold = cur_beam[beam - 1].score;
+                }
+            }
+        }
+        let min_keep = cur_beam[0].score - UPOS_BEAM_MARGIN_I64;
+        while cur_len > 1 && cur_beam[cur_len - 1].score < min_keep {
+            cur_len -= 1;
+        }
+
+        let row = i * beam;
+        for slot in 0..cur_len {
+            prev_beam[slot] = cur_beam[slot];
+            back[row + slot] = (cur_parent[slot], cur_beam[slot].prev1);
+        }
+        beam_len = cur_len;
+    }
+
+    let mut out = vec![0usize; n];
+    let mut slot = 0usize;
+    for i in (0..n).rev() {
+        let (parent, tag) = back[i * beam + slot];
+        out[i] = tag as usize;
+        slot = parent as usize;
+    }
+    out
+}
+
+/// 2. derece demetli Viterbi UPOS çözücüsü (`(t2, t1)` Markov birleştirmeli, v2 şablonları).
+fn upos_sec_viterbi2_const<S: UposScoreTable, const MAX_B: usize>(
+    table: &S,
+    c: &Cumle,
+    oz: &UposCumleOzeti,
+    beam: usize,
+    f: &mut Vec<u64>,
+) -> Vec<usize> {
+    let n = oz.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let beam = beam.clamp(1, MAX_B);
     let empty_state = UposBeamState {
         prev2: NO_TAG,
         prev1: 0,
         score: S::DP_NEG_INF,
     };
-    let mut prev_beam = [empty_state; UPOS_MAX_BEAM];
-    let mut cur_beam = [empty_state; UPOS_MAX_BEAM];
+    let mut prev_beam = [empty_state; MAX_B];
+    let mut cur_beam = [empty_state; MAX_B];
     let mut back: Vec<(u8, u8)> = vec![(0, 0); n * beam];
 
     // Konum 0: t1 = BAS, t2 = BAS.
-    let oz0 = upos_emisyon_ve_ozet(c, 0, kok[0].as_ref(), &mut f);
+    let oz0 = upos_emisyon_v2_ve_ozet(c, oz, 0, f);
     let mut s0 = [S::DELTA_ZERO; UPOS_N];
-    for &k in &f {
-        table.add_feature(k, &mut s0);
-    }
-    for k in upos_gecis1_dizi(&oz0, BAS) {
-        table.add_feature(k, &mut s0);
-    }
-    for k in upos_gecis2_dizi(&oz0, BAS, BAS) {
-        table.add_feature(k, &mut s0);
-    }
+    table.add_feature_slice(f, &mut s0);
+    table.add_feature_slice(&upos_gecis1_v2_dizi(&oz0, BAS), &mut s0);
+    table.add_feature_slice(&upos_gecis2_dizi(&oz0, BAS, BAS), &mut s0);
     let mut beam_len = 0usize;
     for (y, &dy) in s0.iter().enumerate() {
         let score = S::dp_add(S::DP_ZERO, dy);
@@ -1268,18 +1586,16 @@ fn upos_sec_viterbi2_ic<S: UposScoreTable>(
         back[slot] = (0, prev_beam[slot].prev1);
     }
 
-    for (i, a) in kok.iter().enumerate().skip(1) {
-        let oz = upos_emisyon_ve_ozet(c, i, a.as_ref(), &mut f);
+    for i in 1..n {
+        let ko = upos_emisyon_v2_ve_ozet(c, oz, i, f);
         let mut emit = [S::DELTA_ZERO; UPOS_N];
-        for &k in &f {
-            table.add_feature(k, &mut emit);
-        }
+        table.add_feature_slice(f, &mut emit);
 
         // Aynı `prev1`'e sahip demet durumları için 1. derece geçiş skorunu yalnız 1 kez hesapla.
-        let mut uniq_prev1 = [0u8; UPOS_MAX_BEAM];
+        let mut uniq_prev1 = [0u8; MAX_B];
         let mut num_uniq = 0usize;
-        let mut state_to_uniq = [0u8; UPOS_MAX_BEAM];
-        let mut g1_by_uniq = [[S::DELTA_ZERO; UPOS_N]; UPOS_MAX_BEAM];
+        let mut state_to_uniq = [0u8; MAX_B];
+        let mut g1_by_uniq = [[S::DELTA_ZERO; UPOS_N]; MAX_B];
         for b in 0..beam_len {
             let p1 = prev_beam[b].prev1;
             let u = match uniq_prev1[..num_uniq].iter().position(|&x| x == p1) {
@@ -1288,9 +1604,7 @@ fn upos_sec_viterbi2_ic<S: UposScoreTable>(
                     let pos = num_uniq;
                     uniq_prev1[pos] = p1;
                     let t1 = u64::from(p1) + 1;
-                    for k in upos_gecis1_dizi(&oz, t1) {
-                        table.add_feature(k, &mut g1_by_uniq[pos]);
-                    }
+                    table.add_feature_slice(&upos_gecis1_v2_dizi(&ko, t1), &mut g1_by_uniq[pos]);
                     num_uniq += 1;
                     pos
                 }
@@ -1299,8 +1613,8 @@ fn upos_sec_viterbi2_ic<S: UposScoreTable>(
         }
 
         // Kesin 2. derece Markov birleştirmesi: aynı `(prev1, y)` durumundan yalnız en iyisi kalır.
-        let mut recomb_score = [[S::DP_NEG_INF; UPOS_N]; UPOS_MAX_BEAM];
-        let mut recomb_parent = [[0u8; UPOS_N]; UPOS_MAX_BEAM];
+        let mut recomb_score = [[S::DP_NEG_INF; UPOS_N]; MAX_B];
+        let mut recomb_parent = [[0u8; UPOS_N]; MAX_B];
         for b in 0..beam_len {
             let st = prev_beam[b];
             let u = state_to_uniq[b] as usize;
@@ -1311,9 +1625,7 @@ fn upos_sec_viterbi2_ic<S: UposScoreTable>(
                 u64::from(st.prev2) + 1
             };
             let mut g2 = [S::DELTA_ZERO; UPOS_N];
-            for k in upos_gecis2_dizi(&oz, t1, t2) {
-                table.add_feature(k, &mut g2);
-            }
+            table.add_feature_slice(&upos_gecis2_dizi(&ko, t1, t2), &mut g2);
             let g1 = &g1_by_uniq[u];
             let rs = &mut recomb_score[u];
             let rp = &mut recomb_parent[u];
@@ -1327,7 +1639,7 @@ fn upos_sec_viterbi2_ic<S: UposScoreTable>(
         }
 
         let mut cur_len = 0usize;
-        let mut cur_parent = [0u8; UPOS_MAX_BEAM];
+        let mut cur_parent = [0u8; MAX_B];
         for u in 0..num_uniq {
             let p1 = uniq_prev1[u];
             let rs = &recomb_score[u];
@@ -1376,60 +1688,226 @@ fn upos_sec_viterbi2_ic<S: UposScoreTable>(
     out
 }
 
+fn upos_sec_viterbi2_ic<S: UposScoreTable>(
+    table: &S,
+    c: &Cumle,
+    oz: &UposCumleOzeti,
+    beam: usize,
+    f: &mut Vec<u64>,
+) -> Vec<usize> {
+    if beam <= UPOS_VITERBI_BEAM {
+        upos_sec_viterbi2_const::<S, UPOS_VITERBI_BEAM>(table, c, oz, beam, f)
+    } else {
+        upos_sec_viterbi2_const::<S, UPOS_MAX_BEAM>(table, c, oz, beam, f)
+    }
+}
+
 impl UposModel {
     /// Yapılandırılmış Viterbi UPOS seçimi; `kok` kök modelinin seçimleri, `c.turler` hazır olmalı.
+    /// Geriye dönük uyumluluk için `sec_with_lemma(c, kok, None)` çağrısına yönlendirilir.
     pub fn sec(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
-        self.sec_viterbi2(c, kok, UPOS_VITERBI_BEAM)
+        self.sec_with_lemma(c, kok, None)
+    }
+
+    /// Seçilen Havuz-3 lemma adaylarını (`chosen_lemma`) da bağlama katan 2. derece Viterbi UPOS seçimi.
+    pub fn sec_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+    ) -> Vec<usize> {
+        self.sec_viterbi2_with_lemma(c, kok, chosen_lemma, UPOS_VITERBI_BEAM)
     }
 
     /// Karşılaştırma ve ablasyon için soldan sağa açgözlü UPOS seçimi.
     pub fn sec_acgozlu(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
-        upos_sec_acgozlu_ic(self, c, kok)
+        self.sec_acgozlu_with_lemma(c, kok, None)
+    }
+
+    /// Seçilen lemma adaylarıyla soldan sağa açgözlü UPOS seçimi.
+    pub fn sec_acgozlu_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_slices(c, kok, chosen_lemma);
+        let mut f = Vec::with_capacity(112);
+        upos_sec_acgozlu_ic(self, c, &oz, &mut f)
     }
 
     /// 1. derece kesin Viterbi UPOS seçimi (`17 × 17`, `t1` geçiş özellikleri).
     pub fn sec_viterbi1(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
-        upos_sec_viterbi1_ic(self, c, kok)
+        self.sec_viterbi1_with_lemma(c, kok, None)
     }
 
-    /// 2. derece demetli Viterbi UPOS seçimi (`beam` genişliğinde, tüm `h(100..163)`).
+    /// Seçilen lemma adaylarıyla 1. derece kesin Viterbi UPOS seçimi (`17 × 17`).
+    pub fn sec_viterbi1_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_slices(c, kok, chosen_lemma);
+        let mut f = Vec::with_capacity(112);
+        upos_sec_viterbi1_ic(self, c, &oz, &mut f)
+    }
+
+    /// 2. derece demetli Viterbi UPOS seçimi (`beam` genişliğinde, v2 şablonları).
     pub fn sec_viterbi2(&self, c: &Cumle, kok: &[Option<Analysis>], beam: usize) -> Vec<usize> {
-        upos_sec_viterbi2_ic(self, c, kok, beam)
+        self.sec_viterbi2_with_lemma(c, kok, None, beam)
+    }
+
+    /// Seçilen lemma adaylarıyla 2. derece demetli Viterbi UPOS seçimi (`beam` genişliğinde).
+    pub fn sec_viterbi2_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+        beam: usize,
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_slices(c, kok, chosen_lemma);
+        let mut f = Vec::with_capacity(112);
+        upos_sec_viterbi2_ic(self, c, &oz, beam, &mut f)
+    }
+
+    /// Önceden hesaplanmış `UposCumleOzeti` üzerinden 2. derece demetli Viterbi UPOS seçimi.
+    pub fn sec_viterbi2_ozet(&self, c: &Cumle, oz: &UposCumleOzeti, beam: usize) -> Vec<usize> {
+        let mut f = Vec::with_capacity(112);
+        upos_sec_viterbi2_ic(self, c, oz, beam, &mut f)
+    }
+
+    /// Önceden hesaplanmış `UposCumleOzeti` üzerinden 1. derece Viterbi UPOS seçimi.
+    pub fn sec_viterbi1_ozet(&self, c: &Cumle, oz: &UposCumleOzeti) -> Vec<usize> {
+        let mut f = Vec::with_capacity(112);
+        upos_sec_viterbi1_ic(self, c, oz, &mut f)
+    }
+
+    /// Önceden hesaplanmış `UposCumleOzeti` üzerinden açgözlü UPOS seçimi.
+    pub fn sec_acgozlu_ozet(&self, c: &Cumle, oz: &UposCumleOzeti) -> Vec<usize> {
+        let mut f = Vec::with_capacity(112);
+        upos_sec_acgozlu_ic(self, c, oz, &mut f)
     }
 }
 
 impl QuantizedUposModel {
     /// Sıfır kopyalı yapılandırılmış Viterbi UPOS seçimi (`data/upos.kkm1`); `I16Linear` modunda
-    /// saf tam sayılı (`i32`/`i64`) iç döngü kullanır.
+    /// saf tam sayılı (`i32`/`i64`) iç döngü kullanır. Geriye dönük uyumluluk için
+    /// `sec_with_lemma(c, kok, None)` çağrısına yönlendirilir.
     pub fn sec(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
-        self.sec_viterbi2(c, kok, UPOS_VITERBI_BEAM)
+        self.sec_with_lemma(c, kok, None)
+    }
+
+    /// Seçilen Havuz-3 lemma adaylarını (`chosen_lemma`) da bağlama katan sıfır kopyalı
+    /// 2. derece demetli Viterbi UPOS seçimi.
+    pub fn sec_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+    ) -> Vec<usize> {
+        self.sec_viterbi2_with_lemma(c, kok, chosen_lemma, UPOS_VITERBI_BEAM)
+    }
+
+    /// Sıfır `Analysis` klonlamalı iç kaskad girişi (`cumle_tam_sec_pos_koru` için).
+    #[cfg(feature = "ud")]
+    pub(crate) fn sec_with_lemma_indexed(
+        &self,
+        c: &Cumle,
+        adaylar: &[Vec<Analysis>],
+        kok_idx: &[Option<usize>],
+        lemma_adaylari: &[Vec<Analysis>],
+        lemma_idx: &[Option<usize>],
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_fn(
+            c,
+            kok_idx.len(),
+            |i| kok_idx[i].and_then(|k| adaylar.get(i).and_then(|v| v.get(k))),
+            |i| {
+                lemma_idx
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .and_then(|k| lemma_adaylari.get(i).and_then(|v| v.get(k)))
+            },
+        );
+        self.sec_viterbi2_ozet(c, &oz, UPOS_VITERBI_BEAM)
+    }
+
+    fn sec_viterbi2_ozet(&self, c: &Cumle, oz: &UposCumleOzeti, beam: usize) -> Vec<usize> {
+        let reader = self.as_reader();
+        match reader.header().quant_type {
+            QuantType::I16Linear => {
+                if beam <= UPOS_VITERBI_BEAM {
+                    upos_sec_viterbi2_i16_const::<UPOS_VITERBI_BEAM>(reader, c, oz, beam)
+                } else {
+                    upos_sec_viterbi2_i16_const::<UPOS_MAX_BEAM>(reader, c, oz, beam)
+                }
+            }
+            QuantType::F32 => {
+                let mut f = Vec::with_capacity(128);
+                upos_sec_viterbi2_ic(&Kkm1UposF32(reader), c, oz, beam, &mut f)
+            }
+        }
     }
 
     /// Karşılaştırma ve ablasyon için soldan sağa açgözlü sıfır kopyalı UPOS seçimi.
     pub fn sec_acgozlu(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
+        self.sec_acgozlu_with_lemma(c, kok, None)
+    }
+
+    /// Seçilen lemma adaylarıyla soldan sağa açgözlü sıfır kopyalı UPOS seçimi.
+    pub fn sec_acgozlu_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_slices(c, kok, chosen_lemma);
+        let mut f = Vec::with_capacity(112);
         let reader = self.as_reader();
         match reader.header().quant_type {
-            QuantType::I16Linear => upos_sec_acgozlu_ic(&Kkm1UposI16(reader), c, kok),
-            QuantType::F32 => upos_sec_acgozlu_ic(&Kkm1UposF32(reader), c, kok),
+            QuantType::I16Linear => upos_sec_acgozlu_ic(&Kkm1UposI16(reader), c, &oz, &mut f),
+            QuantType::F32 => upos_sec_acgozlu_ic(&Kkm1UposF32(reader), c, &oz, &mut f),
         }
     }
 
     /// 1. derece kesin Viterbi sıfır kopyalı UPOS seçimi (`17 × 17`).
     pub fn sec_viterbi1(&self, c: &Cumle, kok: &[Option<Analysis>]) -> Vec<usize> {
+        self.sec_viterbi1_with_lemma(c, kok, None)
+    }
+
+    /// Seçilen lemma adaylarıyla 1. derece kesin Viterbi sıfır kopyalı UPOS seçimi (`17 × 17`).
+    pub fn sec_viterbi1_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_slices(c, kok, chosen_lemma);
+        let mut f = Vec::with_capacity(112);
         let reader = self.as_reader();
         match reader.header().quant_type {
-            QuantType::I16Linear => upos_sec_viterbi1_ic(&Kkm1UposI16(reader), c, kok),
-            QuantType::F32 => upos_sec_viterbi1_ic(&Kkm1UposF32(reader), c, kok),
+            QuantType::I16Linear => upos_sec_viterbi1_ic(&Kkm1UposI16(reader), c, &oz, &mut f),
+            QuantType::F32 => upos_sec_viterbi1_ic(&Kkm1UposF32(reader), c, &oz, &mut f),
         }
     }
 
     /// 2. derece demetli Viterbi sıfır kopyalı UPOS seçimi (`beam` genişliğinde).
     pub fn sec_viterbi2(&self, c: &Cumle, kok: &[Option<Analysis>], beam: usize) -> Vec<usize> {
-        let reader = self.as_reader();
-        match reader.header().quant_type {
-            QuantType::I16Linear => upos_sec_viterbi2_ic(&Kkm1UposI16(reader), c, kok, beam),
-            QuantType::F32 => upos_sec_viterbi2_ic(&Kkm1UposF32(reader), c, kok, beam),
-        }
+        self.sec_viterbi2_with_lemma(c, kok, None, beam)
+    }
+
+    /// Seçilen lemma adaylarıyla 2. derece demetli Viterbi sıfır kopyalı UPOS seçimi (`beam` genişliğinde).
+    pub fn sec_viterbi2_with_lemma(
+        &self,
+        c: &Cumle,
+        kok: &[Option<Analysis>],
+        chosen_lemma: Option<&[Option<Analysis>]>,
+        beam: usize,
+    ) -> Vec<usize> {
+        let oz = UposCumleOzeti::from_slices(c, kok, chosen_lemma);
+        self.sec_viterbi2_ozet(c, &oz, beam)
     }
 }
 
@@ -1612,5 +2090,52 @@ mod tests {
             cu.baglam.get().is_none(),
             "V3Pruned sec_acgozlu must skip AdayBaglami pre-pass"
         );
+    }
+
+    #[cfg(feature = "ud")]
+    #[test]
+    fn upos_sec_with_lemma_matches_backwards_compat_when_none() {
+        let c = Analyzer::new();
+        let qm = crate::ud::upos::upos_modeli();
+        let mut raw = crate::disambig::Model::default();
+        raw.agirlik
+            .insert(crate::disambig::upos_anahtar(super::h(100, &[]), 7), 1.5);
+        let um = crate::disambig::UposModel::modelden(&raw);
+
+        let cumleler: &[&[&str]] = &[
+            &[],
+            &["Gel", "."],
+            &["Ali", "kitabını", "aldı", "."],
+            &[
+                "Kısa",
+                "vadeli",
+                "anlaşma",
+                "önemli",
+                "satış",
+                "sağladı",
+                ".",
+            ],
+            &["https://a.tr", "🚀"],
+        ];
+        for kelimeler in cumleler {
+            let lemma_pos: Vec<Vec<_>> = kelimeler
+                .iter()
+                .map(|w| c.lemma_candidates_preserving_pos(w))
+                .collect();
+            let mut cu = Cumle::new(kelimeler);
+            cu.turleri_kur(&lemma_pos);
+            let kok = c.disambiguate(kelimeler);
+
+            assert_eq!(
+                qm.sec_with_lemma(&cu, &kok, None),
+                qm.sec(&cu, &kok),
+                "QuantizedUposModel::sec_with_lemma(None) != sec for {kelimeler:?}"
+            );
+            assert_eq!(
+                um.sec_with_lemma(&cu, &kok, None),
+                um.sec(&cu, &kok),
+                "UposModel::sec_with_lemma(None) != sec for {kelimeler:?}"
+            );
+        }
     }
 }
