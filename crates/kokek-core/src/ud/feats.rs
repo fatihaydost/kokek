@@ -6,7 +6,10 @@
 
 use std::fmt;
 
-use crate::automaton::{Analysis, MorphemeId, derived_pos_step};
+use crate::automaton::{Analysis, MorphemeId};
+use crate::format::ig::{
+    IG_FLAG_PARTICIPLE_NOMINALIZED, is_lexical_derivation, split_inflectional_groups,
+};
 use crate::types::{Pos, PronounKind};
 
 /// Structured UD v2 morphological features (formats canonically in alphabetical key order as
@@ -296,6 +299,7 @@ impl Analysis {
     /// bundle reflecting the **final** derived inflectional group.
     pub fn to_ud_feats(&self) -> UdFeats {
         let mut feats = UdFeats::default();
+        let igs = split_inflectional_groups(self);
         let mut cur_pos = self.pos;
         let mut has_nominal_inflection = false;
         let mut has_copular_tense = false;
@@ -365,364 +369,359 @@ impl Analysis {
             _ => {}
         }
 
-        for ek in &self.morphemes {
-            let id = ek.id;
-            match id {
-                // Denominal / deadjectival lexical derivations: open a fresh IG.
-                MorphemeId::Become
-                | MorphemeId::Acquire
-                | MorphemeId::Ness
-                | MorphemeId::Dim
-                | MorphemeId::Agt
-                | MorphemeId::With
-                | MorphemeId::Without
-                | MorphemeId::JustLike
-                | MorphemeId::Related
-                | MorphemeId::FitFor
-                | MorphemeId::Rel
-                | MorphemeId::Ly
-                | MorphemeId::AsIf => {
+        // Walk the shared IG chain from `format::ig::split_inflectional_groups`.
+        for (g, &ig) in igs.iter().enumerate() {
+            if g > 0
+                && let Some(deriv) = ig.derivation
+            {
+                if is_lexical_derivation(deriv)
+                    || matches!(deriv, MorphemeId::Rel | MorphemeId::AsIf)
+                {
                     reset_lexical_ig(&mut feats);
-                    cur_pos = derived_pos_step(cur_pos, id);
+                    cur_pos = ig.pos;
                     has_nominal_inflection = false;
                     has_copular_tense = false;
-                }
-
-                // Auxiliary numeral derivations (from lemma_adaylari).
-                MorphemeId::Ord => feats.num_type = Some("Ord"),
-                MorphemeId::Dist => feats.num_type = Some("Dist"),
-
-                // Voice & ability (stay inside the active verbal IG).
-                MorphemeId::Pass => {
-                    feats.voice = match feats.voice {
-                        Some("Cau" | "CauPass") => Some("CauPass"),
-                        _ => Some("Pass"),
-                    };
-                    cur_pos = Pos::Verb;
-                }
-                MorphemeId::Caus => {
-                    feats.voice = match feats.voice {
-                        Some("Pass" | "CauPass") => Some("CauPass"),
-                        _ => Some("Cau"),
-                    };
-                    cur_pos = Pos::Verb;
-                }
-                MorphemeId::Reflex => {
-                    feats.voice = Some("Rfl");
-                    cur_pos = Pos::Verb;
-                }
-                MorphemeId::Recip => {
-                    feats.voice = Some("Rcp");
-                    cur_pos = Pos::Verb;
-                }
-                MorphemeId::Able => {
-                    feats.mood = Some("Pot");
-                    cur_pos = Pos::Verb;
-                }
-                MorphemeId::Unable => {
-                    feats.mood = Some("Pot");
-                    feats.polarity = Some("Neg");
-                    cur_pos = Pos::Verb;
-                }
-                // Aspectual compound-verb suffixes (stay in verbal IG).
-                MorphemeId::EverSince
-                | MorphemeId::Repeat
-                | MorphemeId::Almost
-                | MorphemeId::Hastily
-                | MorphemeId::Stay
-                | MorphemeId::Start => {
-                    cur_pos = Pos::Verb;
-                }
-
-                // Deverbal verbal nouns.
-                MorphemeId::Inf1
-                | MorphemeId::Inf2
-                | MorphemeId::Inf3
-                | MorphemeId::ActOf
-                | MorphemeId::NotState => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Vnoun");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Noun;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-
-                // Deverbal participles.
-                MorphemeId::PastPart => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Part");
-                    feats.tense = Some("Past");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adjective;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::FutPart => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Part");
-                    feats.tense = Some("Fut");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adjective;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::NarrPart => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Part");
-                    feats.tense = Some("Past");
-                    feats.evident = Some("Nfh");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adjective;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::PresPart => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Part");
-                    feats.tense = Some("Pres");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adjective;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::AorPart => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Part");
-                    feats.aspect = Some("Hab");
-                    feats.tense = Some("Pres");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adjective;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::FeelLike => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Part");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adjective;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-
-                // Converbs.
-                MorphemeId::While => {
-                    // `-ken` attaches to finite tenses (`okuyorken`) or nouns (`evdeyken`),
-                    // preserving aspect/tense/case while marking `VerbForm=Conv`.
-                    feats.verb_form = Some("Conv");
-                    if cur_pos == Pos::Verb {
-                        feats.polarity.get_or_insert("Pos");
-                    }
-                    cur_pos = Pos::Adverb;
-                }
-                MorphemeId::When
-                | MorphemeId::SinceDoingSo
-                | MorphemeId::ByDoingSo
-                | MorphemeId::Adamantly
-                | MorphemeId::AfterDoingSo
-                | MorphemeId::AsLongAs => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Conv");
-                    feats.polarity.get_or_insert("Pos");
-                    cur_pos = Pos::Adverb;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::WithoutHavingDoneSo => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Conv");
-                    feats.polarity = Some("Neg");
-                    cur_pos = Pos::Adverb;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-                MorphemeId::WithoutBeingAbleToHaveDoneSo => {
-                    begin_nonfinite_ig(&mut feats);
-                    feats.verb_form = Some("Conv");
-                    feats.polarity = Some("Neg");
-                    feats.mood = Some("Pot");
-                    cur_pos = Pos::Adverb;
-                    has_nominal_inflection = false;
-                    has_copular_tense = false;
-                }
-
-                // Polarity.
-                MorphemeId::Neg => {
-                    feats.polarity = Some("Neg");
-                }
-
-                // Tense / Aspect / Mood / Evidentiality.
-                MorphemeId::Pres => {
-                    feats.tense = Some("Pres");
-                    if cur_pos == Pos::Verb {
-                        feats.verb_form = Some("Fin");
-                    } else {
-                        has_copular_tense = true;
+                } else {
+                    match deriv {
+                        MorphemeId::Zero => {
+                            // Preserve prior nominal/numeral features across zero-derivation
+                            // (`Adj/Num -> Noun` or nominal copula `Zero -> Verb`).
+                            if ig.is_zero_copula() {
+                                has_copular_tense = true;
+                            } else {
+                                has_nominal_inflection = true;
+                            }
+                        }
+                        MorphemeId::Pass => {
+                            feats.voice = match feats.voice {
+                                Some("Cau" | "CauPass") => Some("CauPass"),
+                                _ => Some("Pass"),
+                            };
+                            cur_pos = Pos::Verb;
+                        }
+                        MorphemeId::Caus => {
+                            feats.voice = match feats.voice {
+                                Some("Pass" | "CauPass") => Some("CauPass"),
+                                _ => Some("Cau"),
+                            };
+                            cur_pos = Pos::Verb;
+                        }
+                        MorphemeId::Reflex => {
+                            feats.voice = Some("Rfl");
+                            cur_pos = Pos::Verb;
+                        }
+                        MorphemeId::Recip => {
+                            feats.voice = Some("Rcp");
+                            cur_pos = Pos::Verb;
+                        }
+                        MorphemeId::Able => {
+                            feats.mood = Some("Pot");
+                            cur_pos = Pos::Verb;
+                        }
+                        MorphemeId::EverSince
+                        | MorphemeId::Repeat
+                        | MorphemeId::Almost
+                        | MorphemeId::Hastily
+                        | MorphemeId::Stay
+                        | MorphemeId::Start => {
+                            cur_pos = Pos::Verb;
+                        }
+                        MorphemeId::Inf1
+                        | MorphemeId::Inf2
+                        | MorphemeId::Inf3
+                        | MorphemeId::ActOf
+                        | MorphemeId::NotState => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Vnoun");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Noun;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::PastPart => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Part");
+                            feats.tense = Some("Past");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adjective;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::FutPart => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Part");
+                            feats.tense = Some("Fut");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adjective;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::NarrPart => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Part");
+                            feats.tense = Some("Past");
+                            feats.evident = Some("Nfh");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adjective;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::PresPart => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Part");
+                            feats.tense = Some("Pres");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adjective;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::AorPart => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Part");
+                            feats.aspect = Some("Hab");
+                            feats.tense = Some("Pres");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adjective;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::FeelLike => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Part");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adjective;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::While => {
+                            feats.verb_form = Some("Conv");
+                            if cur_pos == Pos::Verb {
+                                feats.polarity.get_or_insert("Pos");
+                            }
+                            cur_pos = Pos::Adverb;
+                        }
+                        MorphemeId::When
+                        | MorphemeId::SinceDoingSo
+                        | MorphemeId::ByDoingSo
+                        | MorphemeId::Adamantly
+                        | MorphemeId::AfterDoingSo
+                        | MorphemeId::AsLongAs => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Conv");
+                            feats.polarity.get_or_insert("Pos");
+                            cur_pos = Pos::Adverb;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::WithoutHavingDoneSo => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Conv");
+                            feats.polarity = Some("Neg");
+                            cur_pos = Pos::Adverb;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        MorphemeId::WithoutBeingAbleToHaveDoneSo => {
+                            begin_nonfinite_ig(&mut feats);
+                            feats.verb_form = Some("Conv");
+                            feats.polarity = Some("Neg");
+                            feats.mood = Some("Pot");
+                            cur_pos = Pos::Adverb;
+                            has_nominal_inflection = false;
+                            has_copular_tense = false;
+                        }
+                        _ => {}
                     }
                 }
-                MorphemeId::Past => {
-                    if feats.tense == Some("Past") {
-                        feats.tense = Some("Pqp");
-                    } else {
+            }
+
+            let in_participle =
+                (ig.flags & IG_FLAG_PARTICIPLE_NOMINALIZED) != 0 || feats.verb_form == Some("Part");
+            let is_zero_cop = ig.is_zero_copula();
+
+            for ek in ig.tail(self) {
+                match ek.id {
+                    MorphemeId::Ord => feats.num_type = Some("Ord"),
+                    MorphemeId::Dist => feats.num_type = Some("Dist"),
+
+                    MorphemeId::Unable => {
+                        feats.mood = Some("Pot");
+                        feats.polarity = Some("Neg");
+                        cur_pos = Pos::Verb;
+                    }
+                    MorphemeId::Neg => {
+                        feats.polarity = Some("Neg");
+                    }
+
+                    MorphemeId::Pres => {
+                        feats.tense = Some("Pres");
+                        if cur_pos == Pos::Verb && !is_zero_cop {
+                            feats.verb_form = Some("Fin");
+                        } else {
+                            has_copular_tense = true;
+                        }
+                    }
+                    MorphemeId::Past => {
+                        if feats.tense == Some("Past") {
+                            feats.tense = Some("Pqp");
+                        } else {
+                            feats.tense = Some("Past");
+                        }
+                        feats.aspect.get_or_insert("Perf");
+                        if cur_pos == Pos::Verb && !is_zero_cop {
+                            feats.verb_form = Some("Fin");
+                        } else {
+                            has_copular_tense = true;
+                        }
+                    }
+                    MorphemeId::Narr => {
+                        feats.evident = Some("Nfh");
                         feats.tense = Some("Past");
+                        feats.aspect.get_or_insert("Perf");
+                        if cur_pos == Pos::Verb && !is_zero_cop {
+                            feats.verb_form = Some("Fin");
+                        } else {
+                            has_copular_tense = true;
+                        }
                     }
-                    feats.aspect.get_or_insert("Perf");
-                    if cur_pos == Pos::Verb {
+                    MorphemeId::Prog1 | MorphemeId::Prog2 => {
+                        feats.aspect = Some("Prog");
+                        feats.tense = Some("Pres");
                         feats.verb_form = Some("Fin");
-                    } else {
-                        has_copular_tense = true;
                     }
-                }
-                MorphemeId::Narr => {
-                    feats.evident = Some("Nfh");
-                    feats.tense = Some("Past");
-                    feats.aspect.get_or_insert("Perf");
-                    if cur_pos == Pos::Verb {
+                    MorphemeId::Aor => {
+                        feats.aspect = Some("Hab");
+                        feats.tense = Some("Pres");
                         feats.verb_form = Some("Fin");
-                    } else {
-                        has_copular_tense = true;
                     }
-                }
-                MorphemeId::Prog1 | MorphemeId::Prog2 => {
-                    feats.aspect = Some("Prog");
-                    feats.tense = Some("Pres");
-                    feats.verb_form = Some("Fin");
-                }
-                MorphemeId::Aor => {
-                    feats.aspect = Some("Hab");
-                    feats.tense = Some("Pres");
-                    feats.verb_form = Some("Fin");
-                }
-                MorphemeId::Fut => {
-                    feats.aspect = Some("Prosp");
-                    feats.tense = Some("Fut");
-                    feats.verb_form = Some("Fin");
-                }
-                MorphemeId::Opt => {
-                    feats.mood.get_or_insert("Opt");
-                    feats.verb_form = Some("Fin");
-                }
-                MorphemeId::Desr => {
-                    feats.mood.get_or_insert("Des");
-                    feats.verb_form = Some("Fin");
-                }
-                MorphemeId::Neces => {
-                    feats.mood.get_or_insert("Nec");
-                    feats.verb_form = Some("Fin");
-                }
-                MorphemeId::Cond => {
-                    feats.mood = Some("Cnd");
-                    if cur_pos == Pos::Verb {
+                    MorphemeId::Fut => {
+                        feats.aspect = Some("Prosp");
+                        feats.tense = Some("Fut");
                         feats.verb_form = Some("Fin");
-                    } else {
-                        has_copular_tense = true;
                     }
-                }
-                MorphemeId::Cop => {
-                    feats.mood = Some("Gen");
-                    if cur_pos == Pos::Verb {
-                        feats.verb_form.get_or_insert("Fin");
-                    } else {
-                        has_copular_tense = true;
+                    MorphemeId::Opt => {
+                        feats.mood.get_or_insert("Opt");
+                        feats.verb_form = Some("Fin");
                     }
-                }
+                    MorphemeId::Desr => {
+                        feats.mood.get_or_insert("Des");
+                        feats.verb_form = Some("Fin");
+                    }
+                    MorphemeId::Neces => {
+                        feats.mood.get_or_insert("Nec");
+                        feats.verb_form = Some("Fin");
+                    }
+                    MorphemeId::Cond => {
+                        feats.mood = Some("Cnd");
+                        if cur_pos == Pos::Verb && !is_zero_cop {
+                            feats.verb_form = Some("Fin");
+                        } else {
+                            has_copular_tense = true;
+                        }
+                    }
+                    MorphemeId::Cop => {
+                        feats.mood = Some("Gen");
+                        if cur_pos == Pos::Verb && !is_zero_cop {
+                            feats.verb_form.get_or_insert("Fin");
+                        } else {
+                            has_copular_tense = true;
+                        }
+                    }
 
-                // Agreement / Number / Person.
-                MorphemeId::A1sg => {
-                    feats.person = Some("1");
-                    feats.number = Some("Sing");
-                }
-                MorphemeId::A2sg => {
-                    feats.person = Some("2");
-                    feats.number = Some("Sing");
-                }
-                MorphemeId::A3sg => {
-                    feats.person = Some("3");
-                    feats.number = Some("Sing");
-                }
-                MorphemeId::A1pl => {
-                    feats.person = Some("1");
-                    feats.number = Some("Plur");
-                }
-                MorphemeId::A2pl => {
-                    feats.person = Some("2");
-                    feats.number = Some("Plur");
-                }
-                MorphemeId::A3pl => {
-                    feats.person = Some("3");
-                    feats.number = Some("Plur");
-                    if cur_pos != Pos::Verb {
+                    MorphemeId::A1sg => {
+                        feats.person = Some("1");
+                        feats.number = Some("Sing");
+                    }
+                    MorphemeId::A2sg => {
+                        feats.person = Some("2");
+                        feats.number = Some("Sing");
+                    }
+                    MorphemeId::A3sg => {
+                        feats.person = Some("3");
+                        feats.number = Some("Sing");
+                    }
+                    MorphemeId::A1pl => {
+                        feats.person = Some("1");
+                        feats.number = Some("Plur");
+                    }
+                    MorphemeId::A2pl => {
+                        feats.person = Some("2");
+                        feats.number = Some("Plur");
+                    }
+                    MorphemeId::A3pl => {
+                        feats.person = Some("3");
+                        feats.number = Some("Plur");
+                        if cur_pos != Pos::Verb && !in_participle {
+                            has_nominal_inflection = true;
+                        }
+                    }
+
+                    MorphemeId::P1sg => {
+                        feats.person_psor = Some("1");
+                        feats.number_psor = Some("Sing");
                         has_nominal_inflection = true;
                     }
-                }
+                    MorphemeId::P2sg => {
+                        feats.person_psor = Some("2");
+                        feats.number_psor = Some("Sing");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::P3sg => {
+                        feats.person_psor = Some("3");
+                        feats.number_psor = Some("Sing");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::P1pl => {
+                        feats.person_psor = Some("1");
+                        feats.number_psor = Some("Plur");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::P2pl => {
+                        feats.person_psor = Some("2");
+                        feats.number_psor = Some("Plur");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::P3pl => {
+                        feats.person_psor = Some("3");
+                        feats.number_psor = Some("Plur");
+                        has_nominal_inflection = true;
+                    }
 
-                // Possessives.
-                MorphemeId::P1sg => {
-                    feats.person_psor = Some("1");
-                    feats.number_psor = Some("Sing");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::P2sg => {
-                    feats.person_psor = Some("2");
-                    feats.number_psor = Some("Sing");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::P3sg => {
-                    feats.person_psor = Some("3");
-                    feats.number_psor = Some("Sing");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::P1pl => {
-                    feats.person_psor = Some("1");
-                    feats.number_psor = Some("Plur");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::P2pl => {
-                    feats.person_psor = Some("2");
-                    feats.number_psor = Some("Plur");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::P3pl => {
-                    feats.person_psor = Some("3");
-                    feats.number_psor = Some("Plur");
-                    has_nominal_inflection = true;
-                }
+                    MorphemeId::Nom => {
+                        feats.case = Some("Nom");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Acc => {
+                        feats.case = Some("Acc");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Dat => {
+                        feats.case = Some("Dat");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Loc => {
+                        feats.case = Some("Loc");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Abl => {
+                        feats.case = Some("Abl");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Gen => {
+                        feats.case = Some("Gen");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Ins => {
+                        feats.case = Some("Ins");
+                        has_nominal_inflection = true;
+                    }
+                    MorphemeId::Equ => {
+                        feats.case = Some("Equ");
+                        has_nominal_inflection = true;
+                    }
 
-                // Nominal cases.
-                MorphemeId::Nom => {
-                    feats.case = Some("Nom");
-                    has_nominal_inflection = true;
+                    _ => {}
                 }
-                MorphemeId::Acc => {
-                    feats.case = Some("Acc");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::Dat => {
-                    feats.case = Some("Dat");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::Loc => {
-                    feats.case = Some("Loc");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::Abl => {
-                    feats.case = Some("Abl");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::Gen => {
-                    feats.case = Some("Gen");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::Ins => {
-                    feats.case = Some("Ins");
-                    has_nominal_inflection = true;
-                }
-                MorphemeId::Equ => {
-                    feats.case = Some("Equ");
-                    has_nominal_inflection = true;
-                }
-
-                MorphemeId::Zero | MorphemeId::Pnon => {}
             }
         }
 
@@ -762,9 +761,6 @@ impl Analysis {
                 }
             }
             Pos::Adjective => {
-                // Plain adjectives (`güzel`, `önemli`) stay clean (`_`); nominalized/inflected
-                // adjectives (`güzeller`, `güzeli`) receive standard nominal defaults, while
-                // participles (`okuduğum`) keep only explicitly realized nominal/possessive feats.
                 if feats.verb_form.is_none() && has_nominal_inflection {
                     feats.case.get_or_insert("Nom");
                     feats.number.get_or_insert("Sing");
