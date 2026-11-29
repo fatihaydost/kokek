@@ -23,8 +23,9 @@
 #                    UPOS v2 eğitimi (`egit_upos`) `Analyzer::new().disambiguate_lemma()` üzerinden
 #                    gömülü `data/lemma.kkm1` dosyasını (`include_bytes!`) okuduğundan, adım 3
 #                    öncesinde yeni `lemma.kkm1` mutlaka derlenmelidir.
-#   3) upos.bin    : kokek-train --features train --bin egit_upos, UposModel v2 (ortak Pool-3 c_shared
-#                    + chosen_lemma), MOD=viterbi2 BEAM=8 ALAN=1 ESIK=3, 10 tur;
+#   3) upos.bin    : kokek-train --features train --bin egit_upos, UposModel v2 kompakt (ortak Pool-3
+#                    c_shared + chosen_lemma, 53 durağan + 40 bağlam), MOD=viterbi2 BEAM=8 ALAN=1
+#                    MIRA=1 MIRA_C=0.0005 MARJ=1.0 ORT_BAS=2 BUDAMA_K=65000 ESIK=0.007, 11 tur;
 #                    aynı eğitim/geliştirme dosyaları (yeni secim.kkm1 ve lemma.kkm1 gömülü derlenmiş hâlde).
 #   4) KKL1/KKM1   : kokek-compiler build-all --data-dir data --output-dir data --verify-accuracy
 #                    ile lexicon.kkl1, secim.kkm1, lemma.kkm1, upos.kkm1 üretilir; depoda kayıtlı
@@ -210,8 +211,8 @@ ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features
 echo "== 2b/4 lemma.kkm1 ara derlemesi (egit_upos yeni gömülü lemma.kkm1 ile çalışsın)" >&2
 cargo run --release -p kokek-compiler -- kkm1 --kind lemma --input data/lemma.bin --output data/lemma.kkm1
 
-echo "== 3/4 upos.bin (yeni secim.kkm1 ve lemma.kkm1 gömülü derlenmiş hâlde, UposModel v2, MIRA C=0.0005 + K=112055 grup budama; IMST hariç)" >&2
-MOD=viterbi2 BEAM=8 ALAN=1 EARLY=0 MIRA=1 MIRA_C=0.0005 MARJ=1.0 ORT_BAS=2 BUDAMA_K=112055 INCE_TUR=0 ESIK=0.001 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 11
+echo "== 3/4 upos.bin (yeni secim.kkm1 ve lemma.kkm1 gömülü derlenmiş hâlde, UposModel v2 kompakt 53+40, MIRA C=0.0005 + K=65000 ESIK=0.007; IMST hariç)" >&2
+MOD=viterbi2 BEAM=8 ALAN=1 EARLY=0 MIRA=1 MIRA_C=0.0005 MARJ=1.0 ORT_BAS=2 BUDAMA_K=65000 INCE_TUR=0 ESIK=0.007 CIKTI=data/upos.bin cargo run --release -p kokek-train --features train --bin egit_upos -- "$EGITIM" "$GELISTIRME" 11
 
 if [ "${MODELLER_SHA_YAZ:-0}" = 1 ]; then
     sha256sum data/secim.bin data/lemma.bin data/upos.bin > data/MODELLER.sha256

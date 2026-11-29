@@ -612,6 +612,38 @@ pub struct CompiledLexicon {
     pool_static: Option<&'static str>,
     g_str_rel_base: usize,
     g_rec_rel_base: usize,
+    /// Zero-heap 4,096-bit Bloom prefilter over `SEC_EXTRA_ATTRS` root IDs (~97% skip rate on
+    /// hot prefix hits; false positives fall through to the exact binary search).
+    ext_attr_bloom: [u64; 64],
+}
+
+#[inline(always)]
+const fn ext_bloom_bits(root_id: u32) -> (usize, u64, usize, u64) {
+    let h1 = (root_id.wrapping_mul(0x9E37_79B1)) >> 20; // 12 bits (0..4096)
+    let h2 = (root_id.wrapping_mul(0x85EB_CA77)) >> 20; // 12 bits (0..4096)
+    (
+        (h1 >> 6) as usize,
+        1u64 << (h1 & 63),
+        (h2 >> 6) as usize,
+        1u64 << (h2 & 63),
+    )
+}
+
+fn build_ext_attr_bloom(bytes: &[u8], header: &Kkl1Header) -> [u64; 64] {
+    let mut bloom = [0u64; 64];
+    let (off, len) = header.sections[SEC_EXTRA_ATTRS];
+    let Some(s) = bytes.get(off as usize..off as usize + len as usize) else {
+        return bloom;
+    };
+    let count = s.len() / 8;
+    for i in 0..count {
+        if let Some(rid) = read_u32_le(s, i * 8) {
+            let (w1, m1, w2, m2) = ext_bloom_bits(rid);
+            bloom[w1] |= m1;
+            bloom[w2] |= m2;
+        }
+    }
+    bloom
 }
 
 fn static_pool_str(bytes: &'static [u8], header: &Kkl1Header) -> Result<&'static str> {
@@ -1152,6 +1184,7 @@ impl CompiledLexicon {
             pool_static: Some(""),
             g_str_rel_base: 4,
             g_rec_rel_base: 4,
+            ext_attr_bloom: [0u64; 64],
         }
     }
 
@@ -1166,6 +1199,7 @@ impl CompiledLexicon {
             format: "KKL1",
             detail: "Offset2L rel_base overflow",
         })?;
+        let ext_attr_bloom = build_ext_attr_bloom(bytes, &header);
         Ok(Self {
             bytes: LexiconBytes::Static(bytes),
             header,
@@ -1173,6 +1207,7 @@ impl CompiledLexicon {
             pool_static: Some(pool_static),
             g_str_rel_base: rel_base,
             g_rec_rel_base: rel_base,
+            ext_attr_bloom,
         })
     }
 
@@ -1217,6 +1252,7 @@ impl CompiledLexicon {
             format: "KKL1",
             detail: "Offset2L rel_base overflow",
         })?;
+        let ext_attr_bloom = build_ext_attr_bloom(bytes, &header);
         Ok(Self {
             bytes: LexiconBytes::Static(bytes),
             header,
@@ -1224,6 +1260,7 @@ impl CompiledLexicon {
             pool_static: Some(pool_static),
             g_str_rel_base: rel_base,
             g_rec_rel_base: rel_base,
+            ext_attr_bloom,
         })
     }
 
@@ -1240,6 +1277,7 @@ impl CompiledLexicon {
             format: "KKL1",
             detail: "Offset2L rel_base overflow",
         })?;
+        let ext_attr_bloom = build_ext_attr_bloom(&bytes, &header);
         Ok(Self {
             bytes: LexiconBytes::Owned(bytes),
             header,
@@ -1247,6 +1285,7 @@ impl CompiledLexicon {
             pool_static: None,
             g_str_rel_base: rel_base,
             g_rec_rel_base: rel_base,
+            ext_attr_bloom,
         })
     }
 
@@ -1828,6 +1867,15 @@ impl CompiledLexicon {
         if root_id >= self.header.root_count || self.header.extra_attr_count == 0 {
             return ExtRootFlags::EMPTY;
         }
+        let (w1, m1, w2, m2) = ext_bloom_bits(root_id);
+        if (self.ext_attr_bloom[w1] & m1) == 0 || (self.ext_attr_bloom[w2] & m2) == 0 {
+            return ExtRootFlags::EMPTY;
+        }
+        self.root_ext_flags_slow(root_id)
+    }
+
+    #[inline(never)]
+    fn root_ext_flags_slow(&self, root_id: u32) -> ExtRootFlags {
         let s = self.section(SEC_EXTRA_ATTRS);
         let count = s.len() / 8;
         let mut lo = 0usize;

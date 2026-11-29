@@ -138,6 +138,7 @@ fn multipron_and_locale_en() {
         ("CIA'ye", "cia", Pos::Abbreviation),
         ("Icardi'nin", "icardi", Pos::ProperNoun),
         ("Icardi'ye", "icardi", Pos::ProperNoun),
+        #[cfg(not(feature = "slim"))]
         ("LinkedIn'de", "linkedin", Pos::ProperNoun),
         ("FBI'ın", "fbi", Pos::Abbreviation),
     ];

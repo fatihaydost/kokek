@@ -7,8 +7,9 @@ use crate::lexicon::{Pos, PronounKind, fx, tur_no};
 
 use super::context::{Cumle, KonumBaglami};
 use super::features::{
-    BAS, EKSIZ, OzellikFn, UPOS, UposCumleOzeti, UposEmitBuf, h, ozellikler, upos_emisyon_v2_stack,
-    upos_emisyon_v2_ve_ozet, upos_gecis1_v2_dizi, upos_gecis2_dizi, upos_ozellikleri_v2,
+    BAS, EKSIZ, OzellikFn, UPOS, UposCumleOzeti, UposEmitBuf, h, ozellikler,
+    upos_emisyon_v2_context_stack, upos_emisyon_v2_stack, upos_emisyon_v2_ve_ozet,
+    upos_gecis1_v2_dizi, upos_gecis2_dizi, upos_ozellikleri_v2,
 };
 #[cfg(feature = "ud")]
 use super::features::{LemmaKonumBaglami, ozellikler_lemma_hizli};
@@ -22,7 +23,7 @@ const CARPAN: u64 = 0x51_7c_c1_b7_27_22_0a_95;
 /// Enum-based, precomputed-hash equivalent of `SecimAdayOzeti` (0 runtime morpheme string hashing
 /// and 0 string comparisons; bit-identical to `features::SecimAdayOzeti::cikar`).
 #[derive(Clone, Copy)]
-struct FastAdayOzeti {
+pub(crate) struct FastAdayOzeti {
     t: u64,
     r: u64,
     son: u64,
@@ -35,7 +36,7 @@ struct FastAdayOzeti {
 
 impl FastAdayOzeti {
     #[inline]
-    fn cikar(a: &Analysis) -> Self {
+    pub(crate) fn cikar(a: &Analysis) -> Self {
         use MorphemeId::*;
         let t = tur_no(a.pos);
         let r = fx(&a.root);
@@ -296,6 +297,59 @@ fn geri_coz_duz(
             k = geri_iz[iz_bas[j] + k];
         }
     }
+}
+
+/// `FeatureSchema::V3Pruned` bağlamdan tamamen bağımsız 13 tekli özellik anahtarı
+/// (`h(1..=11, 13, 51)`).
+#[cfg(feature = "ud")]
+#[inline(always)]
+pub(crate) fn tekli_static_keys(w: u64, w3: u64, a: &FastAdayOzeti) -> [u64; 13] {
+    let (t, r, son, dizi, st, cek) = (a.t, a.r, a.son, a.dizi, a.st, a.cek);
+    [
+        h(1, &[t]),
+        h(2, &[r]),
+        h(3, &[r, t]),
+        h(4, &[dizi]),
+        h(5, &[t, dizi]),
+        h(6, &[son]),
+        h(7, &[t, son]),
+        h(8, &[t, a.ek_say]),
+        h(9, &[w, r]),
+        h(10, &[w, r, t]),
+        h(11, &[w, t, st]),
+        h(13, &[w3, t, son]),
+        h(51, &[st, cek, son]),
+    ]
+}
+
+/// `FeatureSchema::V3Pruned` bağlama bağımlı 9 veya 11 tekli özellik anahtarı
+/// (`h(12, 14..=18, 52, 55, 56)` + koşullu `h(63, 64)`).
+#[cfg(feature = "ud")]
+#[inline(always)]
+fn tekli_context_keys(kb: &KonumBaglami, a: &FastAdayOzeti) -> ([u64; 11], usize) {
+    let (t, r, son, st, cek) = (a.t, a.r, a.son, a.st, a.cek);
+    let mut keys = [
+        h(12, &[kb.buyuk, kb.ilk, t]),
+        h(14, &[kb.p, t]),
+        h(15, &[kb.p, r]),
+        h(16, &[kb.p2, t, son]),
+        h(17, &[kb.n, t]),
+        h(18, &[kb.n3, t, son]),
+        h(52, &[kb.buyuk, kb.ilk, st, cek, son]),
+        h(55, &[kb.p2, st, cek, son]),
+        h(56, &[kb.n2, st, cek, son]),
+        0,
+        0,
+    ];
+    let (cogul, iyelik) = (cek >> 4, cek & 15);
+    let len = if iyelik != 0 && kb.tam != 0 {
+        keys[9] = h(63, &[kb.tam, iyelik]);
+        keys[10] = h(64, &[kb.tam, cogul, iyelik]);
+        11
+    } else {
+        9
+    };
+    (keys, len)
 }
 
 /// `FeatureSchema::V3Pruned` tekli (`onceki`'den bağımsız) özellik anahtarları:
@@ -1018,6 +1072,348 @@ impl QuantizedModel {
             }
         }
     }
+
+    /// Önceden önbelleklenmiş `(FastAdayOzeti, static_q)` özetleriyle sıfır-klonlu `I16Linear`
+    /// Exact Viterbi `secim` çözümlemesi (`sec_viterbi` ile bit-birebir).
+    #[cfg(feature = "ud")]
+    pub(crate) fn sec_viterbi_precomputed(
+        &self,
+        c: &Cumle,
+        pre: &[&[(FastAdayOzeti, i32)]],
+    ) -> Vec<Option<usize>> {
+        let reader = self.as_reader();
+        let scale = reader.header().scale;
+        let Some(index) = reader.radix_index() else {
+            return pre.iter().map(|a| (!a.is_empty()).then_some(0)).collect();
+        };
+        sec_viterbi_precomputed_i16(index, scale, c, pre)
+    }
+
+    /// Önceden önbelleklenmiş 35 durağan özellik puanı + aday-değişmez eleme ile bit-birebir
+    /// `I16Linear` açgözlü UD lemma seçimi.
+    #[cfg(feature = "ud")]
+    pub(crate) fn sec_lemma_precomputed(
+        &self,
+        c: &Cumle,
+        lemma_adaylari: &[(&[Analysis], &[Analysis])],
+        pre: &[&[LemmaCandPre]],
+    ) -> Vec<Option<usize>> {
+        let reader = self.as_reader();
+        let Some(index) = reader.radix_index() else {
+            return lemma_adaylari
+                .iter()
+                .map(|(b, e)| (!(b.is_empty() && e.is_empty())).then_some(0))
+                .collect();
+        };
+        sec_lemma_precomputed_i16(index, c, lemma_adaylari, pre)
+    }
+}
+
+/// Bir kelimenin tek Havuz-3 lemma adayı için önbelleklenmiş bağlam-bağımsız özet (`lemma.kkm1`).
+#[cfg(feature = "ud")]
+#[derive(Clone, Copy)]
+pub(crate) struct LemmaCandPre {
+    pub(crate) t: u8,
+    pub(crate) k: u8,
+    pub(crate) r: u64,
+    pub(crate) son: u64,
+    pub(crate) static_q: i32,
+}
+
+#[cfg(feature = "ud")]
+fn sec_viterbi_precomputed_i16(
+    index: RadixIndex<'_>,
+    scale: f32,
+    c: &Cumle,
+    pre: &[&[(FastAdayOzeti, i32)]],
+) -> Vec<Option<usize>> {
+    let n = pre.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if !pre.iter().any(|a| a.len() > 1) {
+        return pre.iter().map(|a| (!a.is_empty()).then_some(0)).collect();
+    }
+
+    let mut secim = vec![None; n];
+    let toplam_aday: usize = pre.iter().map(|a| a.len()).sum();
+    let mut geri_iz: Vec<usize> = Vec::with_capacity(toplam_aday);
+    let mut iz_bas: Vec<usize> = Vec::with_capacity(n);
+    let mut dp_onceki: Vec<f32> = Vec::new();
+    let mut dp_simdi: Vec<f32> = Vec::new();
+    let mut zincir_bas: Option<usize> = None;
+
+    for (i, aday_pre) in pre.iter().enumerate() {
+        let k_say = aday_pre.len();
+        iz_bas.push(geri_iz.len());
+        if k_say == 0 {
+            if let Some(bas) = zincir_bas.take() {
+                geri_coz_duz(i, bas, &dp_onceki, &geri_iz, &iz_bas, &mut secim);
+            }
+            dp_onceki.clear();
+            continue;
+        }
+
+        let m = dp_onceki.len();
+        if zincir_bas.is_none() {
+            zincir_bas = Some(i);
+        }
+        if m <= 1 && k_say == 1 {
+            geri_iz.push(0);
+            dp_onceki.clear();
+            dp_onceki.push(0.0);
+            continue;
+        }
+
+        let kb = KonumBaglami::cikar(c, i);
+        dp_simdi.clear();
+        dp_simdi.reserve(k_say);
+
+        if m == 0 {
+            geri_iz.resize(geri_iz.len() + k_say, 0);
+            for &(ref a_oz, static_q) in *aday_pre {
+                let (ctx, clen) = tekli_context_keys(&kb, a_oz);
+                let ptam_k = gecis_ptam_anahtar(a_oz, 0);
+                let cift = gecis_cift_anahtarlar(a_oz, None);
+                let mut batch = [0u64; 20];
+                batch[..clen].copy_from_slice(&ctx[..clen]);
+                batch[clen] = ptam_k;
+                batch[clen + 1..clen + 9].copy_from_slice(&cift);
+                let total_q = static_q + index.sum_quantized(&batch[..clen + 9]);
+                dp_simdi.push((total_q as f32) * scale);
+            }
+        } else if m == 1 {
+            let p_oz = &pre[i - 1][0].0;
+            let taban = dp_onceki[0];
+            geri_iz.resize(geri_iz.len() + k_say, 0);
+            for &(ref a_oz, static_q) in *aday_pre {
+                let (ctx, clen) = tekli_context_keys(&kb, a_oz);
+                let ptam_k = gecis_ptam_anahtar(a_oz, p_oz.tamlayan);
+                let cift = gecis_cift_anahtarlar(a_oz, Some(p_oz));
+                let mut batch = [0u64; 20];
+                batch[..clen].copy_from_slice(&ctx[..clen]);
+                batch[clen] = ptam_k;
+                batch[clen + 1..clen + 9].copy_from_slice(&cift);
+                let total_q = static_q + index.sum_quantized(&batch[..clen + 9]);
+                dp_simdi.push(taban + (total_q as f32) * scale);
+            }
+        } else if k_say == 1 {
+            let a_oz = &aday_pre[0].0;
+            let prev_pre = pre[i - 1];
+            let mut ptam_cache: [Option<i32>; 3] = [None; 3];
+            let mut en_p = 0usize;
+            let mut en_s = f32::NEG_INFINITY;
+            for (p, &p_skor) in dp_onceki.iter().enumerate() {
+                let o = &prev_pre[p].0;
+                let ptam_idx = o.tamlayan as usize;
+                let base_q = *ptam_cache[ptam_idx].get_or_insert_with(|| {
+                    i32::from(index.get_quantized(gecis_ptam_anahtar(a_oz, o.tamlayan)))
+                });
+                let cift = gecis_cift_anahtarlar(a_oz, Some(o));
+                let s = p_skor + ((base_q + index.sum_quantized(&cift)) as f32) * scale;
+                if s > en_s {
+                    en_s = s;
+                    en_p = p;
+                }
+            }
+            geri_iz.push(en_p);
+            dp_simdi.push(0.0);
+        } else {
+            let prev_pre = pre[i - 1];
+            for &(ref a_oz, static_q) in *aday_pre {
+                let (ctx, clen) = tekli_context_keys(&kb, a_oz);
+                let tekli = ((static_q + index.sum_quantized(&ctx[..clen])) as f32) * scale;
+                let mut ptam_cache: [Option<i32>; 3] = [None; 3];
+                let mut en_p = 0usize;
+                let mut en_s = f32::NEG_INFINITY;
+                for (p, &p_skor) in dp_onceki.iter().enumerate() {
+                    let o = &prev_pre[p].0;
+                    let ptam_idx = o.tamlayan as usize;
+                    let base_q = *ptam_cache[ptam_idx].get_or_insert_with(|| {
+                        i32::from(index.get_quantized(gecis_ptam_anahtar(a_oz, o.tamlayan)))
+                    });
+                    let cift = gecis_cift_anahtarlar(a_oz, Some(o));
+                    let s = p_skor + ((base_q + index.sum_quantized(&cift)) as f32) * scale;
+                    if s > en_s {
+                        en_s = s;
+                        en_p = p;
+                    }
+                }
+                geri_iz.push(en_p);
+                dp_simdi.push(tekli + en_s);
+            }
+        }
+
+        std::mem::swap(&mut dp_onceki, &mut dp_simdi);
+    }
+
+    if let Some(bas) = zincir_bas {
+        geri_coz_duz(n, bas, &dp_onceki, &geri_iz, &iz_bas, &mut secim);
+    }
+    secim
+}
+
+#[cfg(feature = "ud")]
+fn sec_lemma_precomputed_i16(
+    index: RadixIndex<'_>,
+    c: &Cumle,
+    lemma_adaylari: &[(&[Analysis], &[Analysis])],
+    pre: &[&[LemmaCandPre]],
+) -> Vec<Option<usize>> {
+    let mut secim: Vec<Option<usize>> = Vec::with_capacity(pre.len());
+    for (i, cands) in pre.iter().enumerate() {
+        let (lb, le) = lemma_adaylari[i];
+        let len = lb.len() + le.len();
+        if len == 0 {
+            secim.push(None);
+            continue;
+        }
+        if len == 1 {
+            secim.push(Some(0));
+            continue;
+        }
+        let onceki = i.checked_sub(1).and_then(|j| {
+            secim[j].and_then(|s| {
+                let (pb, pe) = lemma_adaylari[j];
+                if s < pb.len() {
+                    Some(&pb[s])
+                } else {
+                    pe.get(s - pb.len())
+                }
+            })
+        });
+        let kb = LemmaKonumBaglami::cikar(c, i, onceki);
+
+        let first = cands[0];
+        let mut all_same_t = true;
+        let mut all_same_r = true;
+        let mut all_same_k = true;
+        let mut all_same_son = true;
+        for cand in &cands[1..] {
+            all_same_t &= cand.t == first.t;
+            all_same_r &= cand.r == first.r;
+            all_same_k &= cand.k == first.k;
+            all_same_son &= cand.son == first.son;
+        }
+        let need_t = !all_same_t;
+        let need_r = !all_same_r;
+        let need_tson = !(all_same_t && all_same_son);
+        let need_k = !all_same_k;
+
+        let mut keys_buf = [0u64; 20];
+        let mut best_idx = 0usize;
+        let mut best_q = i32::MIN;
+
+        if cands.len() == 2 {
+            for (idx, cand) in cands.iter().enumerate() {
+                let mut q = cand.static_q;
+                let mut n_keys = 0usize;
+                if need_t {
+                    let kt = kb.context_keys_t(u64::from(cand.t));
+                    keys_buf[n_keys..n_keys + 5].copy_from_slice(&kt);
+                    n_keys += 5;
+                }
+                if need_r {
+                    let kr = kb.context_keys_r(cand.r);
+                    keys_buf[n_keys..n_keys + 5].copy_from_slice(&kr);
+                    n_keys += 5;
+                }
+                if need_tson {
+                    let kts = kb.context_keys_tson(u64::from(cand.t), cand.son);
+                    keys_buf[n_keys..n_keys + 3].copy_from_slice(&kts);
+                    n_keys += 3;
+                }
+                if need_k {
+                    let kk = kb.context_keys_k(u64::from(cand.k));
+                    keys_buf[n_keys..n_keys + 7].copy_from_slice(&kk);
+                    n_keys += 7;
+                }
+                if n_keys > 0 {
+                    q += index.sum_quantized(&keys_buf[..n_keys]);
+                }
+                if idx == 0 || q > best_q {
+                    best_q = q;
+                    best_idx = idx;
+                }
+            }
+        } else {
+            let mut k_cache: [Option<i32>; 5] = [None; 5];
+            let mut t_seen: [(u8, i32); 6] = [(u8::MAX, 0); 6];
+            let mut t_len = 0usize;
+            let mut r_seen: [(u64, i32); 6] = [(0, 0); 6];
+            let mut r_len = 0usize;
+            let mut ts_seen: [(u8, u64, i32); 6] = [(u8::MAX, 0, 0); 6];
+            let mut ts_len = 0usize;
+
+            for (idx, cand) in cands.iter().enumerate() {
+                let mut q = cand.static_q;
+                if need_t {
+                    if let Some(&(_, v)) = t_seen[..t_len].iter().find(|&&(t, _)| t == cand.t) {
+                        q += v;
+                    } else {
+                        let kt = kb.context_keys_t(u64::from(cand.t));
+                        let v = index.sum_quantized(&kt);
+                        if t_len < t_seen.len() {
+                            t_seen[t_len] = (cand.t, v);
+                            t_len += 1;
+                        }
+                        q += v;
+                    }
+                }
+                if need_r {
+                    if let Some(&(_, v)) = r_seen[..r_len].iter().find(|&&(r, _)| r == cand.r) {
+                        q += v;
+                    } else {
+                        let kr = kb.context_keys_r(cand.r);
+                        let v = index.sum_quantized(&kr);
+                        if r_len < r_seen.len() {
+                            r_seen[r_len] = (cand.r, v);
+                            r_len += 1;
+                        }
+                        q += v;
+                    }
+                }
+                if need_tson {
+                    if let Some(&(_, _, v)) = ts_seen[..ts_len]
+                        .iter()
+                        .find(|&&(t, s, _)| t == cand.t && s == cand.son)
+                    {
+                        q += v;
+                    } else {
+                        let kts = kb.context_keys_tson(u64::from(cand.t), cand.son);
+                        let v = index.sum_quantized(&kts);
+                        if ts_len < ts_seen.len() {
+                            ts_seen[ts_len] = (cand.t, cand.son, v);
+                            ts_len += 1;
+                        }
+                        q += v;
+                    }
+                }
+                if need_k {
+                    let ki = usize::from(cand.k);
+                    if ki < 5 {
+                        if let Some(kq) = k_cache[ki] {
+                            q += kq;
+                        } else {
+                            let kk = kb.context_keys_k(u64::from(cand.k));
+                            let kq = index.sum_quantized(&kk);
+                            k_cache[ki] = Some(kq);
+                            q += kq;
+                        }
+                    } else {
+                        let kk = kb.context_keys_k(u64::from(cand.k));
+                        q += index.sum_quantized(&kk);
+                    }
+                }
+                if idx == 0 || q > best_q {
+                    best_q = q;
+                    best_idx = idx;
+                }
+            }
+        }
+        secim.push(Some(best_idx));
+    }
+    secim
 }
 
 #[cfg(feature = "ud")]
@@ -1279,10 +1675,11 @@ const UPOS_BACK_STACK_N: usize = 64;
 /// İkinci derece demetli Viterbi UPOS çözücüsü (`I16Linear` hızlı yol: yığın emisyon tamponu,
 /// sabit `[i32; 32]` 4-yollu boru hattı, göreli-marj demet budama, `beam_len == 1` hızlı yol,
 /// `g1+emit` füzyonu ve boş `g2` kısayolu).
-fn upos_sec_viterbi2_i16_const<const MAX_B: usize>(
+fn upos_sec_viterbi2_i16_const<const MAX_B: usize, const PRECOMPUTED: bool>(
     reader: Kkm1UposReader<'_>,
     c: &Cumle,
     oz: &UposCumleOzeti,
+    static_emit: &[[i32; 17]],
     beam: usize,
 ) -> Vec<usize> {
     let n = oz.len();
@@ -1311,12 +1708,17 @@ fn upos_sec_viterbi2_i16_const<const MAX_B: usize>(
     };
     let mut emit_buf = UposEmitBuf::new();
 
-    // Konum 0: t1 = BAS, t2 = BAS.
-    let oz0 = upos_emisyon_v2_stack(c, oz, 0, &mut emit_buf);
+    // Konum 0: t1 = BAS, t2 = BAS (tek toplu accumulate çağrısı).
     let mut s0 = [0i32; 32];
+    let oz0 = if PRECOMPUTED {
+        s0[..UPOS_N].copy_from_slice(&static_emit[0]);
+        upos_emisyon_v2_context_stack(c, oz, 0, &mut emit_buf)
+    } else {
+        upos_emisyon_v2_stack(c, oz, 0, &mut emit_buf)
+    };
+    emit_buf.extend_from_slice(&upos_gecis1_v2_dizi(&oz0, BAS));
+    emit_buf.extend_from_slice(&upos_gecis2_dizi(&oz0, BAS, BAS));
     reader.accumulate_i32_slice_32(emit_buf.as_slice(), &mut s0);
-    reader.accumulate_i32_slice_32(&upos_gecis1_v2_dizi(&oz0, BAS), &mut s0);
-    reader.accumulate_i32_slice_32(&upos_gecis2_dizi(&oz0, BAS, BAS), &mut s0);
     let mut beam_len = 0usize;
     for (y, &dy) in s0[..UPOS_N].iter().enumerate() {
         let score = i64::from(dy);
@@ -1346,12 +1748,18 @@ fn upos_sec_viterbi2_i16_const<const MAX_B: usize>(
     }
 
     for i in 1..n {
-        let ko = upos_emisyon_v2_stack(c, oz, i, &mut emit_buf);
         let mut emit = [0i32; 32];
-        reader.accumulate_i32_slice_32(emit_buf.as_slice(), &mut emit);
+        let ko = if PRECOMPUTED {
+            if let Some(se) = static_emit.get(i) {
+                emit[..UPOS_N].copy_from_slice(se);
+            }
+            upos_emisyon_v2_context_stack(c, oz, i, &mut emit_buf)
+        } else {
+            upos_emisyon_v2_stack(c, oz, i, &mut emit_buf)
+        };
 
         if beam_len == 1 {
-            // Hızlı yol: tek canlı önceki durum (`num_uniq == 1`), `g1 + g2` doğrudan `emit` üstüne.
+            // Hızlı yol: tek canlı önceki durum (`num_uniq == 1`), `emit + g1 + g2` tek toplu çağrıda.
             let st = prev_beam[0];
             let p1 = st.prev1;
             let t1 = u64::from(p1) + 1;
@@ -1360,8 +1768,9 @@ fn upos_sec_viterbi2_i16_const<const MAX_B: usize>(
             } else {
                 u64::from(st.prev2) + 1
             };
-            reader.accumulate_i32_slice_32(&upos_gecis1_v2_dizi(&ko, t1), &mut emit);
-            reader.accumulate_i32_slice_32(&upos_gecis2_dizi(&ko, t1, t2), &mut emit);
+            emit_buf.extend_from_slice(&upos_gecis1_v2_dizi(&ko, t1));
+            emit_buf.extend_from_slice(&upos_gecis2_dizi(&ko, t1, t2));
+            reader.accumulate_i32_slice_32(emit_buf.as_slice(), &mut emit);
 
             let mut cur_len = 0usize;
             let mut threshold = neg_inf;
@@ -1400,6 +1809,8 @@ fn upos_sec_viterbi2_i16_const<const MAX_B: usize>(
             beam_len = cur_len;
             continue;
         }
+
+        reader.accumulate_i32_slice_32(emit_buf.as_slice(), &mut emit);
 
         // Aynı `prev1` için `emit + g1` skorunu tek seferde 4-yollu boru hattıyla hesapla.
         let mut uniq_prev1 = [0u8; MAX_B];
@@ -1834,14 +2245,38 @@ impl QuantizedUposModel {
         self.sec_viterbi2_ozet(c, &oz, UPOS_VITERBI_BEAM)
     }
 
+    /// Önceden önbelleklenmiş 53 durağan emisyon puanıyla sıfır-klonlu `I16Linear` UPOS v2 seçimi.
+    #[cfg(feature = "ud")]
+    pub(crate) fn sec_viterbi2_i16_precomputed(
+        &self,
+        c: &Cumle,
+        oz: &UposCumleOzeti,
+        static_emit: &[[i32; 17]],
+    ) -> Vec<usize> {
+        let reader = self.as_reader();
+        upos_sec_viterbi2_i16_const::<UPOS_VITERBI_BEAM, true>(
+            reader,
+            c,
+            oz,
+            static_emit,
+            UPOS_VITERBI_BEAM,
+        )
+    }
+
     fn sec_viterbi2_ozet(&self, c: &Cumle, oz: &UposCumleOzeti, beam: usize) -> Vec<usize> {
         let reader = self.as_reader();
         match reader.header().quant_type {
             QuantType::I16Linear => {
                 if beam <= UPOS_VITERBI_BEAM {
-                    upos_sec_viterbi2_i16_const::<UPOS_VITERBI_BEAM>(reader, c, oz, beam)
+                    upos_sec_viterbi2_i16_const::<UPOS_VITERBI_BEAM, false>(
+                        reader,
+                        c,
+                        oz,
+                        &[],
+                        beam,
+                    )
                 } else {
-                    upos_sec_viterbi2_i16_const::<UPOS_MAX_BEAM>(reader, c, oz, beam)
+                    upos_sec_viterbi2_i16_const::<UPOS_MAX_BEAM, false>(reader, c, oz, &[], beam)
                 }
             }
             QuantType::F32 => {

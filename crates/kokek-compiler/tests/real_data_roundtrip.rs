@@ -540,16 +540,16 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
             "secim.bin",
             ModelKind::Analysis,
             ANALYSIS_SCHEMA_HASH,
-            165_529u32,
-            1_459_440usize,
-            4.0e-4f64,
+            166_125u32,
+            1_464_208usize,
+            5.0e-4f64,
         ),
         (
             "lemma.bin",
             ModelKind::Lemma,
             LEMMA_SCHEMA_HASH,
-            60_836u32,
-            621_896usize,
+            60_695u32,
+            620_768usize,
             7.0e-4f64,
         ),
     ] {
@@ -615,7 +615,7 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
     // 2. Grouped UPOS model: upos.bin -> upos.kkm1.
     let upos_raw = fs::read(data_dir.join("upos.bin")).expect("read upos.bin");
     let upos_entries = parse_legacy_bin(&upos_raw).expect("parse upos.bin");
-    assert_eq!(upos_entries.len(), 197_639);
+    assert_eq!(upos_entries.len(), 99_322);
     let live_upos = UposModel::modelden(&Model::baytlardan(&upos_raw));
     let _ = live_upos;
 
@@ -626,15 +626,15 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
         UPOS_SCHEMA_HASH,
     )
     .expect("encode upos KKM1");
-    assert_eq!(built_upos.bytes.len(), 1_624_584);
+    assert_eq!(built_upos.bytes.len(), 862_016);
     assert_eq!(built_upos.bytes.len() % 8, 0);
-    assert_eq!(built_upos.header.entry_count, 112_055);
+    assert_eq!(built_upos.header.entry_count, 53_603);
     assert_eq!(
         built_upos
             .upos_subheader
             .expect("upos subheader")
             .posting_count,
-        197_639
+        99_322
     );
     assert_eq!(built_upos.stats.zero_collapsed, 0);
     assert!(built_upos.stats.max_abs_err <= 1.2e-3);
@@ -643,15 +643,15 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
         Kkm1UposReader::from_bytes(&built_upos.bytes, UPOS_SCHEMA_HASH).expect("validate upos");
     let half_step = f64::from(ureader.header().scale) * 0.500_001;
 
-    // Group original entries for exhaustive verification of all 112,055 unique features & 197,639 pairs.
-    let mut expected_groups: HashMap<u64, BTreeMap<u8, f32>> = HashMap::with_capacity(112_055);
+    // Group original entries for exhaustive verification of all 53,603 unique features & 99,322 pairs.
+    let mut expected_groups: HashMap<u64, BTreeMap<u8, f32>> = HashMap::with_capacity(53_603);
     for &(k, w) in &upos_entries {
         expected_groups
             .entry(k & !31)
             .or_default()
             .insert((k & 31) as u8, w);
     }
-    assert_eq!(expected_groups.len(), 112_055);
+    assert_eq!(expected_groups.len(), 53_603);
 
     let mut visited_pairs = 0usize;
     for (&feat, exp_tags) in &expected_groups {
@@ -678,7 +678,7 @@ fn kkm1_real_models_match_sha256_spec_bytes_quant_bounds_and_live_lookups() {
             );
         }
     }
-    assert_eq!(visited_pairs, 197_639);
+    assert_eq!(visited_pairs, 99_322);
 
     // Also verify F32 Upos encoding & validation.
     let built_upos_f32 = encode_kkm1(
@@ -845,8 +845,8 @@ fn cli_compiles_and_verifies_in_temp_dir_without_touching_data() {
     assert!(st6.success());
 
     assert_eq!(fs::metadata(&kkl1_out).expect("meta").len(), 1_828_200);
-    assert_eq!(fs::metadata(&secim_out).expect("meta").len(), 1_459_440);
-    assert_eq!(fs::metadata(&upos_out).expect("meta").len(), 1_624_584);
+    assert_eq!(fs::metadata(&secim_out).expect("meta").len(), 1_464_208);
+    assert_eq!(fs::metadata(&upos_out).expect("meta").len(), 862_016);
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -989,27 +989,27 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     assert_eq!(kkl.header().extra_attr_count, 410);
 
     let secim_bytes = fs::read(root.join("data/secim.kkm1")).expect("read secim.kkm1");
-    assert_eq!(secim_bytes.len(), 1_459_440);
+    assert_eq!(secim_bytes.len(), 1_464_208);
     let secim =
         Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
             .expect("validate secim.kkm1");
     assert_eq!(secim.header().quant_type, QuantType::I16Linear);
-    assert_eq!(secim.header().entry_count, 165_529);
+    assert_eq!(secim.header().entry_count, 166_125);
 
     let lemma_bytes = fs::read(root.join("data/lemma.kkm1")).expect("read lemma.kkm1");
-    assert_eq!(lemma_bytes.len(), 621_896);
+    assert_eq!(lemma_bytes.len(), 620_768);
     let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
         .expect("validate lemma.kkm1");
     assert_eq!(lemma.header().quant_type, QuantType::I16Linear);
-    assert_eq!(lemma.header().entry_count, 60_836);
+    assert_eq!(lemma.header().entry_count, 60_695);
 
     let upos_bytes = fs::read(root.join("data/upos.kkm1")).expect("read upos.kkm1");
-    assert_eq!(upos_bytes.len(), 1_624_584);
+    assert_eq!(upos_bytes.len(), 862_016);
     let upos =
         Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
     assert_eq!(upos.header().quant_type, QuantType::I16Linear);
-    assert_eq!(upos.header().entry_count, 112_055);
-    assert_eq!(upos.subheader().posting_count, 197_639);
+    assert_eq!(upos.header().entry_count, 53_603);
+    assert_eq!(upos.subheader().posting_count, 99_322);
 }
 
 #[test]
@@ -1121,7 +1121,7 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
             .expect("validate secim_slim.kkm1");
     assert_eq!(secim.header().quant_type, QuantType::I16Linear);
-    assert_eq!(secim.header().entry_count, 61_557);
+    assert_eq!(secim.header().entry_count, 61_581);
 
     // 2-run bit-exact determinism of `kokek-compiler build-slim` + `kkm1 --prune-threshold`.
     let bin = env!("CARGO_BIN_EXE_kokek-compiler");

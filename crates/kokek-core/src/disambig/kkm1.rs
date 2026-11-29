@@ -51,11 +51,12 @@ pub const LEMMA_SCHEMA_HASH: u64 =
 pub const UPOS_SCHEMA_HASH_V1: u64 =
     fnv1a_64(b"kokek:kkm1:upos:v1|fx=517cc1b727220a95|pos=1..19|upos=17|tpl=100..163");
 
-/// Canonical `schema_hash` for `upos.kkm1` (`model_kind = 3`, Upos v2: Pool-3 `c_shared` +
-/// `chosen_lemma` + compact `UdFeats` + `i-2..=i+2` morph/SOV/izafet window + `KKL2`
-/// `sozluk_turleri` & `propn_tier`).
-pub const UPOS_SCHEMA_HASH: u64 =
-    fnv1a_64(b"kokek:kkm1:upos:v2|fx=517cc1b727220a95|pos=1..19|upos=17|pool=3|tpl=100..246");
+/// Canonical `schema_hash` for `upos.kkm1` (`model_kind = 3`, Upos v2 compact: Pool-3 `c_shared`,
+/// `chosen_lemma`, compact `UdFeats`, `i-2..=i+2` morph/SOV/izafet window, and `KKL2`
+/// `sozluk_turleri` & `propn_tier`, 53 static + 40 context emission templates).
+pub const UPOS_SCHEMA_HASH: u64 = fnv1a_64(
+    b"kokek:kkm1:upos:v2c|fx=517cc1b727220a95|pos=1..19|upos=17|pool=3|stat=53|ctx=40|tpl=100..246",
+);
 
 /// Canonical `model_kind` discriminants (`KKM1` header byte 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,7 +357,7 @@ impl<'a> RadixIndex<'a> {
         let base = u32::from_le_bytes(self.sb[sb]) as usize;
         let start = base.wrapping_add(usize::from(u16::from_le_bytes(self.rel[b])));
         let end = if (b & 63) != 63 {
-            base.wrapping_add(usize::from(u16::from_le_bytes(self.rel[b + 1])))
+            base.wrapping_add(usize::from(u16::from_le_bytes(self.rel[(b + 1) & 0xFFFF])))
         } else {
             u32::from_le_bytes(self.sb[sb + 1]) as usize
         };
@@ -788,7 +789,29 @@ impl<'a> Kkm1UposReader<'a> {
                         detail: "UPOS posting_offset not monotonic or exceeds posting_count",
                     });
                 }
+                if i > 0 {
+                    let slice = &bytes[tags_off + prev_post as usize..tags_off + post as usize];
+                    for win in slice.windows(2) {
+                        if win[0] >= win[1] {
+                            return Err(KokekError::InvalidLayout {
+                                format: "KKM1",
+                                detail: "UPOS feature tags must be strictly ascending",
+                            });
+                        }
+                    }
+                }
                 prev_post = post;
+            }
+            if m > 0 {
+                let tail = &bytes[tags_off + prev_post as usize..tags_off + p];
+                for win in tail.windows(2) {
+                    if win[0] >= win[1] {
+                        return Err(KokekError::InvalidLayout {
+                            format: "KKM1",
+                            detail: "UPOS feature tags must be strictly ascending",
+                        });
+                    }
+                }
             }
             for i in 0..p {
                 if bytes[tags_off + i] >= num_tags {
@@ -956,21 +979,24 @@ impl<'a> Kkm1UposReader<'a> {
 
     #[inline(always)]
     fn add_postings_range_32(&self, p_start: usize, p_end: usize, scores: &mut [i32; 32]) {
-        if p_start >= p_end {
+        let len = p_end.saturating_sub(p_start);
+        if len == 0 {
             return;
         }
-        let len = p_end - p_start;
+        // Tam-yoğun 17-etiketli özellik hızlı yolu: strictly-ascending tags ∈ [0..17] ⇒
+        // tags == [0..17] garanti; `self.tags` önbellek satırına hiç dokunulmaz (SIMD).
+        if len == 17 && self.subheader.num_tags == 17 {
+            if let Some(ws) = self.weights_i16.get(p_start..p_start + 17) {
+                for (dst, wchunk) in scores[..17].iter_mut().zip(ws) {
+                    *dst += i32::from(i16::from_le_bytes(*wchunk));
+                }
+            }
+            return;
+        }
         if let (Some(tags), Some(ws)) = (
             self.tags.get(p_start..p_end),
             self.weights_i16.get(p_start..p_end),
         ) {
-            // Tam-yoğun 17-etiketli özellik hızlı yolu (sıralı 0..17 -> SIMD vektörleşebilir).
-            if len == 17 && tags == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
-                for y in 0..17 {
-                    scores[y] += i32::from(i16::from_le_bytes(ws[y]));
-                }
-                return;
-            }
             for (&raw_tag, wchunk) in tags.iter().zip(ws) {
                 scores[usize::from(raw_tag & 31)] += i32::from(i16::from_le_bytes(*wchunk));
             }
@@ -1021,9 +1047,9 @@ impl<'a> Kkm1UposReader<'a> {
     }
 
     /// Fixed-width `[i32; 32]` 4-way software-pipelined batch accumulation for `UPOS_N = 17`
-    /// (zero per-posting bounds checks via `tag & 31` + SIMD-vectorizable full-17 fast path).
+    /// (zero per-posting bounds checks via `tag & 31` + zero-`tags`-read SIMD full-17 fast path).
     #[inline]
-    pub(super) fn accumulate_i32_slice_32(&self, feats: &[u64], scores: &mut [i32; 32]) {
+    pub(crate) fn accumulate_i32_slice_32(&self, feats: &[u64], scores: &mut [i32; 32]) {
         debug_assert_eq!(self.header.quant_type, QuantType::I16Linear);
         let Some(idx) = self.index else {
             return;
@@ -1241,6 +1267,26 @@ impl QuantizedModel {
     pub fn skor(&self, features: &[u64]) -> f32 {
         self.as_reader().score(features)
     }
+
+    #[cfg(feature = "ud")]
+    #[inline]
+    pub(crate) fn sum_quantized_i16(&self, keys: &[u64]) -> i32 {
+        match self.as_reader().radix_index() {
+            Some(idx) => idx.sum_quantized(keys),
+            None => 0,
+        }
+    }
+
+    #[cfg(feature = "ud")]
+    #[inline]
+    pub(crate) fn model_signature(&self) -> u64 {
+        let h = self.header;
+        (u64::from(h.crc32) << 32)
+            ^ u64::from(h.entry_count)
+            ^ u64::from(h.scale.to_bits()).rotate_left(13)
+            ^ h.schema_hash.rotate_left(7)
+            ^ (u64::from(h.quant_type as u8) << 56)
+    }
 }
 
 /// Owned or `'static`-backed zero-copy grouped `Upos` `KKM1` model (`Clone + Send + Sync`).
@@ -1374,6 +1420,18 @@ impl QuantizedUposModel {
     pub const fn subheader(&self) -> Kkm1UposSubheader {
         self.subheader
     }
+
+    #[cfg(feature = "ud")]
+    #[inline]
+    pub(crate) fn model_signature(&self) -> u64 {
+        let h = self.header;
+        (u64::from(h.crc32) << 32)
+            ^ u64::from(h.entry_count)
+            ^ u64::from(self.subheader.posting_count).rotate_left(21)
+            ^ u64::from(h.scale.to_bits()).rotate_left(13)
+            ^ h.schema_hash.rotate_left(7)
+            ^ (u64::from(h.quant_type as u8) << 56)
+    }
 }
 
 /// Shareable scalar model source (`Static` embedded or `Owned` custom validated `KKM1`).
@@ -1452,7 +1510,7 @@ mod tests {
         let secim =
             Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
                 .expect("validate secim.kkm1");
-        assert_eq!(secim.header().entry_count, 165_529);
+        assert_eq!(secim.header().entry_count, 166_125);
         assert_eq!(secim.header().quant_type, QuantType::I16Linear);
 
         // Schema mismatch (including legacy V2Full schema hash with valid CRC-32) and model kind mismatch rejected.
@@ -1487,13 +1545,13 @@ mod tests {
         let lemma_bytes = std::fs::read(data_dir.join("lemma.kkm1")).expect("read lemma.kkm1");
         let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
             .expect("validate lemma.kkm1");
-        assert_eq!(lemma.header().entry_count, 60_836);
+        assert_eq!(lemma.header().entry_count, 60_695);
 
         let upos_bytes = std::fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
         let upos =
             Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
-        assert_eq!(upos.header().entry_count, 112_055);
-        assert_eq!(upos.subheader().posting_count, 411_323);
+        assert_eq!(upos.header().entry_count, 53_603);
+        assert_eq!(upos.subheader().posting_count, 99_322);
         assert_eq!(upos.subheader().num_tags, 17);
 
         // 32-bit overflow craft on UPOS entry_count = u32::MAX with recomputed CRC-32.

@@ -139,8 +139,8 @@ mod tests {
         assert_eq!(model.header().quant_type, QuantType::I16Linear);
         assert_eq!(model.header().schema_hash, ANALYSIS_SCHEMA_HASH);
         #[cfg(not(feature = "slim"))]
-        assert_eq!(model.header().entry_count, 165_529);
+        assert_eq!(model.header().entry_count, 166_125);
         #[cfg(feature = "slim")]
-        assert_eq!(model.header().entry_count, 61_557);
+        assert_eq!(model.header().entry_count, 61_581);
     }
 }

@@ -71,9 +71,10 @@ pub const LEMMA_SCHEMA_HASH: u64 =
 pub const UPOS_SCHEMA_HASH_V1: u64 =
     fnv1a_64(b"kokek:kkm1:upos:v1|fx=517cc1b727220a95|pos=1..19|upos=17|tpl=100..163");
 
-/// Canonical `schema_hash` for `upos.kkm1` (`model_kind = 3`, Upos v2).
-pub const UPOS_SCHEMA_HASH: u64 =
-    fnv1a_64(b"kokek:kkm1:upos:v2|fx=517cc1b727220a95|pos=1..19|upos=17|pool=3|tpl=100..246");
+/// Canonical `schema_hash` for `upos.kkm1` (`model_kind = 3`, Upos v2 compact: 53 static + 40 context).
+pub const UPOS_SCHEMA_HASH: u64 = fnv1a_64(
+    b"kokek:kkm1:upos:v2c|fx=517cc1b727220a95|pos=1..19|upos=17|pool=3|stat=53|ctx=40|tpl=100..246",
+);
 
 /// Streaming FIPS 180-4 SHA-256 implementation (pure safe Rust, zero dependencies).
 #[derive(Clone)]

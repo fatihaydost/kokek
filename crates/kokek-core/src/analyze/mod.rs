@@ -226,6 +226,19 @@ impl Analyzer {
             .lookup_or_compute_arc(key, word, || analyze_uncached::<ExactPolicy>(lex, word))
     }
 
+    #[cfg(feature = "ud")]
+    #[inline]
+    pub(crate) fn analyze_strict_shared_with_hit(&self, word: &str) -> (Arc<Vec<Analysis>>, bool) {
+        if word.len() > AZAMI_KELIME_BAYT {
+            return (Arc::new(Vec::new()), false);
+        }
+        let lex = self.lexicon_view();
+        let key = self.cache_key(AnalysisMode::Strict);
+        self.cache.lookup_or_compute_arc_with_hit(key, word, || {
+            analyze_uncached::<ExactPolicy>(lex, word)
+        })
+    }
+
     /// Exact orthographic analysis ignoring `self.mode`.
     pub(crate) fn analyze_strict(&self, word: &str) -> Vec<Analysis> {
         if word.len() > AZAMI_KELIME_BAYT {
@@ -596,6 +609,20 @@ impl Analyzer {
 
     #[cfg(feature = "ud")]
     pub(crate) fn disambiguate_full_strict(&self, words: &[&str]) -> Vec<Reading> {
+        if let Some(tl_cap) = self.cache.thread_local_cap() {
+            let key = self.cache_key(AnalysisMode::Strict);
+            return crate::ud::upos::cumle_tam_sec_pos_koru_cached(
+                words,
+                key.base_lexicon_id,
+                key.overlay_version,
+                tl_cap,
+                self.lexicon_view(),
+                self.analysis_model.as_model(),
+                self.lemma_model.as_model(),
+                self.upos_model.as_model(),
+                |w| self.analyze_strict_shared_with_hit(w),
+            );
+        }
         let adaylar: Vec<Vec<Analysis>> = words.iter().map(|w| self.analyze_strict(w)).collect();
         crate::ud::upos::cumle_tam_sec_pos_koru(
             words,
@@ -1186,9 +1213,9 @@ mod testler {
         // Embedded model initializes cleanly via fallible loader.
         let embedded = crate::disambig::try_embedded_secim().unwrap();
         #[cfg(feature = "slim")]
-        assert_eq!(embedded.header().entry_count, 61_557);
+        assert_eq!(embedded.header().entry_count, 61_581);
         #[cfg(not(feature = "slim"))]
-        assert_eq!(embedded.header().entry_count, 165_529);
+        assert_eq!(embedded.header().entry_count, 166_125);
 
         // TruncatedData
         assert!(matches!(
@@ -1308,14 +1335,14 @@ mod testler {
                 .unwrap()
                 .header()
                 .entry_count,
-            60_836
+            60_695
         );
         assert_eq!(
             crate::ud::upos::try_embedded_upos()
                 .unwrap()
                 .header()
                 .entry_count,
-            112_055
+            53_603
         );
 
         // Swapped model kinds rejected with typed ModelKindMismatch.

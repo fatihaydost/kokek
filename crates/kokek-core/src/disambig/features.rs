@@ -106,7 +106,10 @@ fn son_ek(a: &Analysis) -> u64 {
 }
 
 #[inline]
-pub(super) fn son_harfler(s: &str, n: usize) -> &str {
+pub(crate) fn son_harfler(s: &str, n: usize) -> &str {
+    if s.is_ascii() {
+        return &s[s.len().saturating_sub(n)..];
+    }
     let k = s
         .char_indices()
         .rev()
@@ -816,14 +819,70 @@ impl<'a> LemmaKonumBaglami<'a> {
             pt_st,
             pt_hal,
             kucuk_chars,
-            duz: c.duz[i].as_str(),
+            duz: c.duz_at(i).unwrap_or(""),
         }
+    }
+
+    #[cfg(feature = "ud")]
+    #[inline(always)]
+    pub(super) fn context_keys_t(&self, t: u64) -> [u64; 5] {
+        [
+            h(12, &[self.buyuk, self.ilk, t]),
+            h(14, &[self.p, t]),
+            h(17, &[self.n, t]),
+            h(19, &[self.pt, t]),
+            h(76, &[t, self.nt_st, self.nt_tamlanan]),
+        ]
+    }
+
+    #[cfg(feature = "ud")]
+    #[inline(always)]
+    pub(super) fn context_keys_r(&self, r: u64) -> [u64; 5] {
+        [
+            h(15, &[self.p, r]),
+            h(21, &[self.pr, r]),
+            h(75, &[r, self.nt_st]),
+            h(82, &[r, self.n]),
+            h(83, &[r, self.p]),
+        ]
+    }
+
+    #[cfg(feature = "ud")]
+    #[inline(always)]
+    pub(super) fn context_keys_tson(&self, t: u64, son: u64) -> [u64; 3] {
+        [
+            h(16, &[self.p2, t, son]),
+            h(18, &[self.n3, t, son]),
+            h(20, &[self.pt, self.pson, t, son]),
+        ]
+    }
+
+    #[cfg(feature = "ud")]
+    #[inline(always)]
+    pub(super) fn context_keys_k(&self, k: u64) -> [u64; 7] {
+        [
+            h(38, &[k, self.nt_st]),
+            h(39, &[k, self.pt_st]),
+            h(40, &[k, self.pson]),
+            h(41, &[k, self.p]),
+            h(42, &[k, self.n]),
+            h(77, &[k, self.w, self.nt_edilgen]),
+            h(78, &[k, self.w, self.pt_hal]),
+        ]
     }
 }
 
 /// Tek ters geçişte `root` için `(son_2_hash, son_3_hash, char_len)` döndürür.
 #[inline]
 fn kok_son23_ve_uz(s: &str) -> (u64, u64, usize) {
+    if s.is_ascii() {
+        let n = s.len();
+        return (
+            fx(&s[n.saturating_sub(2)..]),
+            fx(&s[n.saturating_sub(3)..]),
+            n,
+        );
+    }
     let mut b2 = 0usize;
     let mut b3 = 0usize;
     let mut seen = 0usize;
@@ -836,6 +895,127 @@ fn kok_son23_ve_uz(s: &str) -> (u64, u64, usize) {
         }
     }
     (fx(&s[b2..]), fx(&s[b3..]), seen)
+}
+
+/// Bir kelimenin tek bir Havuz-3 lemma adayı için bağlamdan tamamen bağımsız 35 `lemma.kkm1`
+/// öznitelik anahtarını ve `(t, r, son, k)` özetini döndürür (`ozellikler_lemma` ile bit-birebir).
+#[cfg(feature = "ud")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lemma_static_keys(
+    parca: [u64; 4],
+    bt: u64,
+    kucuk_chars: usize,
+    duz: &str,
+    a: &Analysis,
+    kesilen: u64,
+    derin_tur: u64,
+    kesilen_say: u64,
+    kesilen_sinif: u64,
+    sozlukte_bu_tur: bool,
+) -> ([u64; 35], u8, u64, u64, u8) {
+    use MorphemeId::*;
+    let [w, w2, w3, w4] = parca;
+    let t = tur_no(a.pos);
+    let r = fx(&a.root);
+    let mut dizi = 0u64;
+    let mut st_aday = a.pos;
+    let mut st_der = a.pos;
+    let mut kalan_sinif = 0u8;
+    let mut onceki_id = Zero;
+    for e in &a.morphemes {
+        let id = e.id;
+        dizi = (dizi.rotate_left(5) ^ id.fx_hash()).wrapping_mul(CARPAN);
+        st_der = derived_pos_step(st_der, id);
+        kalan_sinif |= ek_sinifi_id(id);
+        match id {
+            Become | Acquire | Caus | Pass | Able | Unable | EverSince | Repeat | Almost
+            | Hastily | Stay | Start => st_aday = Pos::Verb,
+            Inf1 | Inf2 | Inf3 | ActOf | NotState | Ness | Dim | Agt => st_aday = Pos::Noun,
+            With | Without | FitFor | JustLike | Related | PastPart | FutPart | NarrPart
+            | AorPart | PresPart | FeelLike => st_aday = Pos::Adjective,
+            Rel => {
+                st_aday = if onceki_id == Gen && !matches!(a.pos, Pos::Pronoun(_)) {
+                    Pos::Pronoun(PronounKind::Other)
+                } else {
+                    Pos::Adjective
+                };
+            }
+            Ly
+            | While
+            | When
+            | SinceDoingSo
+            | ByDoingSo
+            | Adamantly
+            | AfterDoingSo
+            | WithoutBeingAbleToHaveDoneSo
+            | AsLongAs
+            | WithoutHavingDoneSo => st_aday = Pos::Adverb,
+            AsIf => {
+                if st_aday != Pos::Adjective {
+                    st_aday = Pos::Adverb;
+                }
+            }
+            A3pl if st_aday != Pos::Verb => {
+                if matches!(st_aday, Pos::Adjective | Pos::Numeral | Pos::Postposition) {
+                    st_aday = Pos::Noun;
+                }
+            }
+            Acc | Dat | Loc | Abl | Gen | Ins | Equ => {
+                if matches!(st_aday, Pos::Adjective | Pos::Numeral | Pos::Postposition) {
+                    st_aday = Pos::Noun;
+                }
+            }
+            _ => {}
+        }
+        onceki_id = id;
+    }
+    let st_a = tur_no(st_aday);
+    let st = tur_no(st_der);
+    let ek_say = a.morphemes.len().min(6) as u64;
+    let ilk_ek = a.morphemes.first().map_or(EKSIZ, |e| e.id.fx_hash());
+    let son = a.morphemes.last().map_or(EKSIZ, |e| e.id.fx_hash());
+    let k = aday_turu(duz, a, sozlukte_bu_tur);
+    let kalan_sinif = u64::from(kalan_sinif);
+    let (rk2, rk3, root_chars) = kok_son23_ve_uz(&a.root);
+    let uz = kucuk_chars.saturating_sub(root_chars).min(8) as u64;
+    let keys = [
+        h(1, &[t]),
+        h(2, &[r]),
+        h(3, &[r, t]),
+        h(4, &[dizi]),
+        h(5, &[t, dizi]),
+        h(6, &[son]),
+        h(7, &[t, son]),
+        h(8, &[t, ek_say]),
+        h(9, &[w, r]),
+        h(10, &[w, r, t]),
+        h(11, &[w, t, st_a]),
+        h(13, &[w3, t, son]),
+        h(31, &[k]),
+        h(32, &[k, t]),
+        h(33, &[k, son]),
+        h(34, &[k, uz]),
+        h(35, &[k, r]),
+        h(36, &[k, w]),
+        h(37, &[k, bt]),
+        h(43, &[k, w2]),
+        h(44, &[k, w4, t]),
+        h(45, &[k, ilk_ek]),
+        h(46, &[k, st, ilk_ek]),
+        h(47, &[k, rk2, ilk_ek]),
+        h(48, &[k, rk3, t]),
+        h(49, &[w, t, dizi]),
+        h(70, &[k, kesilen]),
+        h(71, &[k, kesilen, ilk_ek]),
+        h(72, &[k, derin_tur, t, kesilen]),
+        h(73, &[k, kesilen_say, t, st]),
+        h(74, &[r, kesilen, ilk_ek]),
+        h(79, &[k, rk2, kesilen]),
+        h(80, &[k, kesilen_sinif, kalan_sinif]),
+        h(81, &[t, kesilen_sinif, kalan_sinif]),
+        h(84, &[k, u64::from(sozlukte_bu_tur), kesilen, ilk_ek]),
+    ];
+    (keys, t as u8, r, son, k as u8)
 }
 
 /// `ozellikler_lemma` ile 100% bit-birebir, sıfır yığın ayırmalı ve sıfır dize karmalı sıcak yol.
@@ -1058,7 +1238,7 @@ pub const UPOS: [&str; 17] = [
 ];
 
 /// Kelimenin biçimi: rakam, noktalama, büyük harf, kesme işareti ve küçük harf.
-pub(super) fn sekil(w: &str) -> u64 {
+pub(crate) fn sekil(w: &str) -> u64 {
     let ic = w.trim_start_matches(['"', '\'', '“', '‘', '«', '(', '[']);
     let bak = if ic.chars().any(char::is_alphanumeric) {
         ic
@@ -1416,7 +1596,9 @@ pub fn compact_ud_feats(a: &Analysis) -> u32 {
 
 /// Single-pass `MorphemeId` extraction of all UPOS morphological signals for one `Analysis`.
 #[inline]
-fn upos_analiz_tam_hizli(a: &Analysis) -> (u8, u8, u8, u8, u8, u8, u64, u64, u64, u64, u64, u32) {
+pub(crate) fn upos_analiz_tam_hizli(
+    a: &Analysis,
+) -> (u8, u8, u8, u8, u8, u8, u64, u64, u64, u64, u64, u32) {
     use MorphemeId::*;
     let kt = tur_no(a.pos) as u8;
     let mut cur_pos = a.pos;
@@ -1486,7 +1668,7 @@ fn upos_analiz_tam_hizli(a: &Analysis) -> (u8, u8, u8, u8, u8, u8, u64, u64, u64
 /// Noktalama / sembol alt sınıfı (`0`: normal kelime, `1`: cümle sonu `.!?`, `2`: ayraç `,;:`,
 /// `3`: tırnak/parantez, `4`: tire, `5`: sembol `%$€+=/*@#&`, `6`: diğer noktalama).
 #[inline]
-fn noktalama_sinifi(w: &str) -> u8 {
+pub(crate) fn noktalama_sinifi(w: &str) -> u8 {
     let mut chars = w.chars();
     let Some(first) = chars.next() else {
         return 0;
@@ -1513,40 +1695,46 @@ fn noktalama_sinifi(w: &str) -> u8 {
 /// Precomputed per-token morphological summary shared across the `i-2..=i+2` window in `UposModel` v2.
 #[derive(Clone, Copy, Default)]
 pub struct UposTokenInfo {
-    pub(super) kt: u8,
-    pub(super) kst: u8,
-    pub(super) udt: u8,
-    pub(super) fiilimsi: u8,
-    pub(super) cekim: u8,
-    pub(super) ks: u8,
-    pub(super) bi: u8,
-    pub(super) punct_cls: u8,
-    pub(super) propn_tier: u8,
-    pub(super) lt: u8,
-    pub(super) lst: u8,
-    pub(super) ludt: u8,
-    pub(super) l_same_root: u8,
-    pub(super) ud_feats: u32,
-    pub(super) l_ud_feats: u32,
-    pub(super) sozluk_mask: u32,
-    pub(super) kok_sozluk_mask: u32,
-    pub(super) son_yapim: u64,
-    pub(super) kson: u64,
-    pub(super) kson2: u64,
-    pub(super) kr: u64,
-    pub(super) kd: u64,
-    pub(super) lr: u64,
-    pub(super) lson: u64,
+    pub(crate) kt: u8,
+    pub(crate) kst: u8,
+    pub(crate) udt: u8,
+    pub(crate) fiilimsi: u8,
+    pub(crate) cekim: u8,
+    pub(crate) ks: u8,
+    pub(crate) bi: u8,
+    pub(crate) punct_cls: u8,
+    pub(crate) propn_tier: u8,
+    pub(crate) lt: u8,
+    pub(crate) lst: u8,
+    pub(crate) ludt: u8,
+    pub(crate) l_same_root: u8,
+    pub(crate) ud_feats: u32,
+    pub(crate) l_ud_feats: u32,
+    pub(crate) sozluk_mask: u32,
+    pub(crate) kok_sozluk_mask: u32,
+    pub(crate) son_yapim: u64,
+    pub(crate) kson: u64,
+    pub(crate) kson2: u64,
+    pub(crate) kr: u64,
+    pub(crate) kd: u64,
+    pub(crate) lr: u64,
+    pub(crate) lson: u64,
 }
 
 /// Sentence-level precomputed UPOS v2 token summaries (computed once per sentence in `O(N)` with
 /// zero repeated morpheme scans or surface shape walks).
 #[derive(Clone, Default)]
 pub struct UposCumleOzeti {
-    pub(super) tokens: Vec<UposTokenInfo>,
+    pub(crate) tokens: Vec<UposTokenInfo>,
 }
 
 impl UposCumleOzeti {
+    #[cfg(feature = "ud")]
+    #[inline]
+    pub(crate) fn from_tokens(tokens: Vec<UposTokenInfo>) -> Self {
+        Self { tokens }
+    }
+
     /// Builds `UposCumleOzeti` from arbitrary token accessor closures (zero `Analysis` cloning).
     pub(crate) fn from_fn<'a>(
         c: &Cumle<'_>,
@@ -1567,7 +1755,7 @@ impl UposCumleOzeti {
                 0
             };
             let sozluk_mask = c.sozluk_turleri.get(i).copied().unwrap_or(0);
-            let duz_opt = c.duz.get(i).map(String::as_str);
+            let duz_opt = c.duz_at(i);
             let buyuk_i = c.buyuk.get(i).copied().unwrap_or(false);
 
             let kok = kok_at(i);
@@ -1742,9 +1930,9 @@ pub(super) fn upos_konum_ozeti_v2(c: &Cumle, oz: &UposCumleOzeti, i: usize) -> U
     }
 }
 
-/// Sıfır yığın ayırmalı sabit kapasiteli UPOS v2 emisyon özellik tamponu (119 üst sınır ≤ 128).
+/// Sıfır yığın ayırmalı sabit kapasiteli UPOS v2 emisyon/geçiş özellik tamponu (119 + 8 + 2 ≤ 136).
 pub(super) struct UposEmitBuf {
-    buf: [u64; 128],
+    buf: [u64; 136],
     len: usize,
 }
 
@@ -1752,7 +1940,7 @@ impl UposEmitBuf {
     #[inline(always)]
     pub(super) const fn new() -> Self {
         Self {
-            buf: [0u64; 128],
+            buf: [0u64; 136],
             len: 0,
         }
     }
@@ -1761,32 +1949,33 @@ impl UposEmitBuf {
     pub(super) fn as_slice(&self) -> &[u64] {
         &self.buf[..self.len]
     }
+
+    #[inline(always)]
+    pub(super) fn extend_from_slice(&mut self, xs: &[u64]) {
+        let end = self.len + xs.len();
+        if end <= self.buf.len() {
+            self.buf[self.len..end].copy_from_slice(xs);
+            self.len = end;
+        }
+    }
 }
 
-/// Emisyon v2 özelliklerini sıfır yığın ayırmalı yığın tamponuna (`UposEmitBuf`) yazar ve
-/// geçişler için konum özetini döndürür.
-pub(super) fn upos_emisyon_v2_stack(
-    c: &Cumle,
-    oz: &UposCumleOzeti,
-    i: usize,
-    out: &mut UposEmitBuf,
-) -> UposKonumOzeti {
-    let n_len = oz.tokens.len();
-    let t = &oz.tokens[i];
-    let [w, w2, w3, w4] = c.parca[i];
+/// Konum ve komşulardan tamamen bağımsız 53 durağan UPOS v2 emisyon özniteliği.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn upos_emisyon_v2_static_keys(
+    parca: [u64; 4],
+    w5: u64,
+    ham_m: u64,
+    uz: u64,
+    t: &UposTokenInfo,
+) -> [u64; 53] {
+    let [w, w2, w3, w4] = parca;
     let bi = u64::from(t.bi);
-    let ham_m = c.turler.get(i).copied().unwrap_or(0);
     let m_st = ham_m & 0xfffff;
     let m_ud = (ham_m >> 20) & 0xfffff;
     let m_sozluk = (ham_m >> 41) & 1;
     let m_ozel = (ham_m >> 50) & 1;
-    let ilk = u64::from(i == 0);
-    let uz = c
-        .char_len
-        .get(i)
-        .copied()
-        .map_or_else(|| c.kucuk[i].chars().count(), usize::from)
-        .min(12) as u64;
 
     let kt = u64::from(t.kt);
     let kst = u64::from(t.kst);
@@ -1819,6 +2008,102 @@ pub(super) fn upos_emisyon_v2_stack(
 
     let sm = u64::from(t.sozluk_mask);
     let ksm = u64::from(t.kok_sozluk_mask);
+
+    [
+        // Core v1 static (28)
+        h(100, &[]),
+        h(101, &[w]),
+        h(102, &[w2]),
+        h(103, &[w3]),
+        h(104, &[w4]),
+        h(105, &[bi]),
+        h(107, &[uz]),
+        h(108, &[m_st]),
+        h(109, &[kt]),
+        h(110, &[kson]),
+        h(111, &[kr]),
+        h(112, &[kd]),
+        h(113, &[ks, kst]),
+        h(114, &[kt, kst, son_yapim]),
+        h(115, &[m_st, kson]),
+        h(116, &[m_st, w3]),
+        h(132, &[kst]),
+        h(133, &[kst, kson]),
+        h(136, &[kst, w3]),
+        h(139, &[m_ud]),
+        h(140, &[udt]),
+        h(141, &[udt, son_yapim, cekim]),
+        h(142, &[udt, m_sozluk, son_yapim]),
+        h(143, &[fiilimsi, m_sozluk, cekim]),
+        h(144, &[kst, cekim, kson]),
+        h(154, &[m_ozel, kson]),
+        h(156, &[kt, kson]),
+        h(159, &[kr, kst, son_yapim, cekim]),
+        // Family A static (10)
+        h(164, &[lst]),
+        h(165, &[lt, lst, ludt]),
+        h(166, &[kst, lst]),
+        h(167, &[udt, ludt, l_same_root]),
+        h(168, &[lr]),
+        h(169, &[lr, lst]),
+        h(170, &[lst, lson]),
+        h(171, &[w, lst]),
+        h(235, &[kt, lt, kst, lst, l_same_root]),
+        h(236, &[fiilimsi, m_sozluk, l_same_root, case_id]),
+        // Family B static (12)
+        h(173, &[uf]),
+        h(174, &[kst, uf]),
+        h(175, &[lst, luf]),
+        h(176, &[case_id, vf, tense, pol]),
+        h(177, &[pron, numt, abbr, bi]),
+        h(178, &[w, case_id, vf]),
+        h(179, &[kr, vf, case_id]),
+        h(220, &[kson2]),
+        h(221, &[kst, kson2]),
+        h(244, &[w5]),
+        h(245, &[kst, w5]),
+        h(246, &[kst, kd]),
+        // Family D static (3)
+        h(199, &[sm]),
+        h(200, &[sm, kst, lst]),
+        h(202, &[ksm, kst, uf]),
+    ]
+}
+
+/// Bağlama/komşuya bağımlı 40 (`10×4` tam boru hattı bloğu) UPOS v2 emisyon özniteliğini `out`
+/// tamponunun `start` ofsetinden başlayarak yazar ve geçişler için konum özetini döndürür.
+fn upos_emisyon_v2_context_at(
+    c: &Cumle,
+    oz: &UposCumleOzeti,
+    i: usize,
+    start: usize,
+    out: &mut UposEmitBuf,
+) -> UposKonumOzeti {
+    let n_len = oz.tokens.len();
+    let t = &oz.tokens[i];
+    let [w, _, w3, _] = c.parca[i];
+    let bi = u64::from(t.bi);
+    let ham_m = c.turler.get(i).copied().unwrap_or(0);
+    let m_st = ham_m & 0xfffff;
+    let m_sozluk = (ham_m >> 41) & 1;
+    let ilk = u64::from(i == 0);
+
+    let kt = u64::from(t.kt);
+    let kst = u64::from(t.kst);
+    let udt = u64::from(t.udt);
+    let fiilimsi = u64::from(t.fiilimsi);
+    let cekim = u64::from(t.cekim);
+    let kson = t.kson;
+    let kr = t.kr;
+
+    let lst = u64::from(t.lst);
+    let l_same_root = u64::from(t.l_same_root);
+
+    let uf = u64::from(t.ud_feats);
+    let case_id = uf & 0xF;
+    let vf = (uf >> 4) & 0x7;
+
+    let sm = u64::from(t.sozluk_mask);
     let propn_tier = u64::from(t.propn_tier);
     let has_common_pos =
         u64::from(((t.sozluk_mask | t.kok_sozluk_mask) & !((1 << 2) | (1 << 3))) != 0);
@@ -1832,30 +2117,13 @@ pub(super) fn upos_emisyon_v2_stack(
     };
 
     // Neighbor i-1
-    let (
-        p,
-        p3,
-        pm_st,
-        pm_ud,
-        pm_hal,
-        p1_kst,
-        p1_udt,
-        p1_lst,
-        p1_case,
-        p1_vf,
-        p1_bi,
-        p1_cap,
-        p1_punct,
-        p1_kson,
-    ) = i.checked_sub(1).map_or(
-        (BAS, BAS, BAS, BAS, 0, BAS, BAS, BAS, 0, 0, BAS, 0, 0, BAS),
-        |j| {
+    let (p, pm_ud, pm_hal, p1_kst, p1_udt, p1_lst, p1_case, p1_vf, p1_cap, p1_punct, p1_kson) = i
+        .checked_sub(1)
+        .map_or((BAS, BAS, 0, BAS, BAS, BAS, 0, 0, 0, 0, BAS), |j| {
             let x = c.turler.get(j).copied().unwrap_or(0);
             let pt = &oz.tokens[j];
             (
                 c.parca[j][0],
-                c.parca[j][2],
-                x & 0xfffff,
                 (x >> 20) & 0xfffff,
                 (x >> 43) & 0x7f,
                 u64::from(pt.kst),
@@ -1863,34 +2131,25 @@ pub(super) fn upos_emisyon_v2_stack(
                 u64::from(pt.lst),
                 u64::from(pt.ud_feats & 0xF),
                 u64::from((pt.ud_feats >> 4) & 0x7),
-                u64::from(pt.bi),
                 bi_buyuk_harf_mi(pt.bi),
                 u64::from(pt.punct_cls),
                 pt.kson,
             )
-        },
-    );
+        });
 
     // Neighbor i-2
-    let (p2_kst, p2_case, p2_cap) = i.checked_sub(2).map_or((BAS, 0, 0), |j| {
+    let (p2_kst, p2_cap) = i.checked_sub(2).map_or((BAS, 0), |j| {
         let pt = &oz.tokens[j];
-        (
-            u64::from(pt.kst),
-            u64::from(pt.ud_feats & 0xF),
-            bi_buyuk_harf_mi(pt.bi),
-        )
+        (u64::from(pt.kst), bi_buyuk_harf_mi(pt.bi))
     });
 
     // Neighbor i+1
     let (
         n,
-        n3,
-        nbi,
         n1_cap,
         nm_st,
         nm_ud,
         nm_tamlanan,
-        nm_edilgen,
         n1_kst,
         n1_udt,
         n1_lst,
@@ -1899,19 +2158,15 @@ pub(super) fn upos_emisyon_v2_stack(
         n1_cekim,
         n1_punct,
         n1_kson,
-        n1_propn_tier,
     ) = if i + 1 < n_len {
         let y = c.turler.get(i + 1).copied().unwrap_or(0);
         let nt = &oz.tokens[i + 1];
         (
             c.parca[i + 1][0],
-            c.parca[i + 1][2],
-            u64::from(nt.bi),
             bi_buyuk_harf_mi(nt.bi),
             y & 0xfffff,
             (y >> 20) & 0xfffff,
             (y >> 42) & 1,
-            (y >> 40) & 1,
             u64::from(nt.kst),
             u64::from(nt.udt),
             u64::from(nt.lst),
@@ -1920,167 +2175,73 @@ pub(super) fn upos_emisyon_v2_stack(
             u64::from(nt.cekim),
             u64::from(nt.punct_cls),
             nt.kson,
-            u64::from(nt.propn_tier),
         )
     } else {
-        (
-            SON, SON, SON, 0, SON, SON, 0, 0, SON, SON, SON, 0, 0, 0, 0, SON, 0,
-        )
+        (SON, 0, SON, SON, 0, SON, SON, SON, 0, 0, 0, 0, SON)
     };
 
     // Neighbor i+2
-    let (n2_kst, n2_udt, n2_vf, n2_cap) = if i + 2 < n_len {
+    let (n2_kst, n2_cap) = if i + 2 < n_len {
         let nt = &oz.tokens[i + 2];
-        (
-            u64::from(nt.kst),
-            u64::from(nt.udt),
-            u64::from((nt.ud_feats >> 4) & 0x7),
-            bi_buyuk_harf_mi(nt.bi),
-        )
+        (u64::from(nt.kst), bi_buyuk_harf_mi(nt.bi))
     } else {
-        (SON, SON, 0, 0)
+        (SON, 0)
     };
 
     let cap = bi_buyuk_harf_mi(t.bi);
     let apo = bi_kesmeli_mi(t.bi);
     let cap_win5 = (p2_cap << 4) | (p1_cap << 3) | (cap << 2) | (n1_cap << 1) | n2_cap;
     let son_mu = u64::from(i + 1 >= n_len || n1_punct == 1);
-    let dist_end = (n_len.saturating_sub(1 + i)).min(3) as u64;
-    let w5 = fx(son_harfler(&c.kucuk[i], 5));
 
-    let base = [
-        // Core v1 templates (100..=159, excluding g1/g2)
-        h(100, &[]),
-        h(101, &[w]),
-        h(102, &[w2]),
-        h(103, &[w3]),
-        h(104, &[w4]),
-        h(105, &[bi]),
+    let ctx = [
+        // Lexical & BOS/Shape (12)
         h(106, &[bi, ilk]),
-        h(107, &[uz]),
-        h(108, &[m_st]),
-        h(109, &[kt]),
-        h(110, &[kson]),
-        h(111, &[kr]),
-        h(112, &[kd]),
-        h(113, &[ks, kst]),
-        h(114, &[kt, kst, son_yapim]),
-        h(115, &[m_st, kson]),
-        h(116, &[m_st, w3]),
         h(117, &[p]),
-        h(118, &[p3]),
-        h(119, &[pm_st]),
         h(120, &[n]),
-        h(121, &[n3]),
-        h(122, &[nm_st]),
-        h(129, &[m_st, nm_st]),
         h(130, &[w, n]),
         h(131, &[p, w]),
-        h(132, &[kst]),
-        h(133, &[kst, kson]),
-        h(135, &[kst, nm_st]),
-        h(136, &[kst, w3]),
-        h(137, &[kst, pm_st]),
         h(138, &[bi, ilk, kt, kst]),
-        h(139, &[m_ud]),
-        h(140, &[udt]),
-        h(141, &[udt, son_yapim, cekim]),
-        h(142, &[udt, m_sozluk, son_yapim]),
-        h(143, &[fiilimsi, m_sozluk, cekim]),
-        h(144, &[kst, cekim, kson]),
+        h(152, &[bi, ilk, udt, m_sozluk]),
+        h(172, &[bi, ilk, lst, l_same_root]),
+        h(187, &[w, n1_kst, n1_vf]),
+        h(188, &[p1_kst, w]),
+        h(216, &[kr, n1_udt]),
+        h(217, &[p1_udt, kr]),
+        // Morph/UD Bigrams & Trigrams (14)
         h(146, &[udt, nm_ud]),
         h(147, &[pm_ud, udt]),
-        h(148, &[fiilimsi, kson, nm_ud]),
-        h(150, &[kst, pm_hal]),
-        h(151, &[udt, nm_st, nm_tamlanan]),
-        h(152, &[bi, ilk, udt, m_sozluk]),
-        h(153, &[bi, ilk, m_ozel, m_st]),
-        h(154, &[m_ozel, kson]),
-        h(155, &[udt, nm_edilgen]),
-        h(156, &[kt, kson]),
-        h(158, &[bi, ilk, nbi]),
-        h(159, &[kr, kst, son_yapim, cekim]),
-        // Family A: Chosen Pool-3 Lemma & lexicalization signals
-        h(164, &[lst]),
-        h(165, &[lt, lst, ludt]),
-        h(166, &[kst, lst]),
-        h(167, &[udt, ludt, l_same_root]),
-        h(168, &[lr]),
-        h(169, &[lr, lst]),
-        h(170, &[lst, lson]),
-        h(171, &[w, lst]),
-        h(172, &[bi, ilk, lst, l_same_root]),
-        h(235, &[kt, lt, kst, lst, l_same_root]),
-        h(236, &[fiilimsi, m_sozluk, l_same_root, case_id]),
-        // Family B: Compact bitpacked UdFeats, 2-morpheme ending & 5-char suffix
-        h(173, &[uf]),
-        h(174, &[kst, uf]),
-        h(175, &[lst, luf]),
-        h(176, &[case_id, vf, tense, pol]),
-        h(177, &[pron, numt, abbr, bi]),
-        h(178, &[w, case_id, vf]),
-        h(179, &[kr, vf, case_id]),
-        h(220, &[kson2]),
-        h(221, &[kst, kson2]),
-        h(244, &[w5]),
-        h(245, &[kst, w5]),
-        h(246, &[kst, kd]),
-        // Family C: i-2..=i+2 morphological, SOV clause & izafet window
         h(180, &[p1_kst, kst]),
         h(181, &[kst, n1_kst]),
         h(182, &[p1_kst, kst, n1_kst]),
         h(183, &[p1_lst, lst, n1_lst]),
-        h(185, &[p1_case, p1_vf, kst]),
-        h(186, &[kst, n1_case, n1_vf]),
-        h(187, &[w, n1_kst, n1_vf]),
-        h(188, &[p1_kst, w]),
         h(190, &[p2_kst, p1_kst, kst]),
         h(191, &[kst, n1_kst, n2_kst]),
-        h(196, &[p1_bi, bi, ilk, nbi, son_mu]),
-        h(197, &[p2_case, p1_kst, kst]),
-        h(198, &[kst, nbi, n2_vf]),
         h(209, &[p1_udt, udt, n1_udt]),
-        h(210, &[kst, udt, n1_udt, n2_udt]),
-        h(211, &[kst, cekim, n1_kst, n1_cekim]),
-        h(212, &[fiilimsi, case_id, l_same_root, n1_udt]),
-        h(213, &[yuklem_konum, kst, udt, vf]),
-        h(214, &[p1_punct, punct_cls, n1_punct, kst]),
-        h(215, &[w, p1_case, n1_udt]),
-        h(216, &[kr, n1_udt]),
-        h(217, &[p1_udt, kr]),
         h(223, &[p, udt]),
         h(225, &[udt, n]),
         h(229, &[p1_kson, kst]),
         h(230, &[kst, n1_kson]),
-        h(237, &[udt, cekim, n1_udt, n1_vf]),
-        h(238, &[sm, cekim, n1_udt, n1_cekim]),
+        h(214, &[p1_punct, punct_cls, n1_punct, kst]),
+        // Case / VerbForm / Izafet / Participle / SOV (8)
+        h(148, &[fiilimsi, kson, nm_ud]),
+        h(150, &[kst, pm_hal]),
+        h(151, &[udt, nm_st, nm_tamlanan]),
+        h(185, &[p1_case, p1_vf, kst]),
+        h(186, &[kst, n1_case, n1_vf]),
+        h(211, &[kst, cekim, n1_kst, n1_cekim]),
+        h(212, &[fiilimsi, case_id, l_same_root, n1_udt]),
+        h(213, &[yuklem_konum, kst, udt, vf]),
+        // Clause-end & PROPN/KKL2 (6)
         h(239, &[son_mu, kst, udt, vf]),
-        h(240, &[dist_end, udt, vf, cekim]),
-        h(241, &[w, n1_udt, n2_udt]),
-        h(242, &[w, n1_punct, p1_punct]),
-        h(243, &[kr, n1_cekim, n1_udt]),
-        // Family D: KKL2 lexicon POS-ambiguity bitmask, crisp cap_win5 & proper-noun tier
         h(195, &[cap_win5, ilk, apo, propn_tier]),
-        h(199, &[sm]),
-        h(200, &[sm, kst, lst]),
         h(201, &[sm, bi, ilk]),
-        h(202, &[ksm, kst, uf]),
         h(203, &[sm, n1_kst]),
         h(207, &[bi, ilk, propn_tier, has_common_pos]),
         h(208, &[cap_win5, ilk, kst, has_common_pos]),
-        h(233, &[p1_cap, cap, n1_cap, ilk, n1_propn_tier]),
     ];
-    let n_base = base.len();
-    out.buf[..n_base].copy_from_slice(&base);
-    if fiilimsi == 0 {
-        out.buf[n_base] = h(160, &[w, nm_ud]);
-        out.buf[n_base + 1] = h(161, &[w, pm_ud]);
-        out.buf[n_base + 2] = h(162, &[w, pm_hal]);
-        out.buf[n_base + 3] = h(163, &[w, nm_edilgen]);
-        out.len = n_base + 4;
-    } else {
-        out.len = n_base;
-    }
+    let n_ctx = ctx.len();
+    out.buf[start..start + n_ctx].copy_from_slice(&ctx);
+    out.len = start + n_ctx;
 
     UposKonumOzeti {
         w,
@@ -2095,6 +2256,43 @@ pub(super) fn upos_emisyon_v2_stack(
         lst,
         propn_tier,
     }
+}
+
+/// Yalnız bağlama/komşuya bağımlı UPOS v2 emisyon özelliklerini `out` tamponuna yazar (53 durağan
+/// özellik önceden önbellekten yüklendiğinde kullanılır).
+#[inline]
+pub(super) fn upos_emisyon_v2_context_stack(
+    c: &Cumle,
+    oz: &UposCumleOzeti,
+    i: usize,
+    out: &mut UposEmitBuf,
+) -> UposKonumOzeti {
+    upos_emisyon_v2_context_at(c, oz, i, 0, out)
+}
+
+/// Emisyon v2 özelliklerini sıfır yığın ayırmalı yığın tamponuna (`UposEmitBuf`) yazar ve
+/// geçişler için konum özetini döndürür.
+pub(super) fn upos_emisyon_v2_stack(
+    c: &Cumle,
+    oz: &UposCumleOzeti,
+    i: usize,
+    out: &mut UposEmitBuf,
+) -> UposKonumOzeti {
+    let t = &oz.tokens[i];
+    let ham_m = c.turler.get(i).copied().unwrap_or(0);
+    let uz = c
+        .char_len
+        .get(i)
+        .copied()
+        .map_or_else(|| c.kucuk[i].chars().count(), usize::from)
+        .min(12) as u64;
+    let w5 =
+        c.w5.get(i)
+            .copied()
+            .unwrap_or_else(|| fx(son_harfler(&c.kucuk[i], 5)));
+    let stat = upos_emisyon_v2_static_keys(c.parca[i], w5, ham_m, uz, t);
+    out.buf[..stat.len()].copy_from_slice(&stat);
+    upos_emisyon_v2_context_at(c, oz, i, stat.len(), out)
 }
 
 /// Emisyon v2 özelliklerini (`t1`, `t2`'den tamamen bağımsız) `f`'ye yazar ve geçişler için

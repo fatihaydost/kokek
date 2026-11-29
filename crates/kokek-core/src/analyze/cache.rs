@@ -118,13 +118,13 @@ impl BoundedCache {
         }
     }
 
-    fn lookup_or_compute_arc(
+    fn lookup_or_compute_arc_with_hit(
         &self,
         key: CacheKey,
         karma: u64,
         baytlar: &[u8],
         compute: impl FnOnce() -> Vec<Analysis>,
-    ) -> Arc<Vec<Analysis>> {
+    ) -> (Arc<Vec<Analysis>>, bool) {
         let idx = (karma as usize) & (self.cap - 1);
         {
             let tablo = self.slots.read().unwrap_or_else(|e| e.into_inner());
@@ -132,7 +132,7 @@ impl BoundedCache {
                 && y.matches(key, karma, baytlar)
                 && let Some(ref arc) = y.adaylar
             {
-                return Arc::clone(arc);
+                return (Arc::clone(arc), true);
             }
         }
         let sonuc = Arc::new(compute());
@@ -142,7 +142,7 @@ impl BoundedCache {
                 y.store_arc(key, karma, baytlar, Arc::clone(&sonuc));
             }
         }
-        sonuc
+        (sonuc, false)
     }
 
     fn lookup_or_compute(
@@ -233,21 +233,29 @@ impl CacheHandle {
         }
     }
 
-    /// Zero-clone cache lookup returning shared `Arc<Vec<Analysis>>` (used by sentence disambiguators
-    /// and stem/root helpers so non-winning candidates are never deep-cloned on cache hits).
+    #[cfg(feature = "ud")]
     #[inline]
-    pub(crate) fn lookup_or_compute_arc(
+    pub(crate) fn thread_local_cap(&self) -> Option<usize> {
+        match self {
+            Self::ThreadLocal { cap, .. } => Some(*cap),
+            _ => None,
+        }
+    }
+
+    /// Zero-clone cache lookup returning `(Arc<Vec<Analysis>>, was_cache_hit)`.
+    #[inline]
+    pub(crate) fn lookup_or_compute_arc_with_hit(
         &self,
         key: CacheKey,
         kelime: &str,
         compute: impl FnOnce() -> Vec<Analysis>,
-    ) -> Arc<Vec<Analysis>> {
+    ) -> (Arc<Vec<Analysis>>, bool) {
         let baytlar = kelime.as_bytes();
         if baytlar.is_empty() || baytlar.len() > 32 {
-            return Arc::new(compute());
+            return (Arc::new(compute()), false);
         }
         match self {
-            Self::Disabled => Arc::new(compute()),
+            Self::Disabled => (Arc::new(compute()), false),
             Self::ThreadLocal { cap, .. } => {
                 let cap = *cap;
                 let karma = onbellek_karmasi(key, baytlar);
@@ -264,7 +272,7 @@ impl CacheHandle {
                     })
                 });
                 if let Some(adaylar) = bulundu {
-                    return adaylar;
+                    return (adaylar, true);
                 }
                 let sonuc = Arc::new(compute());
                 KELIME_ONBELLEGI.with(|huc| {
@@ -284,13 +292,25 @@ impl CacheHandle {
                         }
                     }
                 });
-                sonuc
+                (sonuc, false)
             }
             Self::Bounded { inner, .. } => {
                 let karma = onbellek_karmasi(key, baytlar);
-                inner.lookup_or_compute_arc(key, karma, baytlar, compute)
+                inner.lookup_or_compute_arc_with_hit(key, karma, baytlar, compute)
             }
         }
+    }
+
+    /// Zero-clone cache lookup returning shared `Arc<Vec<Analysis>>` (used by sentence disambiguators
+    /// and stem/root helpers so non-winning candidates are never deep-cloned on cache hits).
+    #[inline]
+    pub(crate) fn lookup_or_compute_arc(
+        &self,
+        key: CacheKey,
+        kelime: &str,
+        compute: impl FnOnce() -> Vec<Analysis>,
+    ) -> Arc<Vec<Analysis>> {
+        self.lookup_or_compute_arc_with_hit(key, kelime, compute).0
     }
 
     #[inline]

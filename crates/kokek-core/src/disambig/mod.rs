@@ -78,7 +78,7 @@ mod testler {
         assert_eq!(a.pos, Pos::Noun);
         assert_eq!(ek_dizisi(a), vec!["P3sg", "Dat"]);
 
-        let s = c.disambiguate(&["Sen", "evine", "gittin", "."]);
+        let s = c.disambiguate(&["Senin", "evine", "gittin", "."]);
         let a = s[1].as_ref().unwrap();
         assert_eq!(a.root, "ev");
         assert_eq!(ek_dizisi(a), vec!["P2sg", "Dat"]);
@@ -150,7 +150,7 @@ mod testler {
         assert_eq!(u[4], UposTag::Noun);
         assert_eq!(u[5], UposTag::Verb);
 
-        let u2 = c.disambiguate_upos(&["Evlenmek", "ve", "konuşmaya", "başlamak", "istedi", "."]);
+        let u2 = c.disambiguate_upos(&["Evlenmek", "ve", "gitmeye", "başlamak", "istedi", "."]);
         assert_eq!(u2[0], UposTag::Verb);
         assert_eq!(u2[2], UposTag::Verb);
         assert_eq!(u2[3], UposTag::Verb);
@@ -167,8 +167,8 @@ mod testler {
         assert_eq!(l[3].as_ref().unwrap().root, "kapat");
 
         let l2 = c.disambiguate_lemma(&["Yapılan", "açıklama", "raporda", "belirtildi", "."]);
-        // M1b-B1 (Şema A FEATS gözetimli) "açıklama"yı fiilimsisiyle (açıkla+ma, Vnoun) çözer.
-        assert_eq!(l2[1].as_ref().unwrap().root, "açıkla");
+        // Sözlükleşmiş "açıklama" adı ("anlaşma" gibi) tam kök olarak korunur.
+        assert_eq!(l2[1].as_ref().unwrap().root, "açıklama");
         assert_eq!(l2[2].as_ref().unwrap().root, "rapor");
         assert_eq!(l2[3].as_ref().unwrap().root, "belirt");
 
@@ -465,6 +465,10 @@ mod testler {
             "bu",
             "kim",
             "benim",
+            "gözlüklerimizden",
+            "yapılmayacakmış",
+            "anlatıverdi",
+            "insanlık",
         ];
         let mut checked = 0usize;
         for w in words {

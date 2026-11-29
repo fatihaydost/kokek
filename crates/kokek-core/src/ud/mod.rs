@@ -88,6 +88,86 @@ pub(crate) fn lemma_adaylari_pos_koru(kelime: &str, analizler: &[Analysis]) -> V
     lemma_adaylari_ic::<true>(kelime, analizler)
 }
 
+/// `lemma_adaylari_pos_koru_delta` sonucu: `analizler` diliminin kopyalanmadan nasıl genişletildiği.
+#[cfg(feature = "ud")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LemmaDelta {
+    /// Çıktı `analizler` ile birebir özdeştir (`out`'a hiçbir şey yazılmadı).
+    Identical,
+    /// Çıktı `analizler` + `out` ek diliminin birleşimidir (`analizler` hiç klonlanmadı).
+    AppendOnly,
+    /// `analizler` içinde `(root, pos, morphemes)` yinelemesi bulunduğundan tam liste `out`'a yazıldı.
+    Replaced,
+}
+
+/// Önceden hesaplanmış `(kucuk_sapkasiz, duz)` ile POS-koruyan UD lemma adaylarını sıfır
+/// gereksiz klonlamayla hesaplar: yapım eki / özel kural / yineleme içermeyen (~%85) kelimelerde
+/// `analizler` hiç klonlanmaz, yalnızca yalın `duz` yedeği `out` tamponuna eklenir; diğer
+/// durumlarda `lemma_adaylari_pos_koru` ile %100 bit-birebir tam liste üretilir.
+#[cfg(feature = "ud")]
+pub(crate) fn lemma_adaylari_pos_koru_delta(
+    kelime: &str,
+    kucuk_sapkasiz: &str,
+    duz: &str,
+    analizler: &[Analysis],
+    out: &mut Vec<Analysis>,
+) -> LemmaDelta {
+    let start = out.len();
+    for (idx, a) in analizler.iter().enumerate() {
+        let needs_full = a.pos == Pos::Question
+            || sayi_temel_koku(&a.root).is_some()
+            || matches!(a.root.as_str(), "camii" | "sanayii" | "bayii")
+            || a.morphemes
+                .iter()
+                .any(|e| e.id.is_derivational() && !e.surface.is_empty())
+            || (idx > 0
+                && analizler[..idx]
+                    .iter()
+                    .any(|b| b.root == a.root && b.pos == a.pos && b.morphemes == a.morphemes));
+        if needs_full {
+            out.extend(lemma_adaylari_ic_with_duz::<true>(
+                kelime,
+                kucuk_sapkasiz,
+                duz,
+                analizler,
+            ));
+            return LemmaDelta::Replaced;
+        }
+    }
+
+    if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
+        if !analizler
+            .iter()
+            .any(|b| b.root == duz && b.morphemes.is_empty())
+        {
+            let tur = analizler
+                .first()
+                .map_or(Pos::ProperNoun, Analysis::derived_pos);
+            let duz_s = duz.to_owned();
+            out.push(Analysis::new(duz_s.clone(), duz_s, tur, Vec::new()));
+        }
+    } else if analizler.is_empty() && kelime.chars().any(char::is_alphanumeric) {
+        let yedek = match kucuk_sapkasiz.split_once(kesme_mi) {
+            Some((on, _)) if !on.is_empty() => on.to_string(),
+            _ => duz.to_owned(),
+        };
+        if !yedek.is_empty() {
+            let tur = if yedek.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                Pos::Numeral
+            } else {
+                Pos::ProperNoun
+            };
+            out.push(Analysis::new(yedek.clone(), yedek, tur, Vec::new()));
+        }
+    }
+
+    if out.len() == start {
+        LemmaDelta::Identical
+    } else {
+        LemmaDelta::AppendOnly
+    }
+}
+
 fn lemma_adaylari_ic<const POS_KORU: bool>(kelime: &str, analizler: &[Analysis]) -> Vec<Analysis> {
     let kucuk = kucult_cow(kelime);
     let kucuk_sapkasiz: Cow<'_, str> = if sapkali_var_mi(kucuk.as_ref()) {
@@ -105,8 +185,17 @@ fn lemma_adaylari_ic<const POS_KORU: bool>(kelime: &str, analizler: &[Analysis])
     } else {
         Cow::Borrowed(kucuk_sapkasiz.as_ref())
     };
-    let duz_tiresiz = harf_arasi_tiresiz(duz.as_ref());
-    let govde_kaynagi = duz_tiresiz.as_deref().unwrap_or(duz.as_ref());
+    lemma_adaylari_ic_with_duz::<POS_KORU>(kelime, kucuk_sapkasiz.as_ref(), duz.as_ref(), analizler)
+}
+
+fn lemma_adaylari_ic_with_duz<const POS_KORU: bool>(
+    kelime: &str,
+    kucuk_sapkasiz: &str,
+    duz: &str,
+    analizler: &[Analysis],
+) -> Vec<Analysis> {
+    let duz_tiresiz = harf_arasi_tiresiz(duz);
+    let govde_kaynagi = duz_tiresiz.as_deref().unwrap_or(duz);
     let mut v: Vec<Analysis> = Vec::with_capacity(analizler.len() + 2);
     let ekle = |a: Analysis, v: &mut Vec<Analysis>| {
         if !v.iter().any(|b| {
@@ -211,20 +300,17 @@ fn lemma_adaylari_ic<const POS_KORU: bool>(kelime: &str, analizler: &[Analysis])
         }
     }
     if !duz.is_empty() && duz.chars().all(char::is_alphabetic) {
-        if !v
-            .iter()
-            .any(|b| b.root == duz.as_ref() && b.morphemes.is_empty())
-        {
+        if !v.iter().any(|b| b.root == duz && b.morphemes.is_empty()) {
             let tur = analizler
                 .first()
                 .map_or(Pos::ProperNoun, Analysis::derived_pos);
-            let duz_s = duz.into_owned();
+            let duz_s = duz.to_owned();
             v.push(Analysis::new(duz_s.clone(), duz_s, tur, Vec::new()));
         }
     } else if v.is_empty() && kelime.chars().any(char::is_alphanumeric) {
         let yedek = match kucuk_sapkasiz.split_once(kesme_mi) {
             Some((on, _)) if !on.is_empty() => on.to_string(),
-            _ => duz.into_owned(),
+            _ => duz.to_owned(),
         };
         if !yedek.is_empty() {
             let tur = if yedek.as_bytes().first().is_some_and(u8::is_ascii_digit) {
