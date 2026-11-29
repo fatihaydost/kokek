@@ -7,6 +7,7 @@
 
 use std::sync::OnceLock;
 
+use kokek_core::lexicon::{CompiledLexicon, ExtRootFlags};
 use kokek_core::phonology::{kucult, sapkali_mi, sapkasiz};
 use kokek_core::{
     Analysis, AnalysisMode, Analyzer, ApostrophePolicy, ByteCharCursor,
@@ -183,6 +184,28 @@ const IRREGULAR_CASES: &[(&str, Pos, &[MorphemeId])] = &[
     ("mı", Pos::Question, &[A1sg]),
 ];
 
+fn implicit_zero_surface_flags(canonical_root: &str, pos: Pos) -> ExtRootFlags {
+    let mut flags = ExtRootFlags::EMPTY;
+    CompiledLexicon::embedded().for_each_canonical_root(canonical_root, |kok, _| {
+        if kok.tur == pos {
+            flags |= kok.ext_flags;
+        }
+    });
+    flags
+}
+
+fn strip_implicit_morphemes(chain: &[MorphemeId], flags: ExtRootFlags) -> Vec<MorphemeId> {
+    chain
+        .iter()
+        .copied()
+        .filter(|&m| {
+            !(m == Dat && flags.contains(ExtRootFlags::IMPLICIT_DATIVE)
+                || m == P1sg && flags.contains(ExtRootFlags::IMPLICIT_P1SG)
+                || m == P2sg && flags.contains(ExtRootFlags::IMPLICIT_P2SG))
+        })
+        .collect()
+}
+
 fn verify_roundtrip(c: &Analyzer, root: &str, pos: Pos, chain: &[MorphemeId]) {
     let Ok(surfaces) = c.generate(root, pos, chain) else {
         return;
@@ -192,12 +215,21 @@ fn verify_roundtrip(c: &Analyzer, root: &str, pos: Pos, chain: &[MorphemeId]) {
         "generate returned Ok(vec![]) for ({root:?}, {pos:?}, {chain:?})"
     );
     let canonical_root = sapkasiz(&kucult(root));
+    let ext_flags = implicit_zero_surface_flags(&canonical_root, pos);
+    let implicit_chain = strip_implicit_morphemes(chain, ext_flags);
+    let allow_implicit = implicit_chain.len() < chain.len();
+
     for surface in surfaces {
         let parses = c.analyze(&surface);
         let matched = parses.iter().find(|a| {
             a.root == canonical_root
                 && a.pos == pos
-                && a.morphemes.iter().map(|e| e.id).eq(chain.iter().copied())
+                && (a.morphemes.iter().map(|e| e.id).eq(chain.iter().copied())
+                    || (allow_implicit
+                        && a.morphemes
+                            .iter()
+                            .map(|e| e.id)
+                            .eq(implicit_chain.iter().copied())))
         });
         assert!(
             matched.is_some(),
@@ -245,6 +277,8 @@ fn golden_alternation_matrix_roundtrip_and_ud_feats() {
         ("ben", Pos::Pronoun(PronounKind::Personal), &[Dat], "bana"),
         ("gibi", Pos::Postposition, &[P3sg, Dat], "gibisine"),
         ("mı", Pos::Question, &[Past, A2sg], "mıydın"),
+        ("içeri", Pos::Noun, &[Dat], "içeriye"),
+        ("içeri", Pos::Noun, &[A3pl, Dat], "içerilere"),
     ];
 
     for &(root, pos, chain, expected_surface) in matrix {
