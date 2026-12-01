@@ -900,6 +900,7 @@ pub fn build_kkn1_bytes(input: &Kkn1BuildInput) -> Result<Vec<u8>, CompilerError
     if !input.uni_logp_min.is_finite()
         || !input.uni_logp_max.is_finite()
         || input.uni_logp_max < input.uni_logp_min
+        || !(input.uni_logp_max - input.uni_logp_min).is_finite()
     {
         return Err(CompilerError::InvalidLayout {
             format: "KKN1",
@@ -1457,7 +1458,11 @@ pub fn verify_kkn1_bytes(bytes: &[u8]) -> Result<Kkn1Header, CompilerError> {
         format: "KKN1",
         detail: "cannot read uni_logp_max",
     })?;
-    if !uni_logp_min.is_finite() || !uni_logp_max.is_finite() || uni_logp_max < uni_logp_min {
+    if !uni_logp_min.is_finite()
+        || !uni_logp_max.is_finite()
+        || uni_logp_max < uni_logp_min
+        || !(uni_logp_max - uni_logp_min).is_finite()
+    {
         return Err(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "invalid unigram logp range",
@@ -1695,40 +1700,34 @@ pub fn verify_kkn1_bytes(bytes: &[u8]) -> Result<Kkn1Header, CompilerError> {
     let bc = s3_bc as usize;
     let f_offs_base = 24usize;
     let bk_offs_base = f_offs_base
-        .checked_add(
-            (fc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S3 foreign_offs overflow",
-                })?,
-        )
+        .checked_add(fc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S3 foreign_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S3 bk_offs_base overflow",
         })?;
     let bv_offs_base = bk_offs_base
-        .checked_add(
-            (bc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S3 brand_key_offs overflow",
-                })?,
-        )
+        .checked_add(bc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S3 brand_key_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S3 bv_offs_base overflow",
         })?;
     let f_pool_base = bv_offs_base
-        .checked_add(
-            (bc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S3 brand_val_offs overflow",
-                })?,
-        )
+        .checked_add(bc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S3 brand_val_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S3 f_pool_base overflow",
@@ -1833,19 +1832,23 @@ pub fn verify_kkn1_bytes(bytes: &[u8]) -> Result<Kkn1Header, CompilerError> {
             detail: "S5 tstarts_base overflow",
         })?;
     let toffs_base = tstarts_base
-        .checked_add((k + 1).checked_mul(4).ok_or(CompilerError::InvalidLayout {
-            format: "KKN1",
-            detail: "S5 tstarts overflow",
-        })?)
+        .checked_add(k.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S5 tstarts overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S5 toffs_base overflow",
         })?;
     let s5_pool_base = toffs_base
-        .checked_add((t + 1).checked_mul(4).ok_or(CompilerError::InvalidLayout {
-            format: "KKN1",
-            detail: "S5 toffs overflow",
-        })?)
+        .checked_add(t.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S5 toffs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S5 pool_base overflow",
@@ -1965,53 +1968,45 @@ pub fn verify_kkn1_bytes(bytes: &[u8]) -> Result<Kkn1Header, CompilerError> {
     let mc = s6_mc as usize;
     let sk_offs_base = 32usize;
     let sv_offs_base = sk_offs_base
-        .checked_add(
-            (sc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S6 sk_offs overflow",
-                })?,
-        )
+        .checked_add(sc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S6 sk_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S6 sv_offs_base overflow",
         })?;
     let mk_offs_base = sv_offs_base
-        .checked_add(
-            (sc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S6 sv_offs overflow",
-                })?,
-        )
+        .checked_add(sc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S6 sv_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S6 mk_offs_base overflow",
         })?;
     let mv_offs_base = mk_offs_base
-        .checked_add(
-            (mc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S6 mk_offs overflow",
-                })?,
-        )
+        .checked_add(mc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S6 mk_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S6 mv_offs_base overflow",
         })?;
     let sk_pool_base = mv_offs_base
-        .checked_add(
-            (mc + 1)
-                .checked_mul(4)
-                .ok_or(CompilerError::InvalidLayout {
-                    format: "KKN1",
-                    detail: "S6 mv_offs overflow",
-                })?,
-        )
+        .checked_add(mc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+            CompilerError::InvalidLayout {
+                format: "KKN1",
+                detail: "S6 mv_offs overflow",
+            },
+        )?)
         .ok_or(CompilerError::InvalidLayout {
             format: "KKN1",
             detail: "S6 sk_pool_base overflow",

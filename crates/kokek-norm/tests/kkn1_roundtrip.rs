@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use kokek_compiler::CompilerError;
 use kokek_compiler::hash::crc32_update;
 use kokek_compiler::kkn1::{
     BigramInput, Kkn1BuildInput, UnigramInput, build_kkn1_bytes, verify_kkn1_bytes,
@@ -697,4 +698,78 @@ fn internal_section_corruption_and_compiler_verifier_parity() {
         Err(KokekError::InvalidLayout { format: "KKN1", .. })
     ));
     assert!(verify_kkn1_bytes(&overlap).is_err());
+}
+
+#[test]
+fn rejects_u32_max_section_counts_without_overflow() {
+    let valid = match build_kkn1_bytes(&synthetic_input()) {
+        Ok(b) => b,
+        Err(err) => panic!("build failed: {err}"),
+    };
+    let hdr = match verify_kkn1_bytes(&valid) {
+        Ok(h) => h,
+        Err(err) => panic!("verify failed: {err}"),
+    };
+
+    let s3_off = hdr.sections[3].0 as usize;
+    let s5_off = hdr.sections[5].0 as usize;
+    let s6_off = hdr.sections[6].0 as usize;
+
+    let cases: &[(&str, usize, usize)] = &[
+        ("S3 foreign_keep_count", 80, s3_off),
+        ("S3 brand_count", 84, s3_off + 4),
+        ("S5 skeleton_target_count", 100, s5_off + 4),
+        ("S6 split_count", 104, s6_off),
+        ("S6 merge_count", 108, s6_off + 4),
+    ];
+
+    for &(label, hdr_off, sub_off) in cases {
+        let mut forged = valid.clone();
+        forged[hdr_off..hdr_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        forged[sub_off..sub_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        recompute_crc32(&mut forged);
+
+        assert!(
+            matches!(
+                NormalizationModel::from_vec(forged.clone()),
+                Err(KokekError::InvalidLayout { format: "KKN1", .. })
+            ),
+            "{label}: NormalizationModel::from_vec must reject u32::MAX count with InvalidLayout"
+        );
+        assert!(
+            matches!(
+                verify_kkn1_bytes(&forged),
+                Err(CompilerError::InvalidLayout { format: "KKN1", .. })
+            ),
+            "{label}: verify_kkn1_bytes must reject u32::MAX count with InvalidLayout"
+        );
+    }
+}
+
+#[test]
+fn rejects_overflowing_unigram_logp_span() {
+    let mut bad_input = synthetic_input();
+    bad_input.uni_logp_min = -f32::MAX;
+    bad_input.uni_logp_max = f32::MAX;
+    assert!(matches!(
+        build_kkn1_bytes(&bad_input),
+        Err(CompilerError::InvalidLayout { format: "KKN1", .. })
+    ));
+
+    let mut forged = match build_kkn1_bytes(&synthetic_input()) {
+        Ok(b) => b,
+        Err(err) => panic!("build failed: {err}"),
+    };
+    forged[40..44].copy_from_slice(&(-f32::MAX).to_le_bytes());
+    forged[44..48].copy_from_slice(&f32::MAX.to_le_bytes());
+    recompute_crc32(&mut forged);
+
+    assert!(matches!(
+        NormalizationModel::from_vec(forged.clone()),
+        Err(KokekError::InvalidLayout { format: "KKN1", .. })
+    ));
+    assert!(matches!(
+        verify_kkn1_bytes(&forged),
+        Err(CompilerError::InvalidLayout { format: "KKN1", .. })
+    ));
 }

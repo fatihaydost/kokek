@@ -1095,7 +1095,11 @@ impl NormalizationModel {
             format: "KKN1",
             detail: "cannot read uni_logp_max",
         })?;
-        if !uni_logp_min.is_finite() || !uni_logp_max.is_finite() || uni_logp_max < uni_logp_min {
+        if !uni_logp_min.is_finite()
+            || !uni_logp_max.is_finite()
+            || uni_logp_max < uni_logp_min
+            || !(uni_logp_max - uni_logp_min).is_finite()
+        {
             return Err(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "invalid unigram logp range",
@@ -1559,28 +1563,34 @@ impl NormalizationModel {
         let bc = bc_u32 as usize;
         let f_offs_rel = 24usize;
         let bk_offs_rel = f_offs_rel
-            .checked_add((fc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S3 foreign_offs overflow",
-            })?)
+            .checked_add(fc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S3 foreign_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S3 bk_offs_rel overflow",
             })?;
         let bv_offs_rel = bk_offs_rel
-            .checked_add((bc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S3 brand_key_offs overflow",
-            })?)
+            .checked_add(bc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S3 brand_key_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S3 bv_offs_rel overflow",
             })?;
         let f_pool_rel = bv_offs_rel
-            .checked_add((bc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S3 brand_val_offs overflow",
-            })?)
+            .checked_add(bc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S3 brand_val_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S3 f_pool_rel overflow",
@@ -1714,19 +1724,23 @@ impl NormalizationModel {
                 detail: "S5 tstarts_rel overflow",
             })?;
         let toffs_rel = tstarts_rel
-            .checked_add((k + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S5 tstarts overflow",
-            })?)
+            .checked_add(k.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S5 tstarts overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S5 toffs_rel overflow",
             })?;
         let pool_rel = toffs_rel
-            .checked_add((t + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S5 toffs overflow",
-            })?)
+            .checked_add(t.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S5 toffs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S5 pool_rel overflow",
@@ -1878,37 +1892,45 @@ impl NormalizationModel {
         let mc = mc_u32 as usize;
         let sk_offs_rel = 32usize;
         let sv_offs_rel = sk_offs_rel
-            .checked_add((sc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S6 sk_offs overflow",
-            })?)
+            .checked_add(sc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S6 sk_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S6 sv_offs_rel overflow",
             })?;
         let mk_offs_rel = sv_offs_rel
-            .checked_add((sc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S6 sv_offs overflow",
-            })?)
+            .checked_add(sc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S6 sv_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S6 mk_offs_rel overflow",
             })?;
         let mv_offs_rel = mk_offs_rel
-            .checked_add((mc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S6 mk_offs overflow",
-            })?)
+            .checked_add(mc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S6 mk_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S6 mv_offs_rel overflow",
             })?;
         let sk_pool_rel = mv_offs_rel
-            .checked_add((mc + 1).checked_mul(4).ok_or(KokekError::InvalidLayout {
-                format: "KKN1",
-                detail: "S6 mv_offs overflow",
-            })?)
+            .checked_add(mc.checked_add(1).and_then(|v| v.checked_mul(4)).ok_or(
+                KokekError::InvalidLayout {
+                    format: "KKN1",
+                    detail: "S6 mv_offs overflow",
+                },
+            )?)
             .ok_or(KokekError::InvalidLayout {
                 format: "KKN1",
                 detail: "S6 sk_pool_rel overflow",
