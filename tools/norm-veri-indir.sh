@@ -179,8 +179,8 @@ find_pyarrow_python() {
     uv venv /tmp/kokek-py-venv >/dev/null
     uv pip install --python /tmp/kokek-py-venv/bin/python pyarrow >/dev/null
   else
-    python3 -m venv /tmp/kokek-py-venv
-    /tmp/kokek-py-venv/bin/python -m pip install --quiet pyarrow
+    python3 -m venv /tmp/kokek-py-venv >/dev/null
+    /tmp/kokek-py-venv/bin/python -m pip install --quiet pyarrow >/dev/null
   fi
   printf '%s\n' "/tmp/kokek-py-venv/bin/python"
 }

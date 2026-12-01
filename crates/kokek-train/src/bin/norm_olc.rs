@@ -24,7 +24,6 @@ use kokek_core::lexicon::CompiledLexicon;
 use kokek_core::{AnalysisMode, Analyzer, CacheConfig};
 
 const DEFAULT_TRMOR_LOCAL: &str = "veri/trmor/trmor2018.train";
-const DEFAULT_TRMOR_FALLBACK: &str = "<repo>/veri/trmor/trmor2018.train";
 const DEFAULT_TYPO_SEED: u64 = 20_261_124;
 const DEFAULT_PER_CAT: usize = 1_000;
 
@@ -713,10 +712,13 @@ fn apply_one_edit(chars: &[char], rng: &mut Rng64) -> Option<Vec<char>> {
         _ => {
             let pos = alpha_idxs[rng.range(alpha_idxs.len())];
             let orig_lo = tr_lower(&v[pos].to_string()).chars().next().unwrap_or('a');
-            let mut rep = TR_ALPHABET[rng.range(TR_ALPHABET.len())];
-            if rep == orig_lo {
-                rep = TR_ALPHABET[(rng.range(TR_ALPHABET.len() - 1) + 1) % TR_ALPHABET.len()];
-            }
+            let rep = match TR_ALPHABET.iter().position(|&c| c == orig_lo) {
+                Some(orig_idx) => {
+                    TR_ALPHABET
+                        [(orig_idx + 1 + rng.range(TR_ALPHABET.len() - 1)) % TR_ALPHABET.len()]
+                }
+                None => TR_ALPHABET[rng.range(TR_ALPHABET.len())],
+            };
             v[pos] = if v[pos].is_uppercase() {
                 tr_upper_char(rep)
             } else {
@@ -766,10 +768,64 @@ fn sanitize_tsv_cell(s: &str) -> String {
         .collect()
 }
 
+/// True (unrestricted) character-level Damerau-Levenshtein distance.
+fn char_damerau_levenshtein(a: &[char], b: &[char]) -> usize {
+    let n = a.len();
+    let m = b.len();
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    let max_dist = n + m;
+    let cols = m + 2;
+    let mut d = vec![0usize; (n + 2) * cols];
+    d[0] = max_dist;
+    for i in 0..=n {
+        d[(i + 1) * cols] = max_dist;
+        d[(i + 1) * cols + 1] = i;
+    }
+    for j in 0..=m {
+        d[j + 1] = max_dist;
+        d[cols + j + 1] = j;
+    }
+
+    let mut da: BTreeMap<char, usize> = BTreeMap::new();
+    for i in 1..=n {
+        let mut db = 0usize;
+        let ch_a = a[i - 1];
+        for j in 1..=m {
+            let ch_b = b[j - 1];
+            let i1 = da.get(&ch_b).copied().unwrap_or(0);
+            let j1 = db;
+            let cost = if ch_a == ch_b {
+                db = j;
+                0
+            } else {
+                1
+            };
+            let sub = d[i * cols + j] + cost;
+            let ins = d[(i + 1) * cols + j] + 1;
+            let del = d[i * cols + (j + 1)] + 1;
+            let trans = d[i1 * cols + j1] + (i - i1 - 1) + 1 + (j - j1 - 1);
+            d[(i + 1) * cols + (j + 1)] = sub.min(ins).min(del).min(trans);
+        }
+        da.insert(ch_a, i);
+    }
+    d[(n + 1) * cols + (m + 1)]
+}
+
+fn char_damerau_levenshtein_ci(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = tr_lower(a).chars().collect();
+    let bc: Vec<char> = tr_lower(b).chars().collect();
+    char_damerau_levenshtein(&ac, &bc)
+}
+
 fn check_no_forbidden_corpus_tag(label: &str) -> Result<(), String> {
-    let lower = label.to_ascii_lowercase();
+    let normalized = tr_lower(label).replace('ı', "i");
     for forbidden in ["handtagged", "turkishtweets", "imst"] {
-        if lower.contains(forbidden) {
+        if normalized.contains(forbidden) {
             return Err(format!(
                 "anti-leakage guard: forbidden corpus reference '{forbidden}' in '{label}'"
             ));
@@ -897,7 +953,7 @@ fn generate_typos_from_trmor_text(
             for _ in 0..8 {
                 if let Some(mutated) = apply_one_edit(&chars, &mut rng) {
                     let s: String = mutated.into_iter().collect();
-                    if s != w && !is_tier2(&s) {
+                    if s != w && !is_tier2(&s) && char_damerau_levenshtein_ci(&s, w) == 1 {
                         cat2.push((s, entry));
                         break;
                     }
@@ -909,7 +965,7 @@ fn generate_typos_from_trmor_text(
             for _ in 0..8 {
                 if let Some(mutated) = apply_q_sub(&chars, &mut rng) {
                     let s: String = mutated.into_iter().collect();
-                    if s != w && !is_tier2(&s) {
+                    if s != w && !is_tier2(&s) && char_damerau_levenshtein_ci(&s, w) == 1 {
                         cat3.push((s, entry));
                         break;
                     }
@@ -935,6 +991,9 @@ fn generate_typos_from_trmor_text(
                     let Some(l_mut) = apply_one_edit(left, &mut rng) else {
                         continue;
                     };
+                    if l_mut == left {
+                        continue;
+                    }
                     let Some(r_mut) = (if right.len() >= 3 {
                         apply_one_edit(right, &mut rng)
                     } else {
@@ -942,10 +1001,13 @@ fn generate_typos_from_trmor_text(
                     }) else {
                         continue;
                     };
+                    if r_mut == right {
+                        continue;
+                    }
                     let mut combined = l_mut;
                     combined.extend(r_mut);
                     let s: String = combined.into_iter().collect();
-                    if s != w && !is_tier2(&s) {
+                    if s != w && !is_tier2(&s) && char_damerau_levenshtein_ci(&s, w) == 2 {
                         cat4.push((s, entry));
                         break;
                     }
@@ -1539,15 +1601,18 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
 
     if let Some(out_tsv) = gen_typos_out {
         let trmor = trmor_path.unwrap_or_else(|| {
-            if Path::new(DEFAULT_TRMOR_LOCAL).exists() {
-                DEFAULT_TRMOR_LOCAL.to_string()
-            } else {
-                DEFAULT_TRMOR_FALLBACK.to_string()
-            }
+            env::var("TRMOR_PATH")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| DEFAULT_TRMOR_LOCAL.to_string())
         });
         check_no_forbidden_corpus_tag(&trmor)?;
-        let text = fs::read_to_string(&trmor)
-            .map_err(|e| format!("cannot read TrMor corpus {trmor}: {e}"))?;
+        let text = fs::read_to_string(&trmor).map_err(|e| {
+            format!(
+                "cannot read TrMor corpus '{trmor}': {e} \
+                 (hint: pass --trmor <path/to/trmor2018.train>, set TRMOR_PATH, or run ./tools/veri-indir.sh)"
+            )
+        })?;
         let queries = generate_typos_from_trmor_text(&text, seed, per_cat)?;
         let tsv = format_typos_tsv(&queries);
         write_text_file(&out_tsv, &tsv)?;
@@ -1790,6 +1855,14 @@ mod tests {
         for q in &run1 {
             assert_ne!(q.typo, q.gold);
             assert_ne!(q.gold, "yalnızca", "non-test doc must be excluded");
+            let dist = char_damerau_levenshtein_ci(&q.typo, &q.gold);
+            match q.category.as_str() {
+                "diacritic" => assert!(dist >= 1, "diacritic dist must be > 0 for {q:?}"),
+                "edit1" => assert_eq!(dist, 1, "edit1 dist must be == 1 for {q:?}"),
+                "qkey" => assert_eq!(dist, 1, "qkey dist must be == 1 for {q:?}"),
+                "edit2" => assert_eq!(dist, 2, "edit2 dist must be == 2 for {q:?}"),
+                other => panic!("unexpected category: {other}"),
+            }
         }
         // Check context of boundary and interior tokens
         for q in &run1 {
@@ -1886,7 +1959,36 @@ mod tests {
             .expect("placeholder returns ExitCode(2)");
         assert_eq!(code, ExitCode::from(2));
         assert!(check_no_forbidden_corpus_tag("veri/IMST-test.conllu").is_err());
+        assert!(check_no_forbidden_corpus_tag("veri/İMST-test.conllu").is_err());
+        assert!(check_no_forbidden_corpus_tag("TURKİSHTWEETS/data.txt").is_err());
         assert!(check_no_forbidden_corpus_tag("turkishtweets/data.txt").is_err());
         assert!(check_no_forbidden_corpus_tag("veri/trmor/trmor2018.train").is_ok());
+    }
+
+    #[test]
+    fn apply_one_edit_never_produces_noop_substitution() {
+        // Specifically exercises substitution on non-'a' characters across many RNG states
+        // so the legacy `(rng.range(28) + 1) % 29` bug (which only avoided index 0='a') is caught.
+        let word: Vec<char> = "zzzz".chars().collect();
+        let mut rng = Rng64::new(1);
+        for _ in 0..500 {
+            if let Some(mutated) = apply_one_edit(&word, &mut rng) {
+                assert_ne!(
+                    mutated, word,
+                    "apply_one_edit must never return an unchanged word"
+                );
+                assert_eq!(char_damerau_levenshtein(&mutated, &word), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn char_damerau_levenshtein_catches_edit1_and_edit2_cases() {
+        assert_eq!(char_damerau_levenshtein_ci("yaptını", "yapıtını"), 1);
+        assert_eq!(char_damerau_levenshtein_ci("kasmnin", "kasenin"), 1);
+        assert_eq!(char_damerau_levenshtein_ci("ktiap", "kitap"), 1);
+        assert_eq!(char_damerau_levenshtein_ci("baklava", "baklavada"), 2);
+        assert_eq!(char_damerau_levenshtein_ci("ab", "bxa"), 2);
+        assert_eq!(char_damerau_levenshtein_ci("İstanbul", "istanbul"), 0);
     }
 }

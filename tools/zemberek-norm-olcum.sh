@@ -23,7 +23,13 @@ if [ -n "${TRMOR_PATH:-}" ]; then
 elif [ -f "$REPO_ROOT/veri/trmor/trmor2018.train" ]; then
   TRMOR_FILE="$REPO_ROOT/veri/trmor/trmor2018.train"
 else
-  TRMOR_FILE="<repo>/veri/trmor/trmor2018.train"
+  GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+  if [ -n "$GIT_COMMON_DIR" ]; then
+    SHARED_ROOT="$(cd "$REPO_ROOT" && cd "$GIT_COMMON_DIR/.." && pwd)"
+  else
+    SHARED_ROOT="$REPO_ROOT"
+  fi
+  TRMOR_FILE="$SHARED_ROOT/veri/trmor/trmor2018.train"
 fi
 
 BENCH_DIR="${BENCH_DIR:-/tmp/zemberek-norm-bench}"
@@ -196,24 +202,22 @@ public class ZemberekNormBench {
         List<Query> queries = loadTypos(typosPath);
         List<String> tweets = Files.readAllLines(tweetsPath, StandardCharsets.UTF_8);
 
-        // JVM JIT warmup before timed measurement
-        int warmN = Math.min(200, queries.size());
-        for (int i = 0; i < warmN; i++) {
-            Query q = queries.get((i * 19) % queries.size());
-            spell.suggestForWord(q.typo);
-            if (defaultSmoothLm.getOrder() >= 2) {
-                String l = q.leftCtx.isEmpty() ? null : q.leftCtx;
-                String r = q.rightCtx.isEmpty() ? null : q.rightCtx;
-                spell.suggestForWord(q.typo, l, r, defaultSmoothLm);
+        // Full untimed JVM JIT warmup across all 4,000 queries (both modes) before cache invalidation
+        // so HotSpot C2 compilation reaches steady state prior to Pass 1 and Pass 2 timing.
+        for (int pass = 0; pass < 2; pass++) {
+            for (Query q : queries) {
+                spell.suggestForWord(q.typo);
+                if (defaultSmoothLm.getOrder() >= 2) {
+                    String l = q.leftCtx.isEmpty() ? null : q.leftCtx;
+                    String r = q.rightCtx.isEmpty() ? null : q.rightCtx;
+                    spell.suggestForWord(q.typo, l, r, defaultSmoothLm);
+                }
             }
-        }
-        for (int i = 0; i < Math.min(100, tweets.size()); i++) {
-            deasc.deasciify(tweets.get(i));
-            norm.normalize(tweets.get(i));
         }
 
         // 1) Unigram TurkishSpellChecker.suggestForWord(word)
         morph.invalidateCache();
+        System.gc();
         Map<String, List<Double>> uniCatLat = new LinkedHashMap<>();
         List<Double> uniAllLat = new ArrayList<>(queries.size());
         List<String> uniPredLines = new ArrayList<>(queries.size() + 1);
@@ -233,6 +237,7 @@ public class ZemberekNormBench {
         // 2) Contextual TurkishSpellChecker.suggestForWord(word, left, right, defaultSmoothLm)
         if (defaultSmoothLm.getOrder() >= 2) {
             morph.invalidateCache();
+            System.gc();
             Map<String, List<Double>> ctxCatLat = new LinkedHashMap<>();
             List<Double> ctxAllLat = new ArrayList<>(queries.size());
             List<String> ctxPredLines = new ArrayList<>(queries.size() + 1);
@@ -252,7 +257,12 @@ public class ZemberekNormBench {
                     latencyJson(ctxCatLat, ctxAllLat), StandardCharsets.UTF_8);
         }
 
-        // 3) #Turki$hTweets LatticeDeasciifier & TurkishSentenceNormalizer
+        // 3) #Turki$hTweets LatticeDeasciifier & TurkishSentenceNormalizer (warmed right before timing)
+        for (int i = 0; i < Math.min(500, tweets.size()); i++) {
+            deasc.deasciify(tweets.get(i));
+            norm.normalize(tweets.get(i));
+        }
+        morph.invalidateCache();
         List<String> deascOut = new ArrayList<>(tweets.size());
         long td0 = System.nanoTime();
         for (String t : tweets) {
