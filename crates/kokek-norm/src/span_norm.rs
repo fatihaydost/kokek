@@ -43,7 +43,7 @@ use crate::protect::{ProtectedToken, TokenClass, scan_protected_tokens, splice_t
 /// - `11`: Span-scaled common (non-ProperNoun / non-Abbreviation) POS support
 /// - `12`: Proper-noun / canonical-brand casing bonus (`1.0` brand or capitalized pure proper,
 ///   `0.4` capitalized verified proper with common twin, else `0.0`)
-/// - `13`: Proper-noun apostrophe restoration bonus (`1.0` pure proper, `0.5` ambiguous proper)
+/// - `13`: Proper-noun apostrophe restoration bonus (`1.0` pure or verified proper, `0.5` unverified ambiguous proper)
 /// - `14`: `S0` [`crate::kkn1::CasingRole`] compatibility bucket normalized to `[0.0, 1.0]`
 /// - `15`: Edit distance (`weighted` for `Typo`, case-insensitive char edits for casing, else char diff)
 /// - `16`: Candidate originated from `S6` split or merge table (`from_s6`)
@@ -72,7 +72,7 @@ const DEFAULT_NORM_DENSE: [f32; NORM_DENSE_DIM] = [
     0.90,  // 10: span-scaled is_strict_valid
     0.80,  // 11: span-scaled has_common_pos
     1.85,  // 12: proper_casing_bonus (brand / capitalized proper noun)
-    2.25,  // 13: apostrophe_bonus
+    2.40,  // 13: apostrophe_bonus
     0.65,  // 14: S0 CasingRole compatibility
     -0.22, // 15: edit_distance
     2.20,  // 16: from_s6_bonus
@@ -371,6 +371,9 @@ mod lattice_model {
         pub is_strict_valid: bool,
         /// `true` iff target has common (non-ProperNoun / non-Abbreviation) POS support.
         pub has_common_pos: bool,
+        /// `true` iff the source/deasciified span also has a common-POS twin (`ProperNoun` + common
+        /// homograph), preserving ambiguity even on apostrophe targets whose `has_common_pos` is `false`.
+        pub has_common_twin: bool,
         /// `true` iff target has `ProperNoun` POS support.
         pub has_proper_pos: bool,
         /// `true` iff `ProperNoun` root is Tier-2 verified in `kokek-core`.
@@ -918,6 +921,7 @@ fn make_arc(
         is_morph_valid: info.is_strict_valid,
         is_strict_valid: info.is_strict_valid,
         has_common_pos: info.has_common_pos,
+        has_common_twin: info.has_common_pos,
         has_proper_pos: info.has_proper_pos,
         verified_proper: info.verified_proper,
         is_canonical_brand: false,
@@ -942,6 +946,7 @@ fn push_or_merge_arc(arcs: &mut Vec<LatticeArc>, cand: LatticeArc) {
         existing.is_morph_valid |= cand.is_morph_valid;
         existing.is_strict_valid |= cand.is_strict_valid;
         existing.has_common_pos |= cand.has_common_pos;
+        existing.has_common_twin |= cand.has_common_twin;
         existing.has_proper_pos |= cand.has_proper_pos;
         existing.verified_proper |= cand.verified_proper;
         existing.is_canonical_brand |= cand.is_canonical_brand;
@@ -1138,6 +1143,7 @@ fn add_proper_noun_arcs(
                     src_is_strict_valid,
                 );
                 arc.has_apostrophe_edit = !already_has_apos;
+                arc.has_common_twin = has_any_common_pos;
                 push_or_merge_arc(arcs, arc);
             }
         }
@@ -1166,7 +1172,7 @@ fn add_proper_noun_arcs(
                     head_root: a.root.clone(),
                     head_pos_tag: pos_to_tag(Pos::ProperNoun),
                 };
-                let arc = make_arc(
+                let mut arc = make_arc(
                     src_idx,
                     src_idx + 1,
                     orig_surface,
@@ -1175,6 +1181,7 @@ fn add_proper_noun_arcs(
                     info,
                     src_is_strict_valid,
                 );
+                arc.has_common_twin = has_any_common_pos;
                 push_or_merge_arc(arcs, arc);
             }
         }
@@ -2317,7 +2324,11 @@ pub(crate) fn compute_norm_dense_features(
     };
 
     let apostrophe_bonus = if arc.has_apostrophe_edit && arc.has_proper_pos {
-        if arc.verified_proper { 1.0 } else { 0.5 }
+        if arc.verified_proper || !arc.has_common_twin {
+            1.0
+        } else {
+            0.5
+        }
     } else {
         0.0
     };

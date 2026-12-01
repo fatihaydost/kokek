@@ -891,19 +891,17 @@ fn fix_round_2_tier1_proper_nouns_protected_from_da_de_clitic_split() {
         assert!(res_no_apos.edits.is_empty());
     }
 
-    // Inflected Tier-1 proper nouns ending in `de`: NEVER split into `"Berlin de"` / `"BERLİN DE"`.
-    for word in ["Berlinde", "BERLİNDE"] {
+    // Inflected Tier-1 proper nouns ending in `de`: NEVER split into `"Berlin de"` / `"BERLİN DE"`,
+    // and under default options MUST restore the apostrophe cleanly (`"Berlin'de"`, `"BERLİN'DE"`).
+    for (word, expected_def) in [("Berlinde", "Berlin'de"), ("BERLİNDE", "BERLİN'DE")] {
         let res_def = norm.normalize_detailed(word, NormalizeOptions::default());
-        assert!(
-            !res_def.text.contains(' '),
-            "Tier-1 proper noun {word:?} must never split under default opts, got {:?}",
-            res_def.text
+        assert_eq!(
+            res_def.text, expected_def,
+            "Tier-1 proper noun {word:?} must restore apostrophe under default opts"
         );
-        assert!(
-            !res_def.edits.iter().any(|e| e.op == SpanOp::Split),
-            "Tier-1 proper noun {word:?} emitted Split: {:?}",
-            res_def.edits
-        );
+        assert_eq!(manual_splice(word, &res_def.edits), res_def.text);
+        assert_eq!(res_def.edits.len(), 1);
+        assert_eq!(res_def.edits[0].op, SpanOp::Apostrophe);
 
         let res_no_apos = norm.normalize_detailed(word, no_apos_opts);
         assert_eq!(
@@ -917,4 +915,81 @@ fn fix_round_2_tier1_proper_nouns_protected_from_da_de_clitic_split() {
     assert_eq!(norm.normalize("DEMEKKİ"), "DEMEK Kİ");
     assert_eq!(norm.normalize("GELDİKİ"), "GELDİ Kİ");
     assert_eq!(norm.normalize("varmı"), "var mı");
+}
+
+#[test]
+fn fix_round_3_capitalized_pure_tier1_proper_noun_apostrophe_restoration() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Realistic S0 containing BOTH stem and inflected forms (with equal and stem-favored logp)
+    // plus diacritic-bearing context words (`yaşıyorum`, `kitabı`) so `sent_has_diacritics` is true.
+    input.unigrams = vec![
+        uni("berlin", -5.2, 1, 13, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("berlinde", -5.2, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ahmet", -4.8, 1, 14, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ahmetin", -4.8, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("mehmet", -4.7, 1, 14, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("mehmete", -5.5, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ismail", -5.1, 1, 14, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ismailde", -6.0, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("zeynep", -4.9, 1, 14, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("zeynepte", -5.8, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("londra", -5.0, 1, 14, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("londrada", -5.8, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("paris", -4.9, 1, 14, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("pariste", -5.7, 2, 12, 1, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yaşıyorum", -4.9, 14, 1, 0, 0),
+        uni("kitabı", -4.6, 14, 1, 0, 0),
+    ];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // Diacritic-bearing sentences with both stem & inflected form in S0 MUST restore apostrophes.
+    for (src, expected) in [
+        ("Berlinde", "Berlin'de"),
+        ("BERLİNDE", "BERLİN'DE"),
+        ("berlinde", "Berlin'de"),
+        ("Berlinde yaşıyorum", "Berlin'de yaşıyorum"),
+        ("Ahmetin kitabı", "Ahmet'in kitabı"),
+        ("Mehmete kitabı verdim", "Mehmet'e kitabı verdim"),
+        ("İsmailde kitabı var", "İsmail'de kitabı var"),
+        ("Zeynepte kitabı var", "Zeynep'te kitabı var"),
+        ("Londrada yaşıyorum", "Londra'da yaşıyorum"),
+        ("Pariste yaşıyorum", "Paris'te yaşıyorum"),
+    ] {
+        let res = norm.normalize_detailed(src, NormalizeOptions::default());
+        assert_eq!(res.text, expected, "failed for {src:?}");
+        assert_eq!(manual_splice(src, &res.edits), res.text);
+        assert!(
+            res.edits.iter().any(|e| e.op == SpanOp::Apostrophe),
+            "expected SpanOp::Apostrophe on {src:?}, got {:?}",
+            res.edits
+        );
+    }
+
+    // Empty-S0 model with diacritic-bearing context must also restore apostrophes cleanly.
+    let empty_model = compile_model(&base_kkn1_input());
+    let norm_empty = Normalizer::with_model(&analyzer, empty_model);
+    assert_eq!(
+        norm_empty.normalize("Berlinde yaşıyorum"),
+        "Berlin'de yaşıyorum"
+    );
+    assert_eq!(norm_empty.normalize("Ahmetin kitabı"), "Ahmet'in kitabı");
+    assert_eq!(norm_empty.normalize("BERLİNDE"), "BERLİN'DE");
+
+    // `restore_apostrophe: false` MUST keep capitalized pure Tier-1 proper nouns verbatim.
+    let no_apos_opts = NormalizeOptions {
+        restore_apostrophe: false,
+        ..NormalizeOptions::default()
+    };
+    for src in [
+        "Berlinde",
+        "BERLİNDE",
+        "Berlinde yaşıyorum",
+        "Ahmetin kitabı",
+    ] {
+        let res = norm.normalize_detailed(src, no_apos_opts);
+        assert_eq!(res.text, src, "restore_apostrophe=false altered {src:?}");
+        assert!(res.edits.is_empty(), "unexpected edits: {:?}", res.edits);
+    }
 }
