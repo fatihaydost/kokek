@@ -572,6 +572,36 @@ impl Analyzer {
         crate::normalize::suggest::suggest(self, word, max_results)
     }
 
+    /// Returns up to `max_results` spelling suggestions for `word` with explicit edit-distance
+    /// (`max_cost`, clamped to `0.25..=2.0`) and fuzzy automaton DFS node (`max_dfs_nodes`)
+    /// bounds. Designed for latency-critical pipelines (e.g. `kokek-norm` sentence normalization)
+    /// while leaving [`Self::suggest`] unchanged.
+    pub fn suggest_bounded(
+        &self,
+        word: &str,
+        max_results: usize,
+        max_cost: f32,
+        max_dfs_nodes: u32,
+    ) -> Vec<Suggestion> {
+        let budget = crate::normalize::SuggestBudget {
+            max_cost,
+            max_dfs_nodes,
+            ..crate::normalize::SuggestBudget::default()
+        };
+        crate::normalize::suggest::suggest_with_budget(self, word, max_results, budget)
+    }
+
+    /// Returns up to `max_results` spelling suggestions for `word` using custom [`SuggestBudget`]
+    /// search bounds and early-exit controls.
+    pub fn suggest_with_budget(
+        &self,
+        word: &str,
+        max_results: usize,
+        budget: crate::normalize::SuggestBudget,
+    ) -> Vec<Suggestion> {
+        crate::normalize::suggest::suggest_with_budget(self, word, max_results, budget)
+    }
+
     /// Renders the Turkish diacritic- and case-restored surface form corresponding to
     /// `(surface, analysis)` using the active lexicon (`"gozluk"` → `"gözlük"`,
     /// `"Istanbul'dan"` → `"İstanbul'dan"`, `"kitabini"` → `"kitabını"`).

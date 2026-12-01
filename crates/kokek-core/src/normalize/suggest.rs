@@ -43,6 +43,48 @@ pub struct Suggestion {
     pub distance: f32,
 }
 
+/// Search budget and early-exit controls for [`Analyzer::suggest_with_budget`] and
+/// [`Analyzer::suggest_bounded`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SuggestBudget {
+    /// Maximum weighted Damerau-Levenshtein edit distance (clamped to `0.25..=2.0`).
+    pub max_cost: f32,
+    /// Maximum fuzzy CSR automaton DFS nodes visited per search stage.
+    pub max_dfs_nodes: u32,
+    /// When `true` and no pure diacritic restoration (`<= 0.75`) exists, completes Stage 1
+    /// `near_letters` scanning and runs bounded Stage 2a (`W[0]` up to `max_cost`, capped at
+    /// `relaxed_stage2_nodes`) even if a `<= 1.00` verified candidate already exists.
+    pub relax_early_exit: bool,
+    /// Maximum fuzzy CSR automaton DFS nodes for the relaxed Stage 2a expansion.
+    pub relaxed_stage2_nodes: u32,
+}
+
+impl Default for SuggestBudget {
+    fn default() -> Self {
+        Self {
+            max_cost: (MAX_COST as f32) / COST_SCALE_F32,
+            max_dfs_nodes: MAX_TOTAL_DFS_NODES,
+            relax_early_exit: false,
+            relaxed_stage2_nodes: 1_500,
+        }
+    }
+}
+
+#[inline]
+fn max_cost_u16(max_cost: f32) -> u16 {
+    if !max_cost.is_finite() || max_cost <= 0.0 {
+        return COST_DIACRITIC;
+    }
+    let scaled = (max_cost * COST_SCALE_F32).round();
+    if scaled >= MAX_COST as f32 {
+        MAX_COST
+    } else if scaled <= COST_DIACRITIC as f32 {
+        COST_DIACRITIC
+    } else {
+        scaled as u16
+    }
+}
+
 // Integer-scaled edit weights (1 unit = 0.05; exact arithmetic, zero float drift).
 const COST_SCALE_F32: f32 = 20.0;
 const COST_DIACRITIC: u16 = 5; // 0.25
@@ -692,9 +734,13 @@ struct CandidateCollector {
 
 impl CandidateCollector {
     fn new(max_results: usize) -> Self {
+        Self::with_budget(max_results, MAX_COST)
+    }
+
+    fn with_budget(max_results: usize, initial_budget: u16) -> Self {
         Self {
             max_results,
-            budget: MAX_COST,
+            budget: initial_budget.min(MAX_COST),
             entries: HashMap::default(),
             best_verified_cost: INF,
             strong_count: 0,
@@ -942,6 +988,7 @@ struct FuzzyDfsCtx<'a> {
     stem_nodes: u32,
     stem_node_limit: u32,
     total_nodes: u32,
+    total_node_limit: u32,
 }
 
 fn build_byte_offsets(s: &str) -> [usize; DP_COLS] {
@@ -1155,7 +1202,7 @@ fn fuzzy_dfs(
         return;
     }
 
-    if ctx.stem_nodes >= ctx.stem_node_limit || ctx.total_nodes >= MAX_TOTAL_DFS_NODES {
+    if ctx.stem_nodes >= ctx.stem_node_limit || ctx.total_nodes >= ctx.total_node_limit {
         return;
     }
     ctx.stem_nodes += 1;
@@ -1163,7 +1210,7 @@ fn fuzzy_dfs(
 
     let max_cand_len = (target_len + 2).min(MAX_CAND_CHARS);
     for &edge in state_edges(d) {
-        if ctx.stem_nodes >= ctx.stem_node_limit || ctx.total_nodes >= MAX_TOTAL_DFS_NODES {
+        if ctx.stem_nodes >= ctx.stem_node_limit || ctx.total_nodes >= ctx.total_node_limit {
             return;
         }
         if edge.guard != GuardId::Always && !eval_guard(edge.guard, kok, h) {
@@ -1420,6 +1467,7 @@ fn scan_overlay_stems<'a>(
 }
 
 /// Expands a collected list of candidate stems through the continuous-DP fuzzy CSR automaton.
+/// Returns the number of fuzzy DFS nodes visited.
 #[allow(clippy::too_many_arguments)]
 fn expand_stems(
     input_raw: &str,
@@ -1427,10 +1475,11 @@ fn expand_stems(
     target_chars: &[char],
     profile: InputProfile,
     min_raw_tier: u8,
+    total_node_limit: u32,
     stems: &mut [StemMatch<'_>],
     dp: &mut DpWorkspace,
     collector: &mut CandidateCollector,
-) {
+) -> u32 {
     // Prioritize real lexical roots (3+ chars ahead of 1-2 char stems, balancing stem edit cost
     // against unexplained tail length) so long roots are always expanded before short prefixes
     // can exhaust the fuzzy DFS budget.
@@ -1465,6 +1514,7 @@ fn expand_stems(
         stem_nodes: 0,
         stem_node_limit: MAX_NODES_PER_STEM,
         total_nodes: 0,
+        total_node_limit,
     };
 
     for sm in stems.iter() {
@@ -1475,7 +1525,7 @@ fn expand_stems(
         // Once the fuzzy node budget is exhausted, still allow zero-edit exact-suffix stems
         // (they cost ~0.2 us and do not increment `total_nodes`).
         let exact_only_stem = sm.prefix_min_cost.saturating_add(COST_DIACRITIC) > cur_budget;
-        if ctx.total_nodes >= MAX_TOTAL_DFS_NODES && !exact_only_stem {
+        if ctx.total_nodes >= ctx.total_node_limit && !exact_only_stem {
             continue;
         }
         let hit = sm.hit;
@@ -1526,6 +1576,7 @@ fn expand_stems(
             &mut ctx, d0, hit.kok, rank_tier, b, h0, r, pending, 0, 0, false,
         );
     }
+    ctx.total_nodes
 }
 
 /// Probes a candidate lowercase/raw surface with `analyze_strict` and records it if valid at
@@ -1804,6 +1855,8 @@ fn run_layer_b2_plain(
     profile: InputProfile,
     min_raw_tier: u8,
     has_pure_diacritic: bool,
+    budget_cfg: SuggestBudget,
+    max_cost_cap: u16,
     collector: &mut CandidateCollector,
 ) {
     let base = lex.base;
@@ -1850,10 +1903,14 @@ fn run_layer_b2_plain(
     });
 
     // --- Stage 1: tight 1-edit budget (<= 0.80 when Layer A already found a pure diacritic
-    //     match; otherwise full <= 1.00 so 1-edit insertions/substitutions are never clipped) ---
+    //     match; otherwise full <= 1.00, or the caller's full <= 1.25 cap in single-pass bounded
+    //     mode so bounded callers never rescan KKL1 buckets twice) ---
     let saved_budget = collector.budget;
+    let bounded_single_pass = max_cost_cap <= 25 && !budget_cfg.relax_early_exit;
     let stage1_cap = if has_pure_diacritic {
         saved_budget.min(COST_TRANS)
+    } else if bounded_single_pass {
+        saved_budget
     } else {
         saved_budget.min(COST_EDIT)
     };
@@ -1877,8 +1934,11 @@ fn run_layer_b2_plain(
         scan_overlay_stems(lex, target_chars, stage1_cap, &mut dp, &mut stems);
     }
     // Only scan secondary starting letters in Stage 1 if we don't already have a tight (<= 0.75)
-    // verified match (Layer A + B1 already exhaustively check all <= 0.80 edits at pos 0).
-    if collector.best_verified_cost >= COST_TRANS {
+    // verified match, OR when relaxed early-exit is requested without a pure diacritic match.
+    // In single-pass bounded mode (`<= 1.25`), Layer B1 already checked all pos-0 edits across
+    // all 29 letters, so scanning only `core_letters` avoids ~8 extra KKL1 bucket scans per OOV.
+    let relax_active = budget_cfg.relax_early_exit && !has_pure_diacritic;
+    if !bounded_single_pass && (collector.best_verified_cost >= COST_TRANS || relax_active) {
         for &ch in &near_letters[..near_len] {
             scan_letter_bucket(
                 base,
@@ -1899,59 +1959,107 @@ fn run_layer_b2_plain(
         target_chars,
         profile,
         min_raw_tier,
+        budget_cfg.max_dfs_nodes,
         &mut stems,
         &mut dp,
         collector,
     );
 
+    if bounded_single_pass {
+        return;
+    }
+
     if collector.entries.len() < collector.max_results {
         collector.budget = saved_budget;
     }
 
-    // Fast exit: already have a strong (<= 0.75) verified hit, or full `max_results` at <= 1.00.
-    if collector.best_verified_cost < COST_TRANS
-        || (collector.best_verified_cost <= COST_EDIT
-            && collector.entries.len() >= collector.max_results)
-        || collector.budget <= COST_EDIT
-    {
-        return;
-    }
-
-    // --- Stage 1.5: if we already have a verified `0.80..=1.00` hit (Categories 2/3) but fewer
-    //     than `max_results` entries, run a fast `<= 1.25` fill on `W[0]` only (catches double
-    //     Q-keyboard like `kitso -> kitap` at 1.20 without triggering expensive 2.00 search). ---
-    if collector.best_verified_cost <= COST_EDIT {
-        let fill_cap = collector.budget.min(25);
-        collector.budget = fill_cap;
-        stems.clear();
-        scanned = [false; 32];
-        for &ch in &core_letters[..core_len] {
-            scan_letter_bucket(
-                base,
-                ch,
-                &mut scanned,
-                target_chars,
-                fill_cap,
-                min_raw_tier,
-                skip_abbr,
-                &mut dp,
-                &mut stems,
-            );
+    if relax_active {
+        if collector.budget <= COST_EDIT {
+            return;
         }
-        expand_stems(
-            input_raw,
-            target_lower,
-            target_chars,
-            profile,
-            min_raw_tier,
-            &mut stems,
-            &mut dp,
-            collector,
-        );
-        return;
+        // When Stage 1 already found a <= 1.00 hit under relaxed mode, run bounded Stage 2a on
+        // `core_letters` + overlay (`relaxed_stage2_nodes`) so a single rare/OOV decoy never clips
+        // edit-2 recall while keeping p50 latency low.
+        if collector.best_verified_cost <= COST_EDIT {
+            stems.clear();
+            scanned = [false; 32];
+            let stage2_budget = collector.budget;
+            for &ch in &core_letters[..core_len] {
+                scan_letter_bucket(
+                    base,
+                    ch,
+                    &mut scanned,
+                    target_chars,
+                    stage2_budget,
+                    min_raw_tier,
+                    skip_abbr,
+                    &mut dp,
+                    &mut stems,
+                );
+            }
+            if min_raw_tier == 2 {
+                scan_overlay_stems(lex, target_chars, stage2_budget, &mut dp, &mut stems);
+            }
+            expand_stems(
+                input_raw,
+                target_lower,
+                target_chars,
+                profile,
+                min_raw_tier,
+                budget_cfg.relaxed_stage2_nodes,
+                &mut stems,
+                &mut dp,
+                collector,
+            );
+            return;
+        }
+    } else {
+        // Fast exit: already have a strong (<= 0.75) verified hit, or full `max_results` at <= 1.00.
+        if collector.best_verified_cost < COST_TRANS
+            || (collector.best_verified_cost <= COST_EDIT
+                && collector.entries.len() >= collector.max_results)
+            || collector.budget <= COST_EDIT
+        {
+            return;
+        }
+
+        // --- Stage 1.5: if we already have a verified `0.80..=1.00` hit (Categories 2/3) but fewer
+        //     than `max_results` entries, run a fast `<= 1.25` fill on `W[0]` only (catches double
+        //     Q-keyboard like `kitso -> kitap` at 1.20 without triggering expensive 2.00 search). ---
+        if collector.best_verified_cost <= COST_EDIT {
+            let fill_cap = collector.budget.min(25);
+            collector.budget = fill_cap;
+            stems.clear();
+            scanned = [false; 32];
+            for &ch in &core_letters[..core_len] {
+                scan_letter_bucket(
+                    base,
+                    ch,
+                    &mut scanned,
+                    target_chars,
+                    fill_cap,
+                    min_raw_tier,
+                    skip_abbr,
+                    &mut dp,
+                    &mut stems,
+                );
+            }
+            expand_stems(
+                input_raw,
+                target_lower,
+                target_chars,
+                profile,
+                min_raw_tier,
+                budget_cfg.max_dfs_nodes,
+                &mut stems,
+                &mut dp,
+                collector,
+            );
+            return;
+        }
     }
 
-    // --- Stage 2a: full 2-edit search (up to 2.00) on core letters W[0] + twin(W[0]) first ---
+    // --- Stage 2a: full 2-edit search (up to `max_cost_cap`) on core letters W[0] + twin(W[0]) ---
     stems.clear();
     scanned = [false; 32];
     let stage2_budget = collector.budget;
@@ -1977,6 +2085,7 @@ fn run_layer_b2_plain(
         target_chars,
         profile,
         min_raw_tier,
+        budget_cfg.max_dfs_nodes,
         &mut stems,
         &mut dp,
         collector,
@@ -2006,6 +2115,7 @@ fn run_layer_b2_plain(
                 target_chars,
                 profile,
                 min_raw_tier,
+                budget_cfg.max_dfs_nodes,
                 &mut stems,
                 &mut dp,
                 collector,
@@ -2013,8 +2123,10 @@ fn run_layer_b2_plain(
         }
     }
 
-    // --- Stage 2c: wide 29-letter fallback ONLY if still no strong/moderate verified match ---
-    if collector.best_verified_cost > 30
+    // --- Stage 2c: wide 29-letter fallback ONLY if still no strong/moderate verified match
+    //     and caller requested full > 1.25 budget (B1 already checks pos-0 edits <= 1.00). ---
+    if max_cost_cap > 25
+        && collector.best_verified_cost > 30
         && collector.entries.len() < collector.max_results
         && collector.budget > COST_EDIT
     {
@@ -2040,6 +2152,7 @@ fn run_layer_b2_plain(
                 target_chars,
                 profile,
                 min_raw_tier,
+                budget_cfg.max_dfs_nodes,
                 &mut stems,
                 &mut dp,
                 collector,
@@ -2060,6 +2173,8 @@ fn run_layer_b2_apostrophe(
     tail_raw: &str,
     profile: InputProfile,
     min_raw_tier: u8,
+    max_cost_cap: u16,
+    max_dfs_nodes: u32,
     collector: &mut CandidateCollector,
 ) {
     let head_lower = sapkasiz(&kucult(head_raw));
@@ -2121,6 +2236,7 @@ fn run_layer_b2_apostrophe(
                     stem_nodes: 0,
                     stem_node_limit: MAX_NODES_PER_STEM,
                     total_nodes: 0,
+                    total_node_limit: max_dfs_nodes,
                 };
                 fuzzy_dfs(
                     &mut ctx,
@@ -2259,7 +2375,7 @@ fn run_layer_b2_apostrophe(
     }
 
     // If no priority head matched tightly, scan remaining letters in G for pos-0 edits.
-    if matched_heads.iter().all(|(d, _)| *d > COST_EDIT) {
+    if max_cost_cap > 25 && matched_heads.iter().all(|(d, _)| *d > COST_EDIT) {
         head_stems.clear();
         for &ch in &TR_ALPHABET {
             scan_letter_bucket(
@@ -2300,7 +2416,7 @@ fn run_layer_b2_apostrophe(
     let mut total_nodes = 0u32;
 
     for (d_head, hit) in matched_heads {
-        if total_nodes >= MAX_TOTAL_DFS_NODES || d_head > collector.budget {
+        if total_nodes >= max_dfs_nodes || d_head > collector.budget {
             break;
         }
         let rem_budget = collector.budget - d_head;
@@ -2328,6 +2444,7 @@ fn run_layer_b2_apostrophe(
             stem_nodes: 0,
             stem_node_limit: MAX_NODES_PER_STEM,
             total_nodes,
+            total_node_limit: max_dfs_nodes,
         };
         fuzzy_dfs(&mut ctx, d0, hit.kok, rt, b, h0, 0, pending, 0, 0, false);
         total_nodes = ctx.total_nodes;
@@ -2367,6 +2484,16 @@ fn run_layer_b2_apostrophe(
 
 /// Core entrypoint backing [`Analyzer::suggest`].
 pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Vec<Suggestion> {
+    suggest_with_budget(analyzer, word, max_results, SuggestBudget::default())
+}
+
+/// Core entrypoint backing [`Analyzer::suggest_with_budget`] and [`Analyzer::suggest_bounded`].
+pub(crate) fn suggest_with_budget(
+    analyzer: &Analyzer,
+    word: &str,
+    max_results: usize,
+    budget: SuggestBudget,
+) -> Vec<Suggestion> {
     if max_results == 0 || word.is_empty() || !word.chars().any(char::is_alphabetic) {
         return Vec::new();
     }
@@ -2424,7 +2551,8 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
         has_apos,
     };
 
-    let mut collector = CandidateCollector::new(max_results);
+    let max_cost_cap = max_cost_u16(budget.max_cost);
+    let mut collector = CandidateCollector::with_budget(max_results, max_cost_cap);
 
     // Layer A — Diacritic restoration (0.25 per restored/swapped diacritic).
     let word_ascii = ascii_katla(word);
@@ -2458,6 +2586,8 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
                 tail_raw,
                 profile,
                 2,
+                max_cost_cap,
+                budget.max_dfs_nodes,
                 &mut collector,
             );
         } else {
@@ -2491,6 +2621,8 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
             profile,
             2,
             has_pure_diacritic,
+            budget,
+            max_cost_cap,
             &mut collector,
         );
     }
@@ -2528,6 +2660,8 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
                     tail_raw,
                     profile,
                     1,
+                    max_cost_cap,
+                    budget.max_dfs_nodes,
                     &mut collector,
                 );
             }
@@ -2550,6 +2684,8 @@ pub(crate) fn suggest(analyzer: &Analyzer, word: &str, max_results: usize) -> Ve
                 profile,
                 1,
                 false,
+                budget,
+                max_cost_cap,
                 &mut collector,
             );
         }
@@ -3206,6 +3342,73 @@ mod tests {
             p95 / 1000.0,
             mean,
             mean / 1000.0
+        );
+    }
+
+    #[test]
+    fn suggest_with_default_budget_matches_suggest() {
+        let analyzer = Analyzer::new();
+        for w in [
+            "kitaplarimizdan",
+            "kitso",
+            "gidiyorm",
+            "Ankra'dan",
+            "geliyrum",
+            "qwertyuiop",
+        ] {
+            let a = analyzer.suggest(w, 8);
+            let b = analyzer.suggest_with_budget(w, 8, SuggestBudget::default());
+            assert_eq!(a, b, "default SuggestBudget diverged on {w}");
+        }
+    }
+
+    #[test]
+    fn suggest_bounded_respects_max_cost_and_node_limit() {
+        let analyzer = Analyzer::new();
+        // `kitso` -> `kitap` has distance 1.20 (2 Q-neighbor edits: s->a 0.60, o->p 0.60)
+        // or 1-edit words <= 1.25; strict <= 1.25 bound must exclude any candidate > 1.25.
+        for w in ["kitso", "geliyrum", "gidiyorm", "zxcvbnm", "kitplrmz"] {
+            let bounded = analyzer.suggest_bounded(w, 8, 1.25, 400);
+            for s in &bounded {
+                assert!(
+                    s.distance <= 1.2501,
+                    "suggest_bounded exceeded max_cost=1.25 on {w}: {:?}",
+                    s
+                );
+            }
+        }
+        // Tight node limit 0 still finds exact / Layer A / B1 candidates without panicking.
+        let fast = analyzer.suggest_bounded("kitaplarimizdan", 5, 1.25, 0);
+        assert!(
+            fast.iter().any(|s| s.word == "kitaplarımızdan"),
+            "expected diacritic hit under 0 DFS nodes, got {:?}",
+            fast
+        );
+    }
+
+    #[test]
+    fn suggest_with_relaxed_early_exit_expands_past_single_le1_hit() {
+        let analyzer = Analyzer::new();
+        // `bırk` -> `bırak` is distance 1.00 (1 insertion), `bıraktı` / 2-edit forms > 1.00.
+        // Verify relaxed early exit never loses standard <= 1.00 hits and runs cleanly within
+        // `relaxed_stage2_nodes` returning >= as many candidates when pool < max_results.
+        let std_res = analyzer.suggest("kitso", 12);
+        let relaxed = analyzer.suggest_with_budget(
+            "kitso",
+            12,
+            SuggestBudget {
+                max_cost: 2.0,
+                max_dfs_nodes: 2_000,
+                relax_early_exit: true,
+                relaxed_stage2_nodes: 1_500,
+            },
+        );
+        assert!(!relaxed.is_empty());
+        assert!(
+            relaxed.len() >= std_res.len(),
+            "relaxed early exit should not return fewer candidates ({} vs {})",
+            relaxed.len(),
+            std_res.len()
         );
     }
 }

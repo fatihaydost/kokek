@@ -3,7 +3,7 @@
 pub mod informal;
 pub mod suggest;
 pub use informal::{InformalRewrite, InformalRewriteKind};
-pub use suggest::Suggestion;
+pub use suggest::{SuggestBudget, Suggestion};
 
 use std::borrow::Cow;
 

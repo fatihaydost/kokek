@@ -993,3 +993,168 @@ fn fix_round_3_capitalized_pure_tier1_proper_noun_apostrophe_restoration() {
         assert!(res.edits.is_empty(), "unexpected edits: {:?}", res.edits);
     }
 }
+
+#[test]
+fn oov_s0_s0_split_qkey_typos_abbrev_spell_and_mixed_case_i_brands() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Deliberately leave `splits` empty to verify the bounded OOV 1->2 S0+S0 splitter works
+    // without S6 memorization.
+    input.unigrams = vec![
+        uni("herhangi", -4.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni(
+            "bir",
+            -2.5,
+            14,
+            1,
+            0,
+            CasingRole::FLAG_ASCII_CLEAN | CasingRole::FLAG_STOPWORD,
+        ),
+        uni("çok", -3.1, 14, 1, 0, 0),
+        uni("güzel", -4.1, 14, 1, 0, 0),
+        uni("iyi", -3.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("akşamlar", -5.0, 14, 1, 0, 0),
+        uni("sorun", -4.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("kitap", -4.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("okudum", -4.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("evet", -3.9, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("geldim", -4.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("gün", -3.7, 14, 1, 0, 0),
+        uni(
+            "openai",
+            -5.2,
+            0,
+            15,
+            0,
+            CasingRole::FLAG_FOREIGN_KEEP | CasingRole::FLAG_ASCII_CLEAN,
+        ),
+        uni(
+            "fastapi",
+            -5.6,
+            0,
+            15,
+            0,
+            CasingRole::FLAG_FOREIGN_KEEP | CasingRole::FLAG_ASCII_CLEAN,
+        ),
+        uni("yeni", -3.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("model", -4.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("tbmm", -4.8, 0, 0, 15, CasingRole::FLAG_ASCII_CLEAN),
+        uni("tdk", -5.1, 0, 0, 15, CasingRole::FLAG_ASCII_CLEAN),
+    ];
+    input.bigrams = vec![
+        bi("herhangi", "bir", 2.8),
+        bi("çok", "güzel", 3.1),
+        bi("iyi", "akşamlar", 3.4),
+        bi("kitap", "okudum", 2.6),
+        bi("openai", "yeni", 2.2),
+        bi("fastapi", "yeni", 2.0),
+    ];
+    input.brands = vec![
+        ("openai".to_string(), "OpenAI".to_string()),
+        ("fastapi".to_string(), "FastAPI".to_string()),
+    ];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // 1. OOV 1->2 S0+S0 splits + splice equivalence (with zero S6 entries!).
+    for (src, expected) in [
+        ("herhangibir sorun", "herhangi bir sorun"),
+        ("çokgüzel bir gün", "çok güzel bir gün"),
+        ("cokguzel bir gun", "çok güzel bir gün"),
+        ("iyiaksamlar", "iyi akşamlar"),
+    ] {
+        let res = norm.normalize_detailed(src, NormalizeOptions::default());
+        assert_eq!(res.text, expected, "OOV S0+S0 split failed on {src:?}");
+        assert_eq!(manual_splice(src, &res.edits), res.text);
+        assert!(
+            res.edits.iter().any(|e| e.op == SpanOp::Split),
+            "expected SpanOp::Split on {src:?}, got {:?}",
+            res.edits
+        );
+    }
+
+    // 2. Turkish Q-keyboard `q/w/x` typos are NOT skipped by `skip_suggest_shape`.
+    for (src, expected) in [
+        ("kitqp okudum", "kitap okudum"),
+        ("güzxl bir gün", "güzel bir gün"),
+        ("wvet geldim", "evet geldim"),
+    ] {
+        let res = norm.normalize_detailed(src, NormalizeOptions::default());
+        assert_eq!(res.text, expected, "Q-key q/w/x typo failed on {src:?}");
+        assert_eq!(manual_splice(src, &res.edits), res.text);
+    }
+
+    // 3. `Pos::Abbreviation` (`TBMM`, `TDK`) is NOT hit by the -2.60 Tier-1 penalty in spellcheck.
+    for abbr in ["TBMM", "TDK"] {
+        let suggs = norm.suggest(abbr, 5);
+        assert_eq!(
+            suggs.first().map(|s| s.word.as_str()),
+            Some(abbr),
+            "expected exact abbreviation {abbr} at Top-1, got {suggs:?}"
+        );
+        assert!(
+            suggs[0].score > 3.0,
+            "abbreviation {abbr} should not receive -2.60 penalty, got score {}",
+            suggs[0].score
+        );
+    }
+
+    // 4. Mixed-case `'I'` brand lookup (`OpenAI`, `FastAPI`) preserves canonical spelling and
+    //    queries ASCII lowercase `"openai"`/`"fastapi"` in S0/S1 without Turkish `'I' -> 'ı'` skew.
+    assert_eq!(norm.normalize("OpenAI yeni model"), "OpenAI yeni model");
+    assert_eq!(norm.normalize("FastAPI yeni model"), "FastAPI yeni model");
+    assert_eq!(norm.normalize("openai yeni model"), "OpenAI yeni model");
+}
+
+#[test]
+fn clean_formal_protects_acronyms_spaced_apostrophes_and_oov_harmony_names() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    input.unigrams = vec![
+        uni("deyip", -4.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("manga", -4.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yerden", -4.4, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yeni", -3.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("karar", -3.9, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("aldı", -3.6, 14, 1, 0, 0),
+        uni("büyük", -3.4, 14, 1, 0, 0),
+    ];
+    // Register consonant skeletons that collide with short ALL-CAPS acronyms (`DYP`, `MNG`).
+    input.consonant_skeletons = vec![
+        ("dyp".to_string(), vec!["deyip".to_string()]),
+        ("mng".to_string(), vec!["manga".to_string()]),
+    ];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // 1. Short ALL-CAPS acronyms must NOT expand via S5 vowel-drop (`DYP != DEYİP`, `MNG != MANGA`).
+    assert_eq!(norm.normalize("DYP yeni karar aldı"), "DYP yeni karar aldı");
+    assert_eq!(norm.normalize("MNG yeni karar aldı"), "MNG yeni karar aldı");
+
+    // 2. Detached suffixes after spaced apostrophe (`' ı`, `' lerden`, `' nda`), after numbers
+    //    (`1970 lerden`, `1960 lardaki`), `nd-` onset suffixes (`Grubu ndan`), single-char Ottoman
+    //    izafet (`Defter - i Aşk`), and short lowercase `Pos::Abbreviation` fragments (`b`, `c`,
+    //    `cm`) must NOT be uppercased or rewritten.
+    for clean in [
+        "Türkbank ' ı aldı",
+        "2000 ' lerden beri",
+        "1990 ' nda büyük karar",
+        "1970 lerden beri",
+        "1960 lardaki büyük karar",
+        "Oyak Grubu ndan karar",
+        "Defter - i Aşk büyük",
+        "madde b ve c",
+        "5 cm büyük",
+    ] {
+        let res = norm.normalize_detailed(clean, NormalizeOptions::default());
+        assert_eq!(res.text, clean, "clean formal sentence altered: {clean:?}");
+        assert!(
+            res.edits.is_empty(),
+            "unexpected edits on {clean:?}: {:?}",
+            res.edits
+        );
+    }
+
+    // 3. Tight single-quoted ASCII word (`'buyuk'`) STILL deasciifies normally.
+    assert_eq!(norm.normalize("'buyuk' karar"), "'büyük' karar");
+}

@@ -658,3 +658,56 @@ fn embedded_bootstrap_model_deasciifies_cleanly() {
         "akşamlar güzel"
     );
 }
+
+#[test]
+fn partially_diacriticized_oov_words_restore_cleanly() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    input.unigrams = vec![
+        uni("çalışıyorum", -4.8, 0),
+        uni("görüşmek", -4.7, 0),
+        uni("üzere", -4.1, 0),
+        uni("teşekkür", -4.5, 0),
+        uni("ederim", -4.2, CasingRole::FLAG_ASCII_CLEAN),
+        uni("günaydın", -4.6, 0),
+        uni("arkadaşlar", -4.4, 0),
+    ];
+    let model = compile_model(&input);
+    let opts = DeasciifyOptions::default();
+
+    for (src, expected) in [
+        ("çalisiyorum", "çalışıyorum"),
+        ("görüsmek üzere", "görüşmek üzere"),
+        ("teşekkur ederim", "teşekkür ederim"),
+        ("günaydin arkadaşlar", "günaydın arkadaşlar"),
+    ] {
+        assert_eq!(
+            deasciify_text(&analyzer, &model, src, &opts),
+            expected,
+            "partial diacritic restoration failed on {src:?}"
+        );
+    }
+
+    #[cfg(feature = "train-hooks")]
+    {
+        use kokek_norm::deasciify::{extract_deasc_dense_features, generate_deasc_candidates};
+        let cands = generate_deasc_candidates(&analyzer, &model, "çalisiyorum", &opts);
+        let id = &cands[0];
+        let fixed = match cands.iter().find(|c| c.surface == "çalışıyorum") {
+            Some(c) => c,
+            None => panic!("expected 'çalışıyorum' candidate for 'çalisiyorum'"),
+        };
+        let f_id = extract_deasc_dense_features(&model, "çalisiyorum", "", "", "", id, true);
+        let f_fix = extract_deasc_dense_features(&model, "çalisiyorum", "", "", "", fixed, true);
+        assert!(
+            f_id[6].abs() < 1e-6,
+            "broken OOV partial-diacritic identity must get preserves_tr_diacritics=0.0, got {}",
+            f_id[6]
+        );
+        assert!(
+            (f_fix[6] - 1.0).abs() < 1e-6,
+            "valid restoration preserving explicit 'ç' must get preserves_tr_diacritics=1.0, got {}",
+            f_fix[6]
+        );
+    }
+}

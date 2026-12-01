@@ -9,6 +9,8 @@
 //! - `--eval-kokek-core --gold <data.txt> [--mode flexible|informal] [--dump-preds <out.txt>] [--json <out.json>]`
 //! - `--eval-kokek-norm --gold <data.txt> [--model <norm.kkn1>] [--task deasciify|normalize|both] [--dump-preds <prefix>] [--label <name>] [--json <out.json>]`
 //! - `--eval-kokek-norm-spell --typos <typos.tsv> [--model <norm.kkn1>] [--mode isolated|context|both] [--dump-preds <prefix>] [--label <name>] [--json <out.json>]`
+//! - `--eval-trmor-clean [--trmor <path>] [--model <norm.kkn1>] [--json <out.json>]`
+//! - `--bench-cold --gold <data.txt> [--model <norm.kkn1>]`
 //! - `--gen-typos-4000 <out.tsv> [--trmor <path>] [--seed <u64>] [--per-cat <usize>]`
 //! - `--eval-kokek-core-spell --typos <typos.tsv> [--dump-preds <out.tsv>] [--json <out.json>]`
 //! - `--score-spell-preds <preds.tsv> --typos <typos.tsv> [--label <name>] [--json <out.json>]`
@@ -1455,6 +1457,13 @@ Commands:
       Benchmark kokek-norm Normalizer::suggest and/or suggest_in_context (CacheConfig::Disabled)
       on the locked 4,000-typo TSV, reporting Top-1/Top-5 CI & CS + p50/p95/mean us.
 
+  --eval-trmor-clean [--trmor <trmor2018.train>] [--model <norm.kkn1>] [--json <out.json>]
+      Evaluate clean formal Turkish preservation on locked TrMor2018 <DOC> test split (b%10==9).
+
+  --bench-cold --gold <data.txt> [--model <norm.kkn1>]
+      Measure cold Analyzer + Normalizer startup latency and independent cold-cache deasciify
+      and normalize throughput (fresh Analyzer per task) on the 2,000-tweet input set.
+
   --gen-typos-4000 <out.tsv> [--trmor <trmor2018.train>] [--seed 20261124] [--per-cat 1000]
       Generate deterministic 4,000-typo TrMor2018 <DOC> (b%10==9) benchmark TSV.
 
@@ -1799,10 +1808,14 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
         }
         let deasc_secs = t_deasc.elapsed().as_secs_f64();
 
+        // Construct a fresh Analyzer + Normalizer for `normalize` so `deasciify` never pre-warms
+        // `Analyzer`'s internal cache before measuring `normalize` throughput.
+        let analyzer_norm = Analyzer::new();
+        let normalizer_norm = load_normalizer(&analyzer_norm, model_path.as_deref())?;
         let t_norm = Instant::now();
         let mut norm_bytes = 0usize;
         for r in &rows {
-            norm_bytes += normalizer.normalize(&r.pre).len();
+            norm_bytes += normalizer_norm.normalize(&r.pre).len();
         }
         let norm_secs = t_norm.elapsed().as_secs_f64();
 
@@ -1872,8 +1885,10 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
                     &format!("{base_lbl} [deasciify]"),
                     deasc_dump.as_deref(),
                 )?;
+                let analyzer_norm = Analyzer::new();
+                let normalizer_norm = load_normalizer(&analyzer_norm, model_path.as_deref())?;
                 let (_, _, norm_json) = eval_norm_tweet_task(
-                    &normalizer,
+                    &normalizer_norm,
                     &rows,
                     true,
                     &format!("{base_lbl} [normalize]"),

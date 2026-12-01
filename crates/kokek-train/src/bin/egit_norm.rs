@@ -16,6 +16,7 @@
 //!    `KKN1` compilation via `kokek_compiler::kkn1`, `f32 vs i16` quantization fidelity audit,
 //!    and strictly dev-only evaluation (`dev_fw2.txt` + `TrMor2018` `b % 10 == 8`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
@@ -45,7 +46,7 @@ use kokek_norm::deasciify::{
 };
 use kokek_norm::kkn1::{
     CHAR_HARMONY_STATES, CHAR_SCHEMA_HASH, CasingRole, DEASC_SCHEMA_HASH, NORM_SCHEMA_HASH,
-    NormalizationModel,
+    NormalizationModel, fnv1a_64,
 };
 use kokek_norm::protect::{TokenClass, scan_protected_tokens};
 use kokek_norm::span_norm::{
@@ -73,7 +74,7 @@ const INIT_DEASC_DENSE: [f32; DEASC_DENSE_DIM] = [
 /// Default warm-start dense weights matching `kokek_norm::span_norm::DEFAULT_NORM_DENSE`.
 const INIT_NORM_DENSE: [f32; NORM_DENSE_DIM] = [
     3.20, 1.10, 0.90, 0.25, 0.25, 0.75, 0.20, 1.40, 0.45, 2.80, 0.90, 0.80, 1.85, 2.40, 0.65,
-    -0.22, 2.20, 1.80, 1.50, -0.55, -4.50, -0.80, 0.35, 0.85,
+    -0.22, 3.30, 1.80, 3.40, -0.55, -4.50, -0.80, 0.35, 0.85,
 ];
 
 /// High-frequency Turkish function/stop words tagged `CasingRole::FLAG_STOPWORD`.
@@ -247,7 +248,6 @@ const SEED_FOREIGN_KEEP: &[&str] = &[
     "baby",
     "backend",
     "backup",
-    "barbie",
     "beach",
     "beauty",
     "best",
@@ -592,7 +592,6 @@ const SEED_FOREIGN_KEEP: &[&str] = &[
     "kid",
     "kids",
     "kill",
-    "kinder",
     "king",
     "kit",
     "kitchen",
@@ -2877,12 +2876,127 @@ fn apply_vowel_drop_noise(word: &str, rng: &mut Rng64) -> Option<String> {
     }
 }
 
+fn normalize_curly_apostrophes(s: &str) -> Cow<'_, str> {
+    if !s.contains(['’', '‘', '‛', 'ʼ']) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(
+        s.chars()
+            .map(|c| match c {
+                '’' | '‘' | '‛' | 'ʼ' => '\'',
+                other => other,
+            })
+            .collect(),
+    )
+}
+
+#[inline]
+fn lm_lower_token(tok: &str) -> String {
+    if tok.is_ascii() && is_mixed_case(tok) {
+        tok.to_ascii_lowercase()
+    } else {
+        kucult(tok)
+    }
+}
+
+/// Drops a strict proper subset (`1 .. positions.len()`) of Turkish diacritics inside a word
+/// containing `>= 2` explicit Turkish diacritics (`çalışıyorum` -> `çalisiyorum`, `görüşmek` ->
+/// `görüsmek`), leaving at least one explicit diacritic intact.
+fn fold_partial_diacritics_word(word: &str, rng: &mut Rng64) -> Option<String> {
+    let chars: Vec<char> = word.chars().collect();
+    let diac_pos: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &c)| {
+            matches!(
+                c,
+                'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü'
+            )
+            .then_some(i)
+        })
+        .collect();
+    if diac_pos.len() < 2 {
+        return None;
+    }
+    let drop_n = 1 + rng.range(diac_pos.len() - 1);
+    let mut order = diac_pos;
+    rng.shuffle(&mut order);
+    let drop_set: BTreeSet<usize> = order.into_iter().take(drop_n).collect();
+    let mut out = String::with_capacity(word.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if drop_set.contains(&i) {
+            let folded = match c {
+                'ç' => 'c',
+                'ğ' => 'g',
+                'ı' => 'i',
+                'ö' => 'o',
+                'ş' => 's',
+                'ü' => 'u',
+                'Ç' => 'C',
+                'Ğ' => 'G',
+                'İ' => 'I',
+                'Ö' => 'O',
+                'Ş' => 'S',
+                'Ü' => 'U',
+                other => other,
+            };
+            out.push(folded);
+        } else {
+            out.push(c);
+        }
+    }
+    if out != word { Some(out) } else { None }
+}
+
 fn apply_simple_typo_noise(word: &str, rng: &mut Rng64) -> Option<String> {
     let mut chars: Vec<char> = word.chars().collect();
     if chars.len() < 4 || !chars.iter().all(|c| c.is_alphabetic()) {
         return None;
     }
-    let kind = rng.range(3);
+    let q_pairs: &[(char, &[char])] = &[
+        ('a', &['s', 'q', 'z', 'w']),
+        ('s', &['a', 'd', 'w', 'x']),
+        ('d', &['s', 'f', 'e', 'x']),
+        ('f', &['d', 'g', 'r', 'c']),
+        ('g', &['f', 'h', 't', 'v']),
+        ('h', &['g', 'j', 'y', 'b']),
+        ('j', &['h', 'k', 'u', 'n']),
+        ('k', &['j', 'l', 'ı', 'm']),
+        ('l', &['k', 'ş', 'o', 'ö']),
+        ('ş', &['l', 'i', 'p', 'ğ', 'ç']),
+        ('i', &['ş', 'ğ', 'ü']),
+        ('e', &['w', 'r', 'd', 's']),
+        ('r', &['e', 't', 'f', 'd']),
+        ('t', &['r', 'y', 'g', 'f']),
+        ('y', &['t', 'u', 'h', 'g']),
+        ('u', &['y', 'ı', 'j', 'h']),
+        ('ı', &['u', 'o', 'k', 'j']),
+        ('o', &['ı', 'p', 'l', 'k']),
+        ('p', &['o', 'ğ', 'ş', 'l']),
+        ('ğ', &['p', 'ü', 'ş', 'i']),
+        ('ü', &['ğ', 'i']),
+        ('z', &['a', 's', 'x']),
+        ('c', &['x', 'v', 'd', 'f']),
+        ('v', &['c', 'b', 'f', 'g']),
+        ('b', &['v', 'n', 'g', 'h']),
+        ('n', &['b', 'm', 'h', 'j']),
+        ('m', &['n', 'ö', 'j', 'k']),
+        ('ö', &['m', 'ç', 'k', 'l']),
+        ('ç', &['ö', 'l', 'ş']),
+    ];
+    let voicing_pairs: &[(char, &[char])] = &[
+        ('p', &['b']),
+        ('b', &['p']),
+        ('t', &['d']),
+        ('d', &['t']),
+        ('k', &['g', 'ğ']),
+        ('g', &['k']),
+        ('ğ', &['k']),
+        ('c', &['ç']),
+        ('ç', &['c']),
+    ];
+
+    let kind = rng.range(5);
     match kind {
         0 => {
             // Adjacent transposition.
@@ -2900,33 +3014,8 @@ fn apply_simple_typo_noise(word: &str, rng: &mut Rng64) -> Option<String> {
             let pos = 1 + rng.range(chars.len() - 1);
             chars.remove(pos);
         }
-        _ => {
-            // Turkish Q-keyboard nearby substitution.
-            let q_pairs: &[(char, &[char])] = &[
-                ('a', &['s', 'q', 'z']),
-                ('s', &['a', 'd', 'w']),
-                ('d', &['s', 'f', 'e']),
-                ('f', &['d', 'g', 'r']),
-                ('g', &['f', 'h', 't']),
-                ('h', &['g', 'j', 'y']),
-                ('j', &['h', 'k', 'u']),
-                ('k', &['j', 'l', 'ı']),
-                ('l', &['k', 'ş', 'o']),
-                ('e', &['w', 'r', 'd']),
-                ('r', &['e', 't', 'f']),
-                ('t', &['r', 'y', 'g']),
-                ('y', &['t', 'u', 'h']),
-                ('u', &['y', 'ı', 'j']),
-                ('i', &['ş', 'ü', 'ç']),
-                ('o', &['ı', 'p', 'l']),
-                ('p', &['o', 'ğ', 'ş']),
-                ('n', &['b', 'm', 'h']),
-                ('m', &['n', 'ö', 'j']),
-                ('b', &['v', 'n', 'g']),
-                ('v', &['c', 'b', 'f']),
-                ('c', &['x', 'v', 'd']),
-                ('z', &['a', 's']),
-            ];
+        2 => {
+            // Turkish Q-keyboard nearby substitution (including Turkish diacritic keys).
             let mut cands = Vec::new();
             for (i, &c) in chars.iter().enumerate() {
                 if let Some(&(_, reps)) = q_pairs.iter().find(|&&(k, _)| k == c) {
@@ -2938,6 +3027,33 @@ fn apply_simple_typo_noise(word: &str, rng: &mut Rng64) -> Option<String> {
             }
             let (pos, reps) = cands[rng.range(cands.len())];
             chars[pos] = reps[rng.range(reps.len())];
+        }
+        3 => {
+            // Turkish voicing alternation swap (p<->b, t<->d, k<->g/ğ, c<->ç).
+            let mut cands = Vec::new();
+            for (i, &c) in chars.iter().enumerate() {
+                if let Some(&(_, reps)) = voicing_pairs.iter().find(|&&(k, _)| k == c) {
+                    cands.push((i, reps));
+                }
+            }
+            if cands.is_empty() {
+                return None;
+            }
+            let (pos, reps) = cands[rng.range(cands.len())];
+            chars[pos] = reps[rng.range(reps.len())];
+        }
+        _ => {
+            // Single interior insertion (duplicate or adjacent Q-neighbor key).
+            let pos = 1 + rng.range(chars.len() - 1);
+            let anchor = chars[pos];
+            let ins = if let Some(&(_, reps)) = q_pairs.iter().find(|&&(k, _)| k == anchor)
+                && rng.range(2) == 0
+            {
+                reps[rng.range(reps.len())]
+            } else {
+                anchor
+            };
+            chars.insert(pos, ins);
         }
     }
     let out: String = chars.into_iter().collect();
@@ -2992,7 +3108,9 @@ fn generate_aligned_synthetic_example(
     analyzer: Option<&Analyzer>,
 ) -> AlignedSyntheticExample {
     let mut rng = Rng64::new(seed);
-    let scanned = scan_protected_tokens(clean_sentence);
+    let normalized_clean = normalize_curly_apostrophes(clean_sentence);
+    let clean_ref: &str = normalized_clean.as_ref();
+    let scanned = scan_protected_tokens(clean_ref);
     if scanned.is_empty() {
         return AlignedSyntheticExample {
             noisy_tokens: Vec::new(),
@@ -3019,21 +3137,31 @@ fn generate_aligned_synthetic_example(
         }
     };
 
-    // ~30% completely untouched clean sentences to enforce Clean-IV & formal preservation!
-    if rng.next_f64() < 0.30 {
+    // ~28% completely untouched clean sentences to enforce Clean-IV & formal preservation!
+    if rng.next_f64() < 0.28 {
         return make_clean();
     }
 
-    // Choose a mix of active channels for this sentence (1..=4 channels).
-    let do_deascii_all = rng.next_f64() < 0.38;
-    let do_deascii_partial = !do_deascii_all && rng.next_f64() < 0.35;
+    // Choose a mix of active channels for this sentence (Spec §5.4 complete 7 channels, including
+    // 100% / 50% / 25% mixed diacritic drop tiers and intra-word partial diacritic drops).
+    let diac_roll = rng.next_f64();
+    let diac_prob = if diac_roll < 0.32 {
+        1.0 // 100% ASCII fold
+    } else if diac_roll < 0.56 {
+        0.50 // 50% mixed fold
+    } else if diac_roll < 0.78 {
+        0.25 // 25% light mixed fold (Spec §5.4)
+    } else {
+        0.0
+    };
+    let do_partial_diac = diac_prob < 1.0 && rng.next_f64() < 0.45;
     let do_lower_bos_common = rng.next_f64() < 0.35;
-    let do_proper = rng.next_f64() < 0.65;
-    let do_clitic = rng.next_f64() < 0.65;
+    let do_proper = rng.next_f64() < 0.70;
+    let do_clitic = rng.next_f64() < 0.68;
     let do_spoken = rng.next_f64() < 0.50;
     let do_elong = rng.next_f64() < 0.30;
-    let do_vowel_drop = rng.next_f64() < 0.35;
-    let do_typo = rng.next_f64() < 0.35;
+    let do_vowel_drop = rng.next_f64() < 0.38;
+    let do_typo = rng.next_f64() < 0.38;
 
     let mut noisy_tokens: Vec<String> = Vec::with_capacity(scanned.len() + 2);
     let mut spans: Vec<AlignedSpan> = Vec::with_capacity(scanned.len() + 2);
@@ -3044,6 +3172,7 @@ fn generate_aligned_synthetic_example(
     let mut elong_used = false;
     let mut vdrop_used = false;
     let mut typo_used = false;
+    let mut oov_fuse_used = false;
 
     while i < scanned.len() {
         let tok = scanned[i];
@@ -3059,11 +3188,12 @@ fn generate_aligned_synthetic_example(
             continue;
         }
 
-        // Channel 6A: Fuse 2 clean words into 1 noisy token (requires 1->2 Split recovery).
+        // Channel 6A: Fuse 2 clean words into 1 noisy token (requires 1->2 Split recovery,
+        // covering TDK split pairs, question/da/ki clitics, and generic OOV S0+S0 word pairs).
         if do_clitic
             && i + 1 < scanned.len()
             && scanned[i + 1].class == TokenClass::Word
-            && clean_sentence
+            && clean_ref
                 .get(tok.end..scanned[i + 1].start)
                 .is_some_and(|g| !g.is_empty() && g.bytes().all(|b| b == b' ' || b == b'\t'))
         {
@@ -3091,6 +3221,27 @@ fn generate_aligned_synthetic_example(
                                 .is_empty()
                         });
                         if !is_strict { Some(candidate) } else { None }
+                    } else if !oov_fuse_used
+                        && w0.chars().count() >= 3
+                        && w1.chars().count() >= 3
+                        && (w0.chars().count() + w1.chars().count()) <= 16
+                        && is_all_lowercase(w0)
+                        && is_all_lowercase(w1)
+                        && !w0.contains('\'')
+                        && !w1.contains('\'')
+                        && rng.next_f64() < 0.14
+                    {
+                        let candidate = format!("{w0}{w1}");
+                        let is_morph = analyzer.is_some_and(|az| {
+                            !az.analyze_with_mode(&candidate, AnalysisMode::Flexible)
+                                .is_empty()
+                        });
+                        if !is_morph {
+                            oov_fuse_used = true;
+                            Some(candidate)
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }
@@ -3107,12 +3258,17 @@ fn generate_aligned_synthetic_example(
                         gold_pair = format!("{l0} {w1}");
                     }
                 }
-                if do_deascii_all || (do_deascii_partial && rng.next_f64() < 0.5) {
+                if diac_prob > 0.0 && (diac_prob >= 1.0 || rng.next_f64() < diac_prob) {
                     let folded = fold_diacritics_keep_case(&fused);
                     if folded != fused {
                         fused = folded;
                         ops_set.insert(NoiseChannel::Deascii);
                     }
+                } else if do_partial_diac
+                    && let Some(part) = fold_partial_diacritics_word(&fused, &mut rng)
+                {
+                    fused = part;
+                    ops_set.insert(NoiseChannel::Deascii);
                 }
                 let src_idx = noisy_tokens.len();
                 noisy_tokens.push(fused);
@@ -3150,12 +3306,21 @@ fn generate_aligned_synthetic_example(
                 left.to_owned()
             };
             let mut r_tok = right.to_owned();
-            if do_deascii_all {
+            if diac_prob > 0.0 && (diac_prob >= 1.0 || rng.next_f64() < diac_prob) {
                 let fl = fold_diacritics_keep_case(&l_tok);
                 let fr = fold_diacritics_keep_case(&r_tok);
                 if fl != l_tok || fr != r_tok {
                     l_tok = fl;
                     r_tok = fr;
+                    ops_set.insert(NoiseChannel::Deascii);
+                }
+            } else if do_partial_diac {
+                if let Some(pl) = fold_partial_diacritics_word(&l_tok, &mut rng) {
+                    l_tok = pl;
+                    ops_set.insert(NoiseChannel::Deascii);
+                }
+                if let Some(pr) = fold_partial_diacritics_word(&r_tok, &mut rng) {
+                    r_tok = pr;
                     ops_set.insert(NoiseChannel::Deascii);
                 }
             }
@@ -3178,17 +3343,22 @@ fn generate_aligned_synthetic_example(
             .is_some_and(|(stem, _)| stem.chars().next().is_some_and(char::is_uppercase));
         let is_non_bos_title_proper = word_pos > 0 && is_title_case(&gold_w);
         let is_mixed_brand = is_mixed_case(&gold_w);
+        let mut is_bos_bare_proper = false;
 
         // If sentence-initial common word is lowercased in social-media simulation, lowercase
         // BOTH noisy and gold (matching kokek-norm's sentence-initial lowercase invariance contract).
-        if word_pos == 0 && do_lower_bos_common && is_title_case(&gold_w) && !has_apos_proper {
+        // If sentence-initial word is a pure proper noun (e.g. `İstanbul`, `Ankara`), keep gold
+        // capitalized and allow Channel 7 to lowercase the noisy surface!
+        if word_pos == 0 && is_title_case(&gold_w) && !has_apos_proper {
             let treat_as_proper = analyzer.is_some_and(|az| {
                 let a = az.analyze_with_mode(&gold_w, AnalysisMode::Strict);
                 !a.is_empty()
                     && a.iter()
                         .all(|x| matches!(x.pos, Pos::ProperNoun | Pos::Abbreviation))
             });
-            if !treat_as_proper {
+            if treat_as_proper {
+                is_bos_bare_proper = true;
+            } else if do_lower_bos_common {
                 gold_w = lower_w.clone();
             }
         }
@@ -3196,8 +3366,10 @@ fn generate_aligned_synthetic_example(
         let mut noisy_w = gold_w.clone();
         let mut word_mutated = false;
 
-        // Channel 7: Proper-noun lowercasing & apostrophe drop.
-        if do_proper && (has_apos_proper || is_non_bos_title_proper || is_mixed_brand) {
+        // Channel 7: Proper-noun lowercasing & apostrophe drop (including BOS bare proper nouns).
+        if do_proper
+            && (has_apos_proper || is_non_bos_title_proper || is_bos_bare_proper || is_mixed_brand)
+        {
             if let Some((stem, tail)) = split_apostrophe(&gold_w) {
                 let mode = rng.range(3);
                 noisy_w = match mode {
@@ -3258,11 +3430,11 @@ fn generate_aligned_synthetic_example(
             }
         }
 
-        // Channel 5: Typo (OOV single edit).
+        // Channel 5: Typo (OOV single edit: transposition, deletion, Q-key, voicing, insertion).
         if !word_mutated
             && do_typo
             && !typo_used
-            && rng.next_f64() < 0.20
+            && rng.next_f64() < 0.22
             && let Some(typo) = apply_simple_typo_noise(&noisy_w, &mut rng)
         {
             let is_strict = analyzer
@@ -3274,13 +3446,19 @@ fn generate_aligned_synthetic_example(
             }
         }
 
-        // Channel 1: Deasciification (diacritic drop).
-        if (do_deascii_all || (do_deascii_partial && rng.next_f64() < 0.55))
-            && has_turkish_diacritic(&noisy_w)
-        {
-            let folded = fold_diacritics_keep_case(&noisy_w);
-            if folded != noisy_w {
-                noisy_w = folded;
+        // Channel 1: Deasciification (100% / 50% / 25% word-level fold + intra-word partial drops).
+        if has_turkish_diacritic(&noisy_w) {
+            if diac_prob > 0.0 && (diac_prob >= 1.0 || rng.next_f64() < diac_prob) {
+                let folded = fold_diacritics_keep_case(&noisy_w);
+                if folded != noisy_w {
+                    noisy_w = folded;
+                    ops_set.insert(NoiseChannel::Deascii);
+                }
+            } else if do_partial_diac
+                && rng.next_f64() < 0.55
+                && let Some(part) = fold_partial_diacritics_word(&noisy_w, &mut rng)
+            {
+                noisy_w = part;
                 ops_set.insert(NoiseChannel::Deascii);
             }
         }
@@ -3365,16 +3543,16 @@ impl Default for TrainConfig {
             write_manifest: false,
             seed: DEFAULT_SEED,
             max_unigrams: 220_000,
-            max_bigrams: 370_000,
-            max_skeletons: 42_000,
+            max_bigrams: 350_000,
+            max_skeletons: 30_000,
             max_char_weights: 40_000,
-            max_deasc_sparse: 90_000,
-            max_norm_sparse: 90_000,
+            max_deasc_sparse: 85_000,
+            max_norm_sparse: 85_000,
             s2_words: 300_000,
             s2_epochs: 7,
-            s4_sents: 180_000,
+            s4_sents: 280_000,
             s4_epochs: 4,
-            s7_sents: 100_000,
+            s7_sents: 180_000,
             s7_epochs: 3,
             mira_c_s4: 0.06,
             mira_c_s7: 0.06,
@@ -3533,6 +3711,90 @@ fn segment_casing_quality(seg: &[&str]) -> (bool, bool) {
     (is_shouting, is_title_headline)
 }
 
+/// Returns `true` when `line` contains zero explicit Turkish diacritics, at least 4 alphabetic
+/// words, and at least 2 words that fail `Strict` Turkish morphology (common POS / verified
+/// proper) yet parse under `Flexible` with a Turkish diacritic surface — identifying ASCII-folded
+/// Turkish web sentences that pollute `S0`/`S1`/`S2` counts.
+fn is_ascii_folded_turkish_web_line(analyzer: &Analyzer, line: &str) -> bool {
+    if has_turkish_diacritic(line) {
+        return false;
+    }
+    let mut alpha_words = 0usize;
+    let mut turkish_parseable = 0usize;
+    let mut oov_flex_diac_hits = 0usize;
+    for tok in scan_protected_tokens(line) {
+        if tok.class != TokenClass::Word {
+            continue;
+        }
+        let w = tok.text;
+        if w.len() > 48 || !w.chars().any(char::is_alphabetic) {
+            continue;
+        }
+        alpha_words += 1;
+        if has_common_pos_strict(analyzer, w) || has_verified_proper_strict(analyzer, w) {
+            turkish_parseable += 1;
+            continue;
+        }
+        if w.chars().count() < 2 || !w.chars().any(is_ascii_ambiguous_char) {
+            continue;
+        }
+        let flex = analyzer.analyze_with_mode(w, AnalysisMode::Flexible);
+        let has_diac_twin = flex.iter().any(|a| {
+            if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
+                return false;
+            }
+            let ok_pos = a.pos != Pos::ProperNoun
+                || analyzer
+                    .proper_headword(&a.root)
+                    .is_some_and(|h| h.verified);
+            if !ok_pos {
+                return false;
+            }
+            let rendered = analyzer.render_analysis_surface(w, a);
+            has_turkish_diacritic(&rendered)
+        });
+        if has_diac_twin {
+            turkish_parseable += 1;
+            oov_flex_diac_hits += 1;
+        }
+    }
+    alpha_words >= 4 && oov_flex_diac_hits >= 2 && turkish_parseable * 10 >= alpha_words * 6
+}
+
+/// Deterministically sorts mined `S6` split candidates by `(count desc, fused asc)` BEFORE
+/// inserting up to `cap`, eliminating any `HashMap` iteration order dependence.
+fn select_deterministic_s6_splits(
+    seed_splits: &BTreeMap<String, String>,
+    mined_candidates: &mut [(u32, String, String)],
+    cap: usize,
+    validate_folded: impl Fn(&str, &str) -> bool,
+) -> BTreeMap<String, String> {
+    let mut split_map = seed_splits.clone();
+    mined_candidates.sort_unstable_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for (_, fused, target) in mined_candidates.iter() {
+        if split_map.len() >= cap {
+            break;
+        }
+        if split_map.contains_key(fused) {
+            continue;
+        }
+        split_map.insert(fused.clone(), target.clone());
+        if split_map.len() >= cap {
+            break;
+        }
+        let folded = ascii_katla(fused);
+        if folded != *fused && !split_map.contains_key(&folded) && validate_folded(&folded, target)
+        {
+            split_map.insert(folded, target.clone());
+        }
+    }
+    split_map
+}
+
 #[derive(Default)]
 struct Stage1Result {
     unigrams: Vec<UnigramInput>,
@@ -3569,13 +3831,21 @@ fn run_stage1_streaming_stats(
     let mut uni_map: HashMap<String, UniAcc> = HashMap::with_capacity(800_000);
     let mut total_tokens = 0u64;
     let mut total_lines = 0u64;
+    let mut skipped_ascii_lines = 0u64;
 
-    let count_chunk_pass1 = |lines: &[String]| -> (HashMap<String, UniAcc>, u64) {
+    let count_chunk_pass1 = |lines: &[String]| -> (HashMap<String, UniAcc>, u64, u64) {
+        let local_az = Analyzer::new();
         let mut local_map: HashMap<String, UniAcc> = HashMap::with_capacity(120_000);
         let mut local_toks = 0u64;
-        let mut segs: Vec<Vec<&str>> = Vec::new();
+        let mut local_skipped = 0u64;
         for line in lines {
-            line_word_segments(line, &mut segs);
+            if is_ascii_folded_turkish_web_line(&local_az, line) {
+                local_skipped += 1;
+                continue;
+            }
+            let norm_line = normalize_curly_apostrophes(line);
+            let mut segs: Vec<Vec<&str>> = Vec::with_capacity(2);
+            line_word_segments(&norm_line, &mut segs);
             for seg in &segs {
                 let (is_shouting, is_title_headline) = segment_casing_quality(seg);
                 for (pos, &tok) in seg.iter().enumerate() {
@@ -3583,11 +3853,7 @@ fn run_stage1_streaming_stats(
                         continue;
                     }
                     local_toks += 1;
-                    let lo = if tok.is_ascii() && is_mixed_case(tok) {
-                        tok.to_ascii_lowercase()
-                    } else {
-                        kucult(tok)
-                    };
+                    let lo = lm_lower_token(tok);
                     if lo.is_empty() {
                         continue;
                     }
@@ -3613,11 +3879,7 @@ fn run_stage1_streaming_stats(
                         && tail.chars().all(char::is_alphabetic)
                         && !is_shouting
                     {
-                        let stem_lo = if stem.is_ascii() && is_mixed_case(stem) {
-                            stem.to_ascii_lowercase()
-                        } else {
-                            kucult(stem)
-                        };
+                        let stem_lo = lm_lower_token(stem);
                         if !stem_lo.is_empty() {
                             local_map.entry(stem_lo).or_default().apos_proper += 1;
                         }
@@ -3625,7 +3887,7 @@ fn run_stage1_streaming_stats(
                 }
             }
         }
-        (local_map, local_toks)
+        (local_map, local_toks, local_skipped)
     };
 
     let merge_uni = |dst: &mut HashMap<String, UniAcc>, src: HashMap<String, UniAcc>| {
@@ -3640,35 +3902,42 @@ fn run_stage1_streaming_stats(
         }
     };
 
-    let flush_pass1_batch =
-        |batch: &[String], uni_map: &mut HashMap<String, UniAcc>, total_tokens: &mut u64| {
-            if batch.is_empty() {
-                return;
+    let flush_pass1_batch = |batch: &[String],
+                             uni_map: &mut HashMap<String, UniAcc>,
+                             total_tokens: &mut u64,
+                             skipped_ascii_lines: &mut u64|
+     -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let chunk_sz = batch.len().div_ceil(n_threads).max(1);
+        let mut parts: Vec<(HashMap<String, UniAcc>, u64, u64)> = Vec::new();
+        std::thread::scope(|scope| -> Result<(), String> {
+            let mut handles = Vec::new();
+            for chunk in batch.chunks(chunk_sz) {
+                handles.push(scope.spawn(move || count_chunk_pass1(chunk)));
             }
-            let chunk_sz = batch.len().div_ceil(n_threads).max(1);
-            let mut parts: Vec<(HashMap<String, UniAcc>, u64)> = Vec::new();
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for chunk in batch.chunks(chunk_sz) {
-                    handles.push(scope.spawn(move || count_chunk_pass1(chunk)));
-                }
-                for h in handles {
-                    if let Ok(res) = h.join() {
-                        parts.push(res);
-                    }
-                }
-            });
-            for (m, t) in parts {
-                *total_tokens += t;
-                merge_uni(uni_map, m);
+            for h in handles {
+                let res = h
+                    .join()
+                    .map_err(|_| "Stage 1A worker thread panicked".to_owned())?;
+                parts.push(res);
             }
-            if uni_map.len() > 2_500_000 {
-                uni_map.retain(|_, a| a.total >= 3);
-                if uni_map.len() > 2_000_000 {
-                    uni_map.retain(|_, a| a.total >= 5);
-                }
+            Ok(())
+        })?;
+        for (m, t, sk) in parts {
+            *total_tokens += t;
+            *skipped_ascii_lines += sk;
+            merge_uni(uni_map, m);
+        }
+        if uni_map.len() > 2_500_000 {
+            uni_map.retain(|_, a| a.total >= 3);
+            if uni_map.len() > 2_000_000 {
+                uni_map.retain(|_, a| a.total >= 5);
             }
-        };
+        }
+        Ok(())
+    };
 
     // Pass 1A: Stream FineWeb-2 train.txt (+ optional TrMor2018 train b%10<8).
     {
@@ -3681,7 +3950,12 @@ fn run_stage1_streaming_stats(
             total_lines += 1;
             batch.push(line);
             if batch.len() >= batch_lines_cap {
-                flush_pass1_batch(&batch, &mut uni_map, &mut total_tokens);
+                flush_pass1_batch(
+                    &batch,
+                    &mut uni_map,
+                    &mut total_tokens,
+                    &mut skipped_ascii_lines,
+                )?;
                 batch.clear();
             }
             if let Some(cap) = cfg.max_train_lines
@@ -3690,13 +3964,24 @@ fn run_stage1_streaming_stats(
                 break;
             }
         }
-        flush_pass1_batch(&batch, &mut uni_map, &mut total_tokens);
+        flush_pass1_batch(
+            &batch,
+            &mut uni_map,
+            &mut total_tokens,
+            &mut skipped_ascii_lines,
+        )?;
     }
-    flush_pass1_batch(trmor_train_sents, &mut uni_map, &mut total_tokens);
+    flush_pass1_batch(
+        trmor_train_sents,
+        &mut uni_map,
+        &mut total_tokens,
+        &mut skipped_ascii_lines,
+    )?;
 
     eprintln!(
-        "[Stage 1A] streamed {} lines, {} tokens, {} unique unigrams in {:.2}s",
+        "[Stage 1A] streamed {} lines (skipped {} ASCII-folded Turkish web lines), {} tokens, {} unique unigrams in {:.2}s",
         total_lines,
+        skipped_ascii_lines,
         total_tokens,
         uni_map.len(),
         t0.elapsed().as_secs_f64()
@@ -3706,7 +3991,7 @@ fn run_stage1_streaming_stats(
     let mut ranked_uni: Vec<(String, UniAcc)> = uni_map.into_iter().collect();
     ranked_uni.sort_unstable_by(|a, b| b.1.total.cmp(&a.1.total).then_with(|| a.0.cmp(&b.0)));
 
-    // Build ascii_katla group counts across top 300k words to detect foreign-keep vs diacritic twins.
+    // Build ascii_katla group counts across top 400k words to detect foreign-keep vs diacritic twins.
     let mut ascii_group_totals: HashMap<String, u64> = HashMap::with_capacity(250_000);
     let mut word_count_lookup: HashMap<String, u64> = HashMap::with_capacity(300_000);
     for (w, acc) in ranked_uni.iter().take(400_000) {
@@ -3717,137 +4002,8 @@ fn run_stage1_streaming_stats(
         word_count_lookup.insert(w.clone(), acc.total);
     }
 
-    // Build vocabulary ID map for Pass 1B bigram counting (top 160k words + "<s>" = ID 0).
-    let bi_vocab_cap = cfg.max_unigrams.min(160_000);
-    let mut id_to_word: Vec<String> = Vec::with_capacity(bi_vocab_cap + 1);
-    let mut word_to_id: HashMap<String, u32> = HashMap::with_capacity(bi_vocab_cap + 1);
-    id_to_word.push("<s>".to_owned());
-    word_to_id.insert("<s>".to_owned(), 0);
-    for (w, acc) in ranked_uni.iter().take(bi_vocab_cap) {
-        if acc.total < 3 || w == "<s>" {
-            continue;
-        }
-        let id = id_to_word.len() as u32;
-        id_to_word.push(w.clone());
-        word_to_id.insert(w.clone(), id);
-    }
-
-    // Pass 1B: Parallel deterministic bigram counting packed into u64 = (prev_id << 32) | curr_id.
-    let t1b = Instant::now();
-    let mut bi_counts: HashMap<u64, u32> = HashMap::with_capacity(4_000_000);
-    let mut prev_totals: Vec<u64> = vec![0; id_to_word.len()];
-    let mut lines_p2 = 0u64;
-
-    let count_chunk_pass2 = |lines: &[String], w2i: &HashMap<String, u32>| -> HashMap<u64, u32> {
-        let mut local_bi: HashMap<u64, u32> = HashMap::with_capacity(250_000);
-        let mut segs: Vec<Vec<&str>> = Vec::new();
-        for line in lines {
-            line_word_segments(line, &mut segs);
-            for seg in &segs {
-                let mut prev_id = 0u32; // "<s>"
-                for &tok in seg {
-                    let lo = if tok.is_ascii() && is_mixed_case(tok) {
-                        tok.to_ascii_lowercase()
-                    } else {
-                        kucult(tok)
-                    };
-                    if let Some(&curr_id) = w2i.get(&lo) {
-                        if prev_id != u32::MAX {
-                            let key = (u64::from(prev_id) << 32) | u64::from(curr_id);
-                            let entry = local_bi.entry(key).or_insert(0);
-                            *entry = entry.saturating_add(1);
-                        }
-                        prev_id = curr_id;
-                    } else {
-                        prev_id = u32::MAX;
-                    }
-                }
-            }
-        }
-        local_bi
-    };
-
-    let flush_pass2_batch =
-        |batch: &[String], bi_counts: &mut HashMap<u64, u32>, prev_totals: &mut [u64]| {
-            if batch.is_empty() {
-                return;
-            }
-            let chunk_sz = batch.len().div_ceil(n_threads).max(1);
-            let mut parts: Vec<HashMap<u64, u32>> = Vec::new();
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for chunk in batch.chunks(chunk_sz) {
-                    let w2i = &word_to_id;
-                    handles.push(scope.spawn(move || count_chunk_pass2(chunk, w2i)));
-                }
-                for h in handles {
-                    if let Ok(res) = h.join() {
-                        parts.push(res);
-                    }
-                }
-            });
-            for local_bi in parts {
-                for (k, c) in local_bi {
-                    let p = (k >> 32) as usize;
-                    if p < prev_totals.len() {
-                        prev_totals[p] += u64::from(c);
-                    }
-                    let entry = bi_counts.entry(k).or_insert(0);
-                    *entry = entry.saturating_add(c);
-                }
-            }
-            if bi_counts.len() > 18_000_000 {
-                bi_counts.retain(|_, &mut c| c >= 3);
-                if bi_counts.len() > 15_000_000 {
-                    bi_counts.retain(|_, &mut c| c >= 5);
-                }
-            }
-        };
-
-    {
-        let f = File::open(train_path)
-            .map_err(|e| format!("cannot open {}: {e}", train_path.display()))?;
-        let reader = BufReader::with_capacity(512 * 1024, f);
-        let mut batch: Vec<String> = Vec::with_capacity(batch_lines_cap);
-        for line_res in reader.lines() {
-            let line = line_res.map_err(|e| format!("read error: {e}"))?;
-            lines_p2 += 1;
-            batch.push(line);
-            if batch.len() >= batch_lines_cap {
-                flush_pass2_batch(&batch, &mut bi_counts, &mut prev_totals);
-                batch.clear();
-            }
-            if let Some(cap) = cfg.max_train_lines
-                && (lines_p2 as usize) >= cap
-            {
-                break;
-            }
-        }
-        flush_pass2_batch(&batch, &mut bi_counts, &mut prev_totals);
-    }
-    flush_pass2_batch(trmor_train_sents, &mut bi_counts, &mut prev_totals);
-
-    // Keep bigrams with count >= 2 for KN continuation statistics.
-    bi_counts.retain(|_, &mut c| c >= 2);
-    let total_unique_bi = bi_counts.len() as u64;
-    let mut prev_unique_followers: Vec<u64> = vec![0; id_to_word.len()];
-    let mut cont_curr_counts: Vec<u64> = vec![0; id_to_word.len()];
-    for &key in bi_counts.keys() {
-        let p = (key >> 32) as usize;
-        let c = (key & 0xFFFF_FFFF) as usize;
-        if p < prev_unique_followers.len() && c < cont_curr_counts.len() {
-            prev_unique_followers[p] += 1;
-            cont_curr_counts[c] += 1;
-        }
-    }
-
-    eprintln!(
-        "[Stage 1B] counted {} unique bigrams (c>=2) in {:.2}s",
-        total_unique_bi,
-        t1b.elapsed().as_secs_f64()
-    );
-
-    // Build S3: Foreign-Keep Set + Canonical Mixed-Case Brands / Acronyms.
+    // Build S3: Foreign-Keep Set + Canonical Mixed-Case Brands / Acronyms BEFORE web-noise purge
+    // and Pass 1B bigram vocabulary construction so legitimate foreign/brand tokens stay protected.
     let mut foreign_set: BTreeSet<String> = BTreeSet::new();
     let mut brand_map: BTreeMap<String, String> = BTreeMap::new();
 
@@ -3884,13 +4040,10 @@ fn run_stage1_streaming_stats(
         if !(3..=5).contains(&clen) || brand_map.contains_key(w) {
             continue;
         }
-        // Skip words containing 'i' where kucult('I') -> 'ı' would confuse ASCII/Turkish keys.
         let cased_tot = acc.lower + acc.title + acc.upper + acc.mixed;
         if cased_tot < 200 || acc.upper * 100 < cased_tot * 94 {
             continue;
         }
-        // Only consonant-heavy or well-established acronyms; reject pronounceable words with
-        // Turkish common/proper parses or diacritic twins.
         if has_common_pos_strict(analyzer, w)
             || has_verified_proper_strict(analyzer, w)
             || has_freq_turkish_flex_twin(w)
@@ -3972,7 +4125,199 @@ fn run_stage1_streaming_stats(
         foreign_set.insert(w.clone());
     }
 
-    // Build S0 unigrams + CasingRole (top max_unigrams).
+    // Purge non-Strict OOV web noise (ASCII-folded Turkish twins `cok`/`icin`/`degil`/`guzel`,
+    // fused TDK split keys `tabiki`/`herşey`, and colloquial/informal spellings `valla`/`slm`/
+    // `saol`/`herkez`/`yanlız`) from BOTH S0 and S1 bigram vocabulary before Pass 1B!
+    let seed_split_keys: HashSet<&str> = SEED_TDK_SPLITS.iter().map(|&(k, _)| k).collect();
+    let mut purged_web_noise: HashSet<String> = HashSet::new();
+    for (w, acc) in ranked_uni.iter().take(cfg.max_unigrams + 120_000) {
+        if acc.total < 2 || foreign_set.contains(w.as_str()) || brand_map.contains_key(w.as_str()) {
+            continue;
+        }
+        if has_common_pos_strict(analyzer, w) || has_verified_proper_strict(analyzer, w) {
+            continue;
+        }
+        if seed_split_keys.contains(w.as_str()) {
+            purged_web_noise.insert(w.clone());
+            continue;
+        }
+        if analyzer
+            .informal_rewrites(w)
+            .iter()
+            .any(|r| !r.soft_homograph)
+        {
+            purged_web_noise.insert(w.clone());
+            continue;
+        }
+        if w.chars().any(is_ascii_ambiguous_char) {
+            let flex = analyzer.analyze_with_mode(w, AnalysisMode::Flexible);
+            let has_5x_diac_twin = flex.iter().any(|a| {
+                if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
+                    return false;
+                }
+                let ok_pos = a.pos != Pos::ProperNoun
+                    || analyzer
+                        .proper_headword(&a.root)
+                        .is_some_and(|h| h.verified);
+                if !ok_pos {
+                    return false;
+                }
+                let r = kucult(&analyzer.render_analysis_surface(w, a));
+                r != *w
+                    && word_count_lookup
+                        .get(&r)
+                        .copied()
+                        .is_some_and(|rc| rc >= acc.total.saturating_mul(5))
+            });
+            if has_5x_diac_twin {
+                purged_web_noise.insert(w.clone());
+            }
+        }
+    }
+    let purged_count = purged_web_noise.len();
+    ranked_uni.retain(|(w, _)| !purged_web_noise.contains(w));
+    eprintln!(
+        "[Stage 1A-clean] purged {} polluted OOV web-noise tokens from S0/S1 vocab",
+        purged_count
+    );
+
+    // Build vocabulary ID map for Pass 1B bigram counting (top 160k clean words + "<s>" = ID 0).
+    let bi_vocab_cap = cfg.max_unigrams.min(160_000);
+    let mut id_to_word: Vec<String> = Vec::with_capacity(bi_vocab_cap + 1);
+    let mut word_to_id: HashMap<String, u32> = HashMap::with_capacity(bi_vocab_cap + 1);
+    id_to_word.push("<s>".to_owned());
+    word_to_id.insert("<s>".to_owned(), 0);
+    for (w, acc) in ranked_uni.iter().take(bi_vocab_cap) {
+        if acc.total < 3 || w == "<s>" {
+            continue;
+        }
+        let id = id_to_word.len() as u32;
+        id_to_word.push(w.clone());
+        word_to_id.insert(w.clone(), id);
+    }
+
+    // Pass 1B: Parallel deterministic bigram counting packed into u64 = (prev_id << 32) | curr_id.
+    let t1b = Instant::now();
+    let mut bi_counts: HashMap<u64, u32> = HashMap::with_capacity(4_000_000);
+    let mut prev_totals: Vec<u64> = vec![0; id_to_word.len()];
+    let mut lines_p2 = 0u64;
+
+    let count_chunk_pass2 = |lines: &[String], w2i: &HashMap<String, u32>| -> HashMap<u64, u32> {
+        let local_az = Analyzer::new();
+        let mut local_bi: HashMap<u64, u32> = HashMap::with_capacity(250_000);
+        for line in lines {
+            if is_ascii_folded_turkish_web_line(&local_az, line) {
+                continue;
+            }
+            let norm_line = normalize_curly_apostrophes(line);
+            let mut segs: Vec<Vec<&str>> = Vec::with_capacity(2);
+            line_word_segments(&norm_line, &mut segs);
+            for seg in &segs {
+                let mut prev_id = 0u32; // "<s>"
+                for &tok in seg {
+                    let lo = lm_lower_token(tok);
+                    if let Some(&curr_id) = w2i.get(&lo) {
+                        if prev_id != u32::MAX {
+                            let key = (u64::from(prev_id) << 32) | u64::from(curr_id);
+                            let entry = local_bi.entry(key).or_insert(0);
+                            *entry = entry.saturating_add(1);
+                        }
+                        prev_id = curr_id;
+                    } else {
+                        prev_id = u32::MAX;
+                    }
+                }
+            }
+        }
+        local_bi
+    };
+
+    let flush_pass2_batch = |batch: &[String],
+                             bi_counts: &mut HashMap<u64, u32>,
+                             prev_totals: &mut [u64]|
+     -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let chunk_sz = batch.len().div_ceil(n_threads).max(1);
+        let mut parts: Vec<HashMap<u64, u32>> = Vec::new();
+        std::thread::scope(|scope| -> Result<(), String> {
+            let mut handles = Vec::new();
+            for chunk in batch.chunks(chunk_sz) {
+                let w2i = &word_to_id;
+                handles.push(scope.spawn(move || count_chunk_pass2(chunk, w2i)));
+            }
+            for h in handles {
+                let res = h
+                    .join()
+                    .map_err(|_| "Stage 1B worker thread panicked".to_owned())?;
+                parts.push(res);
+            }
+            Ok(())
+        })?;
+        for local_bi in parts {
+            for (k, c) in local_bi {
+                let p = (k >> 32) as usize;
+                if p < prev_totals.len() {
+                    prev_totals[p] += u64::from(c);
+                }
+                let entry = bi_counts.entry(k).or_insert(0);
+                *entry = entry.saturating_add(c);
+            }
+        }
+        if bi_counts.len() > 18_000_000 {
+            bi_counts.retain(|_, &mut c| c >= 3);
+            if bi_counts.len() > 15_000_000 {
+                bi_counts.retain(|_, &mut c| c >= 5);
+            }
+        }
+        Ok(())
+    };
+
+    {
+        let f = File::open(train_path)
+            .map_err(|e| format!("cannot open {}: {e}", train_path.display()))?;
+        let reader = BufReader::with_capacity(512 * 1024, f);
+        let mut batch: Vec<String> = Vec::with_capacity(batch_lines_cap);
+        for line_res in reader.lines() {
+            let line = line_res.map_err(|e| format!("read error: {e}"))?;
+            lines_p2 += 1;
+            batch.push(line);
+            if batch.len() >= batch_lines_cap {
+                flush_pass2_batch(&batch, &mut bi_counts, &mut prev_totals)?;
+                batch.clear();
+            }
+            if let Some(cap) = cfg.max_train_lines
+                && (lines_p2 as usize) >= cap
+            {
+                break;
+            }
+        }
+        flush_pass2_batch(&batch, &mut bi_counts, &mut prev_totals)?;
+    }
+    flush_pass2_batch(trmor_train_sents, &mut bi_counts, &mut prev_totals)?;
+
+    // Keep bigrams with count >= 2 for KN continuation statistics.
+    bi_counts.retain(|_, &mut c| c >= 2);
+    let total_unique_bi = bi_counts.len() as u64;
+    let mut prev_unique_followers: Vec<u64> = vec![0; id_to_word.len()];
+    let mut cont_curr_counts: Vec<u64> = vec![0; id_to_word.len()];
+    for &key in bi_counts.keys() {
+        let p = (key >> 32) as usize;
+        let c = (key & 0xFFFF_FFFF) as usize;
+        if p < prev_unique_followers.len() && c < cont_curr_counts.len() {
+            prev_unique_followers[p] += 1;
+            cont_curr_counts[c] += 1;
+        }
+    }
+
+    eprintln!(
+        "[Stage 1B] counted {} unique bigrams (c>=2) in {:.2}s",
+        total_unique_bi,
+        t1b.elapsed().as_secs_f64()
+    );
+
+    // Build S0 unigrams + CasingRole (top max_unigrams clean words).
     let stopword_set: HashSet<&str> = TURKISH_STOPWORDS.iter().copied().collect();
     let total_tok_f = (total_tokens.max(1)) as f64;
     let kept_uni_len = ranked_uni.len().min(cfg.max_unigrams);
@@ -3999,7 +4344,10 @@ fn run_stage1_streaming_stats(
             flags |= CasingRole::FLAG_FOREIGN_KEEP;
         }
         if w.is_ascii() {
-            flags |= CasingRole::FLAG_ASCII_CLEAN;
+            let grp = ascii_group_totals.get(w).copied().unwrap_or(acc.total);
+            if acc.total * 100 >= grp * 85 {
+                flags |= CasingRole::FLAG_ASCII_CLEAN;
+            }
         }
         let cased_tot = acc.lower + acc.title + acc.upper;
         if acc.apos_proper >= 3 && cased_tot > 0 && acc.title * 100 >= cased_tot * 60 {
@@ -4067,7 +4415,8 @@ fn run_stage1_streaming_stats(
         })
         .collect();
 
-    // Build S5 consonant-skeleton index (top max_skeletons keys, up to 4 targets/key).
+    // Build S5 consonant-skeleton index (top max_skeletons keys, up to 4 targets/key, purely
+    // corpus-mined by frequency with zero hardcoded word force-list).
     let mut skel_map: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
     for (w, acc) in ranked_uni.iter().take(420_000) {
         if acc.total < 4 || w.chars().count() < 4 || !w.chars().all(char::is_alphabetic) {
@@ -4083,27 +4432,6 @@ fn run_stage1_streaming_stats(
         let slot = skel_map.entry(skel).or_default();
         if slot.len() < MAX_SKELETON_TARGETS && !slot.iter().any(|(_, existing)| existing == w) {
             slot.push((acc.total, w.clone()));
-        }
-    }
-    // Ensure key Turkish vowel-drop words ("karşımda", "biraz") are present if valid.
-    for w in [
-        "karşımda",
-        "biraz",
-        "arkadaş",
-        "şimdi",
-        "sonra",
-        "aslında",
-        "mesela",
-        "tamam",
-        "selam",
-    ] {
-        let skel = consonant_skeleton(w);
-        let slot = skel_map.entry(skel).or_default();
-        if !slot.iter().any(|(_, existing)| existing == w) {
-            let c = word_count_lookup.get(w).copied().unwrap_or(10_000);
-            slot.push((c, w.to_owned()));
-            slot.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            slot.truncate(MAX_SKELETON_TARGETS);
         }
     }
     let mut ranked_skels: Vec<(u64, String, Vec<String>)> = skel_map
@@ -4123,8 +4451,8 @@ fn run_stage1_streaming_stats(
         .map(|(_, skel, targets)| (skel, targets))
         .collect();
 
-    // Build S6 frequency-validated split & merge tables.
-    let mut split_map: BTreeMap<String, String> = BTreeMap::new();
+    // Build S6 frequency-validated split & merge tables (100% deterministic ordering before cap).
+    let mut seed_split_map: BTreeMap<String, String> = BTreeMap::new();
     let validate_split = |fused: &str, target: &str| -> bool {
         if !target.contains(' ') || target == fused || fused.len() < 4 {
             return false;
@@ -4143,21 +4471,23 @@ fn run_stage1_streaming_stats(
 
     for &(src, tgt) in SEED_TDK_SPLITS {
         if validate_split(src, tgt) {
-            split_map.insert(src.to_owned(), tgt.to_owned());
+            seed_split_map.insert(src.to_owned(), tgt.to_owned());
         }
     }
 
-    // Mine additional S6 splits from frequent 2-word expressions in FineWeb-2.
+    // Mine additional S6 splits from frequent 2-word expressions in FineWeb-2 (excluding generic
+    // `"bir"` so random `X+bir` pairs like `adambir` are never mined), collecting all qualifying
+    // candidates and sorting deterministically by `(cnt desc, fused asc)` BEFORE capping at 600.
     let split_prone_words: HashSet<&str> = [
-        "şey", "ki", "da", "de", "mi", "mı", "mu", "mü", "her", "bir", "hiç", "hiçbir", "ol",
-        "olun", "olsun", "kal", "geldin", "geldiniz", "sonu", "içi", "arda", "peşe", "yana",
-        "arada", "zaman", "kadar", "an", "anda", "ya", "çok", "tek", "etmek", "etti", "ettim",
-        "etmez",
+        "şey", "ki", "da", "de", "mi", "mı", "mu", "mü", "her", "hiç", "hiçbir", "ol", "olun",
+        "olsun", "kal", "geldin", "geldiniz", "sonu", "içi", "arda", "peşe", "yana", "arada",
+        "zaman", "kadar", "an", "anda", "ya", "çok", "tek", "etmek", "etti", "ettim", "etmez",
     ]
     .into_iter()
     .collect();
+    let mut mined_split_candidates: Vec<(u32, String, String)> = Vec::new();
     for (&key, &cnt) in &bi_counts {
-        if cnt < 400 || split_map.len() >= 600 {
+        if cnt < 400 {
             continue;
         }
         let p = (key >> 32) as usize;
@@ -4174,24 +4504,25 @@ fn run_stage1_streaming_stats(
             continue;
         }
         let fused = format!("{w1}{w2}");
-        if split_map.contains_key(&fused) {
+        if seed_split_map.contains_key(&fused) {
             continue;
         }
         let fused_c = word_count_lookup.get(&fused).copied().unwrap_or(0);
         let target = format!("{w1} {w2}");
         if u64::from(cnt) >= 25 * fused_c.max(1) && validate_split(&fused, &target) {
-            split_map.insert(fused.clone(), target.clone());
-            let folded = ascii_katla(&fused);
-            if folded != fused
-                && !split_map.contains_key(&folded)
-                && validate_split(&folded, &target)
-            {
-                split_map.insert(folded, target);
-            }
+            mined_split_candidates.push((cnt, fused, target));
         }
     }
+    let split_map = select_deterministic_s6_splits(
+        &seed_split_map,
+        &mut mined_split_candidates,
+        600,
+        |f, t| validate_split(f, t),
+    );
 
-    // Build S6 merges (strictly TDK compounds validated against KKL2 + corpus ratio).
+    // Build S6 merges (strictly TDK compounds validated against KKL2 + corpus ratio; expanded
+    // suffix blacklist and `root_len >= split_c + 2` guard prevent false suffix merges like
+    // `akşam+dan` or `ameli+yat`).
     let mut merge_map: BTreeMap<(String, String), String> = BTreeMap::new();
     for &(l, r, m) in SEED_TDK_MERGES {
         if has_common_pos_strict(analyzer, m) && !is_vulgar_only(analyzer, m) {
@@ -4200,6 +4531,10 @@ fn run_stage1_streaming_stats(
     }
     let clitic_blacklist: HashSet<&str> = [
         "de", "da", "ki", "mi", "mı", "mu", "mü", "la", "le", "ta", "te", "ne", "ve", "bu", "şu",
+        "dan", "den", "tan", "ten", "nin", "nın", "nun", "nün", "ler", "lar", "lık", "lik", "luk",
+        "lük", "sız", "siz", "suz", "süz", "cı", "ci", "cu", "cü", "çı", "çi", "çu", "çü", "ca",
+        "ce", "ça", "çe", "yat", "sal", "sel", "sın", "sin", "sun", "sün", "dır", "dir", "dur",
+        "dür", "tır", "tir", "tur", "tür", "mış", "miş", "muş", "müş", "yor", "ken",
     ]
     .into_iter()
     .collect();
@@ -4230,7 +4565,7 @@ fn run_stage1_streaming_stats(
             .take(char_offsets.len().saturating_sub(2))
             .skip(3)
         {
-            if root_len <= split_c {
+            if root_len < split_c + 2 {
                 continue;
             }
             let left = &w[..b];
@@ -4255,6 +4590,14 @@ fn run_stage1_streaming_stats(
             }
         }
     }
+
+    // Exclude non-ambiguous S6 miswritten-compound pairs from S1 bigrams so web-corpus
+    // compound-splitting typos (e.g. `yardım sever`, PMI +3.82) never fight canonical S6 merges.
+    let mut bigrams = bigrams;
+    bigrams.retain(|b| {
+        (b.prev == "bir" && b.curr == "takım")
+            || !merge_map.contains_key(&(b.prev.clone(), b.curr.clone()))
+    });
 
     let word_counts: Vec<(String, u64)> = ranked_uni
         .into_iter()
@@ -4411,13 +4754,28 @@ fn train_s2_char_harmony(
     let foreign_set: HashSet<&str> = foreign_keep.iter().map(String::as_str).collect();
     let mut rng = Rng64::new(cfg.seed ^ 0x52_2026);
 
-    // Collect balanced vocabulary of diacritic-bearing and clean ASCII Turkish words.
+    // Keep ONLY the dominant surface per `ascii_katla` group (`count * 100 >= group_total * 60`)
+    // so contradictory ASCII web twins (`turkiye` vs `türkiye`, `cok` vs `çok`) never cancel out
+    // OOV char-harmony diacritic weights!
+    let mut ascii_group_totals: HashMap<String, u64> = HashMap::with_capacity(word_counts.len());
+    for (w, cnt) in word_counts {
+        *ascii_group_totals.entry(ascii_katla(w)).or_insert(0) += *cnt;
+    }
+
+    // Collect balanced vocabulary of dominant diacritic-bearing and clean ASCII Turkish words.
     let mut train_words: Vec<(Vec<char>, Vec<char>, usize)> = Vec::new();
     for (w, cnt) in word_counts {
         if train_words.len() >= cfg.s2_words {
             break;
         }
         if *cnt < 2 || foreign_set.contains(w.as_str()) {
+            continue;
+        }
+        let grp_tot = ascii_group_totals
+            .get(&ascii_katla(w))
+            .copied()
+            .unwrap_or(*cnt);
+        if (*cnt).saturating_mul(100) < grp_tot.saturating_mul(60) {
             continue;
         }
         let gold_chars: Vec<char> = w.chars().collect();
@@ -4682,7 +5040,7 @@ fn collect_path_deasc_features(
     sent: &CachedDeascSent,
     path: &[usize],
     dense_out: &mut [f64; DEASC_DENSE_DIM],
-    sparse_out: &mut HashMap<u64, f64>,
+    sparse_out: &mut BTreeMap<u64, f64>,
     sign: f64,
     feat_buf: &mut Vec<u64>,
 ) {
@@ -4719,6 +5077,87 @@ fn collect_path_deasc_features(
     }
 }
 
+/// Verifies that a candidate clean Turkish training segment has explicit Turkish diacritics AND
+/// that every lexical token is clean `Strict`-valid Turkish (common POS or capitalized proper
+/// noun/brand/foreign-keep), rejecting ASCII-folded web comments, un-apostrophized proper nouns,
+/// uncorrected `S6` split/merge errors, and informal/colloquial typos.
+fn is_clean_turkish_gold_words(
+    analyzer: &Analyzer,
+    model: &NormalizationModel,
+    words: &[&str],
+) -> bool {
+    if words.len() < 3 || !words.iter().any(|w| has_turkish_diacritic(w)) {
+        return false;
+    }
+    for (wi, &rw) in words.iter().enumerate() {
+        let lo = lm_lower_token(rw);
+        if model.lookup_split(&lo).is_some() {
+            return false;
+        }
+        if let Some(cb) = model.canonical_brand(&lo)
+            && cb != rw
+        {
+            return false;
+        }
+        if analyzer
+            .informal_rewrites(rw)
+            .iter()
+            .any(|r| !r.soft_homograph)
+        {
+            return false;
+        }
+        if wi + 1 < words.len()
+            && model
+                .lookup_merge(&lo, &lm_lower_token(words[wi + 1]))
+                .is_some()
+        {
+            return false;
+        }
+        let ascii = ascii_katla(rw);
+        let is_foreign_or_brand = model.is_foreign_keep(&ascii)
+            || model.canonical_brand(&lo).is_some()
+            || model.canonical_brand(&ascii).is_some()
+            || split_apostrophe(rw).is_some_and(|(stem, _)| {
+                let st_lo = lm_lower_token(stem);
+                let st_ascii = ascii_katla(stem);
+                model.is_foreign_keep(&st_ascii)
+                    || model.canonical_brand(&st_lo).is_some()
+                    || model.canonical_brand(&st_ascii).is_some()
+            });
+        if is_foreign_or_brand {
+            continue;
+        }
+        let starts_upper = rw.chars().next().is_some_and(char::is_uppercase);
+        let strict = analyzer.analyze_with_mode(rw, AnalysisMode::Strict);
+        let ok_strict = strict.iter().any(|a| {
+            if analyzer.is_vulgar_analysis(a) {
+                return false;
+            }
+            if !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation) {
+                return true;
+            }
+            if a.pos == Pos::Abbreviation {
+                return starts_upper;
+            }
+            // ProperNoun: MUST be capitalized AND if inflected (morphemes non-empty), must either
+            // carry an apostrophe or be a TDK no-quote proper noun / derivational form!
+            if !starts_upper {
+                return false;
+            }
+            if a.morphemes.is_empty() || rw.contains('\'') {
+                return true;
+            }
+            analyzer
+                .proper_headword(&a.root)
+                .is_some_and(|h| h.no_quote)
+        });
+        if !ok_strict {
+            return false;
+        }
+    }
+    true
+}
+
 fn sample_clean_sentences(
     train_path: &Path,
     trmor_train: &[String],
@@ -4732,16 +5171,16 @@ fn sample_clean_sentences(
 
     let mut consider = |line: &str| {
         let wcnt = line.split_whitespace().count();
-        if !(4..=28).contains(&wcnt) || line.len() > 260 {
+        if !(4..=28).contains(&wcnt) || line.len() > 260 || !has_turkish_diacritic(line) {
             return;
         }
         seen += 1;
         if reservoir.len() < target_count {
-            reservoir.push(line.to_owned());
+            reservoir.push(normalize_curly_apostrophes(line).into_owned());
         } else {
             let j = rng.range(seen);
             if j < target_count {
-                reservoir[j] = line.to_owned();
+                reservoir[j] = normalize_curly_apostrophes(line).into_owned();
             }
         }
     };
@@ -4754,9 +5193,9 @@ fn sample_clean_sentences(
     let f =
         File::open(train_path).map_err(|e| format!("cannot open {}: {e}", train_path.display()))?;
     let reader = BufReader::with_capacity(256 * 1024, f);
-    // Cap scan at 2.5M lines for fast deterministic sampling.
+    // Cap scan at 3.5M lines for fast deterministic sampling of clean diacritic-bearing lines.
     for (idx, line_res) in reader.lines().enumerate() {
-        if idx >= 2_500_000 {
+        if idx >= 3_500_000 {
             break;
         }
         let line = line_res.map_err(|e| format!("read error: {e}"))?;
@@ -4772,17 +5211,27 @@ fn build_deasc_cache_example(
     seed: u64,
 ) -> Option<CachedDeascSent> {
     let mut rng = Rng64::new(seed);
+    let norm_clean = normalize_curly_apostrophes(clean_sent);
     let mut segs: Vec<Vec<&str>> = Vec::new();
-    line_word_segments(clean_sent, &mut segs);
+    line_word_segments(&norm_clean, &mut segs);
     let seg = segs.into_iter().max_by_key(Vec::len)?;
-    if !(3..=24).contains(&seg.len()) {
+    if !(3..=24).contains(&seg.len()) || !is_clean_turkish_gold_words(analyzer, model, &seg) {
         return None;
     }
 
+    // Balanced multi-regime diacritic noise:
+    // - 25% Clean untouched Turkish (`0%`)
+    // - 27% Full ASCII fold (`100%`, incl. lowercase social variant)
+    // - 20% 50% mixed fold + intra-word partial drops
+    // - 16% 25% light mixed fold + intra-word partial drops
+    // - 12% Dedicated intra-word partial diacritic drops (`çalışıyorum -> çalisiyorum`)
     let roll = rng.next_f64();
-    let is_clean_sent = roll < 0.30;
-    let full_fold = !is_clean_sent && roll < 0.72;
-    let lower_fold = !is_clean_sent && roll >= 0.90;
+    let is_clean_sent = roll < 0.25;
+    let full_fold = !is_clean_sent && roll < 0.52;
+    let lower_fold = full_fold && rng.next_f64() < 0.30;
+    let mixed_50 = !is_clean_sent && !full_fold && roll < 0.72;
+    let mixed_25 = !is_clean_sent && !full_fold && !mixed_50 && roll < 0.88;
+    let partial_only = !is_clean_sent && !full_fold && !mixed_50 && !mixed_25;
 
     let mut noisy_toks: Vec<String> = Vec::with_capacity(seg.len());
     let mut gold_toks: Vec<String> = Vec::with_capacity(seg.len());
@@ -4794,10 +5243,34 @@ fn build_deasc_cache_example(
         }
         let n = if is_clean_sent {
             g.clone()
-        } else if full_fold || lower_fold || rng.next_f64() < 0.50 {
+        } else if full_fold {
             fold_diacritics_keep_case(&g)
+        } else if partial_only {
+            fold_partial_diacritics_word(&g, &mut rng).unwrap_or_else(|| {
+                if rng.next_f64() < 0.35 {
+                    fold_diacritics_keep_case(&g)
+                } else {
+                    g.clone()
+                }
+            })
         } else {
-            g.clone()
+            let p = if mixed_50 {
+                0.50
+            } else if mixed_25 {
+                0.25
+            } else {
+                0.50
+            };
+            if rng.next_f64() < p {
+                if rng.next_f64() < 0.35 {
+                    fold_partial_diacritics_word(&g, &mut rng)
+                        .unwrap_or_else(|| fold_diacritics_keep_case(&g))
+                } else {
+                    fold_diacritics_keep_case(&g)
+                }
+            } else {
+                g.clone()
+            }
         };
         noisy_toks.push(n);
         gold_toks.push(g);
@@ -4835,12 +5308,14 @@ fn build_deasc_cache_example(
     })
 }
 
+type PerceptronWeights = (Vec<f32>, Vec<(u64, f32)>);
+
 fn train_s4_deasciifier(
     cfg: &TrainConfig,
     analyzer: &Analyzer,
     stage2_model: &NormalizationModel,
     clean_sents: &[String],
-) -> (Vec<f32>, Vec<(u64, f32)>) {
+) -> Result<PerceptronWeights, String> {
     let t0 = Instant::now();
     let n_threads = std::thread::available_parallelism()
         .map(usize::from)
@@ -4850,7 +5325,7 @@ fn train_s4_deasciifier(
 
     // Build candidate caches in parallel while preserving exact deterministic index order!
     let mut cached: Vec<CachedDeascSent> = Vec::with_capacity(clean_sents.len());
-    std::thread::scope(|scope| {
+    std::thread::scope(|scope| -> Result<(), String> {
         let mut handles = Vec::new();
         for (chunk_idx, chunk) in clean_sents.chunks(chunk_size).enumerate() {
             let base = chunk_idx * chunk_size;
@@ -4867,22 +5342,23 @@ fn train_s4_deasciifier(
             }));
         }
         for h in handles {
-            if let Ok(part) = h.join() {
-                cached.extend(part);
-            }
+            let part = h
+                .join()
+                .map_err(|_| "Stage 3 S4 cache worker thread panicked".to_owned())?;
+            cached.extend(part);
         }
-    });
+        Ok(())
+    })?;
 
     eprintln!(
-        "[Stage 3 S4] cached {} deasc training sentences in {:.2}s",
+        "[Stage 3 S4] cached {} clean-gold deasc training sentences in {:.2}s",
         cached.len(),
         t0.elapsed().as_secs_f64()
     );
 
-    // Joint structured MIRA/averaged perceptron for S4 (empirically beats two-phase on dev_fw2
-    // Joint structured MIRA/averaged perceptron for S4: keeps dense & sparse weights tightly
-    // co-calibrated at the same scale (beats frozen-dense by +0.9% on dev_fw2!). Enforces a
-    // gentle in-loop floor on S2 OOV char-harmony margin (idx 16/17) so S2 stays co-calibrated.
+    // Joint structured MIRA/averaged perceptron for S4 with proximal L2 anchoring toward
+    // `INIT_DEASC_DENSE`, deterministic `BTreeMap` sparse summation, and in-loop domain sign/floor
+    // invariants so dense & sparse weights remain 100% co-calibrated without collinear drift.
     let mut w_dense = INIT_DEASC_DENSE;
     let mut d_acc = [0.0f64; DEASC_DENSE_DIM];
     let mut w_sparse: HashMap<u64, f32> = HashMap::with_capacity(400_000);
@@ -4893,6 +5369,7 @@ fn train_s4_deasciifier(
     let mut feat_buf: Vec<u64> = Vec::with_capacity(32);
 
     let mira_c = cfg.mira_c_s4;
+    let l2_anchor = 0.025f64;
     let mut order: Vec<usize> = (0..cached.len()).collect();
     for epoch in 0..cfg.s4_epochs {
         rng.shuffle(&mut order);
@@ -4913,9 +5390,9 @@ fn train_s4_deasciifier(
                     errs += 1;
                     let gold_is_id = sent.all_cands[i][g_idx].is_identity;
                     weighted_loss += if sent.is_clean_sent || gold_is_id {
-                        2.0
+                        1.6
                     } else {
-                        1.0
+                        1.1
                     };
                 }
             }
@@ -4926,7 +5403,7 @@ fn train_s4_deasciifier(
             updates += 1;
 
             let mut diff_dense = [0.0f64; DEASC_DENSE_DIM];
-            let mut diff_sparse: HashMap<u64, f64> = HashMap::with_capacity(64);
+            let mut diff_sparse: BTreeMap<u64, f64> = BTreeMap::new();
             collect_path_deasc_features(
                 stage2_model,
                 sent,
@@ -4969,17 +5446,31 @@ fn train_s4_deasciifier(
                 continue;
             }
 
-            let alpha_d = alpha * 0.25;
+            let alpha_d = alpha * 0.22;
             let s_prev = (step - 1) as f64;
             for k in 0..DEASC_DENSE_DIM {
-                let delta = alpha_d * diff_dense[k];
                 let old = w_dense[k];
+                let reg = l2_anchor * f64::from(old - INIT_DEASC_DENSE[k]);
+                let delta = alpha_d * (diff_dense[k] - reg);
                 let mut next = old + delta as f32;
-                if k == 16 && next < 0.15 {
-                    next = 0.15;
-                } else if k == 17 && next > -0.05 {
-                    next = -0.05;
-                }
+                // In-loop domain sign/floor invariants (co-calibrated with sparse updates):
+                next = match k {
+                    0 => next.max(1.80),   // uni_norm
+                    1 => next.max(0.45),   // uni_present
+                    2 => next.max(0.55),   // bi_prev1
+                    4 => next.max(0.05),   // bi_next1
+                    6 => next.max(1.20),   // preserves_tr_diacritics
+                    7 => next.max(0.75),   // clean_iv_exact
+                    9 => next.min(-0.02),  // edit_count
+                    10 => next.max(1.40),  // is_morph_valid
+                    11 => next.max(0.55),  // is_strict_valid
+                    12 => next.max(0.30),  // has_common_pos
+                    13 => next.max(0.50),  // proper_match
+                    14 => next.max(0.05),  // min_morph_feat
+                    16 => next.max(0.45),  // char_harmony_score
+                    17 => next.min(-0.10), // is_oov_harmony
+                    _ => next,
+                };
                 let actual = f64::from(next - old);
                 w_dense[k] = next;
                 d_acc[k] += actual * s_prev;
@@ -5045,7 +5536,7 @@ fn train_s4_deasciifier(
         avg_sparse.len(),
         min_upd
     );
-    (avg_dense, avg_sparse)
+    Ok((avg_dense, avg_sparse))
 }
 
 // ============================================================================
@@ -5214,7 +5705,7 @@ fn collect_path_norm_features(
     sent: &CachedNormSent,
     path: &[(usize, usize)],
     dense_out: &mut [f64; NORM_DENSE_DIM],
-    sparse_out: &mut HashMap<u64, f64>,
+    sparse_out: &mut BTreeMap<u64, f64>,
     sign: f64,
     feat_buf: &mut Vec<u64>,
 ) {
@@ -5260,42 +5751,24 @@ fn build_norm_cache_example(
     clean_sent: &str,
     seed: u64,
 ) -> Option<CachedNormSent> {
+    // Normalize curly apostrophes to ASCII `'` BEFORE clean-gold verification and synthetic noise
+    // so apostrophe gold targets align cleanly with `span_norm.rs`'s ASCII `'` arcs!
+    let norm_clean = normalize_curly_apostrophes(clean_sent);
     // Take first sentence segment (avoiding internal sentence-ending punctuation splits).
-    let seg_text = clean_sent
+    let seg_text = norm_clean
         .split(['.', '!', '?', '…'])
         .map(str::trim)
         .find(|s| {
             let w = s.split_whitespace().count();
             (3..=20).contains(&w)
         })?;
-    // Reject raw web sentences that already contain uncorrected TDK errors (`S6` split keys like
-    // "tabiki"/"herşey", `S6` merge pairs like "yardım sever", lowercase canonical brands like
-    // "openai", or direct colloquial misspellings) so `S7` never learns to leave them unfixed!
-    let raw_words: Vec<&str> = seg_text.split_whitespace().collect();
-    for (wi, &rw) in raw_words.iter().enumerate() {
-        let lo = kucult(rw);
-        if model.lookup_split(&lo).is_some() {
-            return None;
-        }
-        if let Some(cb) = model.canonical_brand(&lo)
-            && cb != rw
-        {
-            return None;
-        }
-        if analyzer
-            .informal_rewrites(rw)
-            .iter()
-            .any(|r| !r.soft_homograph)
-        {
-            return None;
-        }
-        if wi + 1 < raw_words.len()
-            && model
-                .lookup_merge(&lo, &kucult(raw_words[wi + 1]))
-                .is_some()
-        {
-            return None;
-        }
+    let scanned_words: Vec<&str> = scan_protected_tokens(seg_text)
+        .into_iter()
+        .filter(|t| t.class == TokenClass::Word)
+        .map(|t| t.text)
+        .collect();
+    if !is_clean_turkish_gold_words(analyzer, model, &scanned_words) {
+        return None;
     }
     let aligned = generate_aligned_synthetic_example(seg_text, seed, Some(analyzer));
     let n = aligned.noisy_tokens.len();
@@ -5334,7 +5807,11 @@ fn build_norm_cache_example(
         let sc = scan_protected_tokens(t);
         let prot = !(sc.len() == 1 && sc[0].class == TokenClass::Word);
         is_protected.push(prot);
-        raw_word_lowers.push(if prot { String::new() } else { kucult(t) });
+        raw_word_lowers.push(if prot {
+            String::new()
+        } else {
+            lm_lower_token(t)
+        });
     }
     let mut next_word_at = vec![None; n + 1];
     let mut last_w = None;
@@ -5367,7 +5844,7 @@ fn train_s7_span_normalizer(
     analyzer: &Analyzer,
     stage3_model: &NormalizationModel,
     clean_sents: &[String],
-) -> (Vec<f32>, Vec<(u64, f32)>) {
+) -> Result<PerceptronWeights, String> {
     let t0 = Instant::now();
     let n_threads = std::thread::available_parallelism()
         .map(usize::from)
@@ -5376,7 +5853,7 @@ fn train_s7_span_normalizer(
     let chunk_size = clean_sents.len().div_ceil(n_threads).max(1);
 
     let mut cached: Vec<CachedNormSent> = Vec::with_capacity(clean_sents.len());
-    std::thread::scope(|scope| {
+    std::thread::scope(|scope| -> Result<(), String> {
         let mut handles = Vec::new();
         for (chunk_idx, chunk) in clean_sents.chunks(chunk_size).enumerate() {
             let base = chunk_idx * chunk_size;
@@ -5393,20 +5870,23 @@ fn train_s7_span_normalizer(
             }));
         }
         for h in handles {
-            if let Ok(part) = h.join() {
-                cached.extend(part);
-            }
+            let part = h
+                .join()
+                .map_err(|_| "Stage 4 S7 cache worker thread panicked".to_owned())?;
+            cached.extend(part);
         }
-    });
+        Ok(())
+    })?;
 
     eprintln!(
-        "[Stage 4 S7] cached {} Semi-Markov training lattices in {:.2}s",
+        "[Stage 4 S7] cached {} clean-gold Semi-Markov training lattices in {:.2}s",
         cached.len(),
         t0.elapsed().as_secs_f64()
     );
 
-    // Joint structured MIRA/averaged perceptron for S7: keeps dense & sparse weights tightly
-    // co-calibrated at the exact same scale (NO post-hoc dense floors that break calibration!).
+    // Joint structured MIRA/averaged perceptron for S7 with per-span Hamming loss, deterministic
+    // `BTreeMap` sparse summation, proximal L2 anchoring toward `INIT_NORM_DENSE`, and in-loop
+    // domain sign/floor invariants so every normalization channel stays healthy and co-calibrated.
     let mut w_dense = INIT_NORM_DENSE;
     let mut d_acc = [0.0f64; NORM_DENSE_DIM];
     let mut w_sparse: HashMap<u64, f32> = HashMap::with_capacity(400_000);
@@ -5417,6 +5897,7 @@ fn train_s7_span_normalizer(
     let mut feat_buf: Vec<u64> = Vec::with_capacity(32);
 
     let mira_c = cfg.mira_c_s7;
+    let l2_anchor = 0.025f64;
     let mut order: Vec<usize> = (0..cached.len()).collect();
     for epoch in 0..cfg.s7_epochs {
         rng.shuffle(&mut order);
@@ -5430,11 +5911,29 @@ fn train_s7_span_normalizer(
                 sent_ok += 1;
                 continue;
             }
+            // Per-span Hamming error count between `pred` and `oracle_path` (balanced clean vs
+            // noisy per-span weights instead of a flat whole-sentence constant).
+            let mut span_errs = 0usize;
+            let mut weighted_loss = 0.0f64;
+            for &(g_pos, g_aidx) in &sent.oracle_path {
+                if !pred.contains(&(g_pos, g_aidx)) {
+                    span_errs += 1;
+                    let gold_is_id = sent.lattice[g_pos][g_aidx].is_identity;
+                    weighted_loss += if sent.is_clean_sent || gold_is_id {
+                        1.8
+                    } else {
+                        1.2
+                    };
+                }
+            }
+            if span_errs == 0 {
+                sent_ok += 1;
+                continue;
+            }
             updates += 1;
-            let weighted_loss = if sent.is_clean_sent { 2.4 } else { 1.2 };
 
             let mut diff_dense = [0.0f64; NORM_DENSE_DIM];
-            let mut diff_sparse: HashMap<u64, f64> = HashMap::with_capacity(64);
+            let mut diff_sparse: BTreeMap<u64, f64> = BTreeMap::new();
             collect_path_norm_features(
                 stage3_model,
                 sent,
@@ -5480,19 +5979,30 @@ fn train_s7_span_normalizer(
             let alpha_d = alpha * 0.20;
             let s_prev = (step - 1) as f64;
             for k in 0..NORM_DENSE_DIM {
-                let delta = alpha_d * diff_dense[k];
                 let old = w_dense[k];
+                let reg = l2_anchor * f64::from(old - INIT_NORM_DENSE[k]);
+                let delta = alpha_d * (diff_dense[k] - reg);
                 let mut next = old + delta as f32;
-                // Keep strict-validity non-negative (idx 10), split-valid-src guard (idx 20), and
-                // S2 OOV harmony (idx 23) cleanly in-band inside the loop so sparse weights remain
-                // 100% co-calibrated without penalizing canonical brands (`openai` -> `OpenAI`).
-                if k == 10 && next < 0.0 {
-                    next = 0.0;
-                } else if k == 20 && next > -3.5 {
-                    next = -3.5;
-                } else if k == 23 && next < 0.12 {
-                    next = 0.12;
-                }
+                // In-loop domain sign/floor invariants (100% co-calibrated with sparse updates):
+                next = match k {
+                    0 => next.max(1.80),   // mean_uni_norm
+                    1 => next.max(0.50),   // uni_present_ratio
+                    2 => next.max(0.50),   // bi_left
+                    4 => next.max(0.05),   // bi_right
+                    6 => next.max(0.25),   // is_identity (never penalize identity!)
+                    7 => next.max(1.55),   // clean_iv_identity
+                    8 => next.max(0.55),   // clean_iv_identity in diacritic sentence
+                    9 => next.max(1.40),   // is_morph_valid
+                    10 => next.max(0.50),  // is_strict_valid
+                    12 => next.max(1.10),  // proper_casing_bonus
+                    13 => next.max(1.30),  // apostrophe_bonus
+                    16 => next.max(3.10),  // from_s6 (high-precision S6 split & merge)
+                    17 => next.max(0.90),  // from_s5
+                    18 => next.max(3.20), // extra_src_tokens (2->1 merge parity vs 2x clean_iv_identity)
+                    20 => next.min(-3.80), // split_valid_src_penalty
+                    23 => next.max(0.30), // oov_or_circ
+                    _ => next,
+                };
                 let actual = f64::from(next - old);
                 w_dense[k] = next;
                 d_acc[k] += actual * s_prev;
@@ -5558,7 +6068,7 @@ fn train_s7_span_normalizer(
         avg_sparse.len(),
         min_upd
     );
-    (avg_dense, avg_sparse)
+    Ok((avg_dense, avg_sparse))
 }
 
 // ============================================================================
@@ -5866,7 +6376,27 @@ fn compute_fidelity(pairs: &[(f64, f64)]) -> (f64, f64, f64) {
 }
 
 fn print_quant_fidelity_report(input: &Kkn1BuildInput, model: &NormalizationModel) {
-    println!("=== f32 vs i16 Quantization Fidelity ===");
+    println!("=== f32 vs u8/i16 Quantization Fidelity ===");
+    let mut s0_pairs: Vec<(f64, f64)> = Vec::with_capacity(input.unigrams.len());
+    let mut role_mismatches = 0usize;
+    for u in &input.unigrams {
+        if let Some((qlp, qrole)) = model.unigram(&u.word) {
+            s0_pairs.push((f64::from(u.logp), f64::from(qlp)));
+            if qrole.raw() != u.casing_role {
+                role_mismatches += 1;
+            }
+        }
+    }
+    let (r0, rms0, max0) = compute_fidelity(&s0_pairs);
+    println!(
+        "  S0 unigram ({:>7}): pearson_r={:.8} rms_err={:.6e} max_err={:.6e} role_mismatches={}",
+        s0_pairs.len(),
+        r0,
+        rms0,
+        max0,
+        role_mismatches
+    );
+
     let s1_pairs: Vec<(f64, f64)> = input
         .bigrams
         .iter()
@@ -5965,28 +6495,83 @@ fn evaluate_on_dev_splits(
         reject_forbidden_corpus_path(dp)?;
         let f = File::open(dp).map_err(|e| format!("open {}: {e}", dp.display()))?;
         let reader = BufReader::new(f);
-        let mut dev_lines: Vec<String> = Vec::with_capacity(cfg.dev_sents);
+        let raw_cap = cfg
+            .dev_sents
+            .saturating_add(cfg.dev_sents / 2)
+            .max(cfg.dev_sents);
+        let mut raw_dev_lines: Vec<String> = Vec::with_capacity(raw_cap);
         for line_res in reader.lines() {
             let line = line_res.map_err(|e| format!("read {}: {e}", dp.display()))?;
-            let wcnt = line.split_whitespace().count();
+            let norm_line = normalize_curly_apostrophes(&line).into_owned();
+            let wcnt = norm_line.split_whitespace().count();
             if (4..=24).contains(&wcnt) {
-                dev_lines.push(line);
-                if dev_lines.len() >= cfg.dev_sents {
+                raw_dev_lines.push(norm_line);
+                if raw_dev_lines.len() >= raw_cap {
                     break;
                 }
             }
         }
 
-        // 1. Pure Deascii + Clean-IV on dev_fw2.
-        let mut deasc_tok_ok_ci = 0usize;
-        let mut deasc_tok_tot = 0usize;
+        // Deduplicate dev_fw2 lines against `train.txt` using compact 64-bit hashes (~64 KB RAM).
+        let mut dedup_removed = 0usize;
+        let dev_lines: Vec<String> = if let Some(ref tp) = cfg.train_path {
+            reject_forbidden_corpus_path(tp)?;
+            let mut dev_hashes: HashSet<u64> = raw_dev_lines
+                .iter()
+                .map(|l| fnv1a_64(l.as_bytes()))
+                .collect();
+            let mut train_hits: HashSet<u64> = HashSet::new();
+            if let Ok(tf) = File::open(tp) {
+                let tr = BufReader::with_capacity(512 * 1024, tf);
+                for line_res in tr.lines() {
+                    let Ok(tline) = line_res else {
+                        break;
+                    };
+                    let h = fnv1a_64(tline.as_bytes());
+                    if dev_hashes.remove(&h) {
+                        train_hits.insert(h);
+                        if dev_hashes.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut kept = Vec::with_capacity(cfg.dev_sents);
+            for l in raw_dev_lines {
+                if train_hits.contains(&fnv1a_64(l.as_bytes())) {
+                    dedup_removed += 1;
+                    continue;
+                }
+                kept.push(l);
+                if kept.len() >= cfg.dev_sents {
+                    break;
+                }
+            }
+            kept
+        } else {
+            raw_dev_lines.truncate(cfg.dev_sents);
+            raw_dev_lines
+        };
+
+        // 1. Multi-regime Deasciify (100% / 50% / 25% / intra-word partial / Clean-IV 0% / Foreign-keep) on dev_fw2.
+        let mut deasc_100_ok = 0usize;
+        let mut deasc_100_tot = 0usize;
+        let mut deasc_50_ok = 0usize;
+        let mut deasc_50_tot = 0usize;
+        let mut deasc_25_ok = 0usize;
+        let mut deasc_25_tot = 0usize;
+        let mut deasc_part_ok = 0usize;
+        let mut deasc_part_tot = 0usize;
         let mut clean_tok_ok = 0usize;
         let mut clean_tok_tot = 0usize;
+        let mut foreign_ok = 0usize;
+        let mut foreign_tot = 0usize;
         let mut oov_ok = 0usize;
         let mut oov_tot = 0usize;
 
         let mut deasc_errs: Vec<(String, String, String)> = Vec::new();
         let mut oov_errs: Vec<(String, String, String)> = Vec::new();
+        let mut dev_rng = Rng64::new(cfg.seed ^ 0xDE45_C0DE);
         let t_deasc = Instant::now();
         let mut deasc_speed_toks = 0usize;
         for (idx, line) in dev_lines.iter().enumerate() {
@@ -6001,9 +6586,9 @@ fn evaluate_on_dev_splits(
             if g_toks.len() == p_fold.len() {
                 for (&g, &p) in g_toks.iter().zip(p_fold.iter()) {
                     if has_turkish_diacritic(g) {
-                        deasc_tok_tot += 1;
+                        deasc_100_tot += 1;
                         if kucult(g) == kucult(p) {
-                            deasc_tok_ok_ci += 1;
+                            deasc_100_ok += 1;
                         } else if deasc_errs.len() < 40 {
                             deasc_errs.push((
                                 fold_diacritics_keep_case(g),
@@ -6034,6 +6619,14 @@ fn evaluate_on_dev_splits(
                                 oov_errs.push((folded_g, g.to_owned(), ps.to_owned()));
                             }
                         }
+                    } else if g.is_ascii()
+                        && g.chars().all(char::is_alphabetic)
+                        && model.is_foreign_keep(&g.to_ascii_lowercase())
+                    {
+                        foreign_tot += 1;
+                        if g.eq_ignore_ascii_case(p) {
+                            foreign_ok += 1;
+                        }
                     }
                 }
             }
@@ -6045,17 +6638,99 @@ fn evaluate_on_dev_splits(
                     }
                 }
             }
+
+            // Mixed 50%, 25%, and intra-word partial diacritic drop checks on first 1,500 dev lines.
+            if idx < 1_500 && has_turkish_diacritic(line) {
+                for (prob, ok_acc, tot_acc) in [
+                    (0.50, &mut deasc_50_ok, &mut deasc_50_tot),
+                    (0.25, &mut deasc_25_ok, &mut deasc_25_tot),
+                ] {
+                    let mut mixed_toks = Vec::with_capacity(g_toks.len());
+                    let mut dropped_mask = Vec::with_capacity(g_toks.len());
+                    for &g in &g_toks {
+                        if has_turkish_diacritic(g) && dev_rng.next_f64() < prob {
+                            mixed_toks.push(fold_diacritics_keep_case(g));
+                            dropped_mask.push(true);
+                        } else {
+                            mixed_toks.push(g.to_owned());
+                            dropped_mask.push(false);
+                        }
+                    }
+                    let pred_mixed = norm.deasciify(&mixed_toks.join(" "));
+                    let p_toks: Vec<&str> = pred_mixed.split_whitespace().collect();
+                    if p_toks.len() == g_toks.len() {
+                        for ((&g, &p), &was_drop) in
+                            g_toks.iter().zip(p_toks.iter()).zip(dropped_mask.iter())
+                        {
+                            if was_drop {
+                                *tot_acc += 1;
+                                if kucult(g) == kucult(p) {
+                                    *ok_acc += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut part_toks = Vec::with_capacity(g_toks.len());
+                let mut part_mask = Vec::with_capacity(g_toks.len());
+                for &g in &g_toks {
+                    if let Some(pw) = fold_partial_diacritics_word(g, &mut dev_rng) {
+                        part_toks.push(pw);
+                        part_mask.push(true);
+                    } else {
+                        part_toks.push(g.to_owned());
+                        part_mask.push(false);
+                    }
+                }
+                if part_mask.iter().any(|&m| m) {
+                    let pred_part = norm.deasciify(&part_toks.join(" "));
+                    let p_toks: Vec<&str> = pred_part.split_whitespace().collect();
+                    if p_toks.len() == g_toks.len() {
+                        for ((&g, &p), &was_part) in
+                            g_toks.iter().zip(p_toks.iter()).zip(part_mask.iter())
+                        {
+                            if was_part {
+                                deasc_part_tot += 1;
+                                if kucult(g) == kucult(p) {
+                                    deasc_part_ok += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         let deasc_tps = (deasc_speed_toks as f64) / t_deasc.elapsed().as_secs_f64().max(1e-9) * 2.0;
 
-        // 2. 7-channel synthetic Normalizer eval on dev_fw2.
+        // 2. 7-channel synthetic Normalizer eval on dev_fw2 with fresh Analyzer (honest cold-cache
+        //    throughput!) and per-channel accuracy breakdown.
         let synth_n = dev_lines.len().min(2_000);
         let synth_examples: Vec<SyntheticExample> = dev_lines
             .iter()
             .take(synth_n)
             .enumerate()
-            .map(|(idx, line)| generate_synthetic_example(line, (cfg.seed ^ 0xDE00) + idx as u64))
+            .map(|(idx, line)| {
+                let aligned = generate_aligned_synthetic_example(
+                    line,
+                    (cfg.seed ^ 0xDE00) + idx as u64,
+                    Some(analyzer),
+                );
+                let noisy = aligned.noisy_tokens.join(" ");
+                let gold = aligned
+                    .spans
+                    .iter()
+                    .map(|s| s.gold_target.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                SyntheticExample {
+                    noisy,
+                    gold,
+                    ops: aligned.ops,
+                }
+            })
             .collect();
+        let fresh_az = Analyzer::new();
+        let fresh_norm = Normalizer::with_model(&fresh_az, Arc::clone(&model));
         let mut gold_words = 0usize;
         let mut edits_cs = 0usize;
         let mut edits_ci = 0usize;
@@ -6065,23 +6740,56 @@ fn evaluate_on_dev_splits(
         let mut norm_preds: Vec<String> = Vec::with_capacity(synth_examples.len());
         let t_norm = Instant::now();
         for ex in &synth_examples {
-            norm_preds.push(norm.normalize(&ex.noisy));
+            norm_preds.push(fresh_norm.normalize(&ex.noisy));
             norm_speed_toks += ex.noisy.split_whitespace().count();
         }
         let norm_tps = (norm_speed_toks as f64) / t_norm.elapsed().as_secs_f64().max(1e-9);
+
+        // Per-channel stats: (sents, exact_ci, gold_words, edits_ci, edits_cs)
+        let mut ch_stats: BTreeMap<&'static str, (usize, usize, usize, usize, usize)> =
+            BTreeMap::new();
         for (ex, pred) in synth_examples.iter().zip(norm_preds.iter()) {
             let g_toks: Vec<&str> = ex.gold.split_whitespace().collect();
             let p_toks: Vec<&str> = pred.split_whitespace().collect();
-            gold_words += g_toks.len();
-            edits_cs += word_levenshtein(&g_toks, &p_toks);
+            let gw = g_toks.len();
+            let ecs = word_levenshtein(&g_toks, &p_toks);
             let g_lo: Vec<String> = g_toks.iter().map(|t| kucult(t)).collect();
             let p_lo: Vec<String> = p_toks.iter().map(|t| kucult(t)).collect();
-            edits_ci += word_levenshtein(&g_lo, &p_lo);
+            let eci = word_levenshtein(&g_lo, &p_lo);
+            gold_words += gw;
+            edits_cs += ecs;
+            edits_ci += eci;
             if p_toks == g_toks {
                 sent_exact_cs += 1;
             }
             if p_lo == g_lo {
                 sent_exact_ci += 1;
+            }
+            if ex.ops.is_empty() {
+                let st = ch_stats.entry("Clean").or_default();
+                st.0 += 1;
+                st.1 += usize::from(p_toks == g_toks);
+                st.2 += gw;
+                st.3 += eci;
+                st.4 += ecs;
+            } else {
+                for ch in &ex.ops {
+                    let name = match ch {
+                        NoiseChannel::Deascii => "Deascii",
+                        NoiseChannel::SpokenVerb => "Spoken",
+                        NoiseChannel::Elongation => "Elong",
+                        NoiseChannel::VowelDrop => "S5/VDrop",
+                        NoiseChannel::Typo => "Typo",
+                        NoiseChannel::CliticSplitMerge => "Split/Merge",
+                        NoiseChannel::ProperCasingApostrophe => "Proper/Apos",
+                    };
+                    let st = ch_stats.entry(name).or_default();
+                    st.0 += 1;
+                    st.1 += usize::from(p_lo == g_lo);
+                    st.2 += gw;
+                    st.3 += eci;
+                    st.4 += ecs;
+                }
             }
         }
         if env::var("DEBUG_DEV_SPEED").ok().as_deref() == Some("1") {
@@ -6089,40 +6797,53 @@ fn evaluate_on_dev_splits(
                 fix_typos: false,
                 ..NormalizeOptions::default()
             };
+            let fresh_az2 = Analyzer::new();
+            let fresh_norm2 = Normalizer::with_model(&fresh_az2, Arc::clone(&model));
             let t_nt = Instant::now();
             for ex in &synth_examples {
-                let _ = norm.normalize_with(&ex.noisy, no_typo_opts);
+                let _ = fresh_norm2.normalize_with(&ex.noisy, no_typo_opts);
             }
             let nt_tps = (norm_speed_toks as f64) / t_nt.elapsed().as_secs_f64().max(1e-9);
-            let no_sm_opts = NormalizeOptions {
-                fix_typos: false,
-                split_and_merge: false,
-                ..NormalizeOptions::default()
-            };
-            let t_nsm = Instant::now();
-            for ex in &synth_examples {
-                let _ = norm.normalize_with(&ex.noisy, no_sm_opts);
-            }
-            let nsm_tps = (norm_speed_toks as f64) / t_nsm.elapsed().as_secs_f64().max(1e-9);
             println!(
-                "  [SPEED] dev_fw2 pure norm={norm_tps:.0} tok/s | no_typos={nt_tps:.0} tok/s | no_typos+no_splitmerge={nsm_tps:.0} tok/s"
+                "  [SPEED] dev_fw2 fresh-Analyzer norm={norm_tps:.0} tok/s | no_typos={nt_tps:.0} tok/s"
             );
         }
 
         println!(
-            "=== Dev Evaluation (FineWeb-2 dev_fw2, N={}) ===",
-            dev_lines.len()
+            "=== Dev Evaluation (FineWeb-2 dev_fw2, N={}, dedup_removed={}) ===",
+            dev_lines.len(),
+            dedup_removed,
         );
         println!(
-            "  Deasciify Folded CI : {:6.2}% ({}/{}) | Clean-IV CS: {:6.2}% ({}/{}) | Speed: {:.0} tok/s",
-            100.0 * (deasc_tok_ok_ci as f64) / (deasc_tok_tot.max(1) as f64),
-            deasc_tok_ok_ci,
-            deasc_tok_tot,
+            "  Deasciify 100% CI   : {:6.2}% ({}/{}) | Clean-IV CS: {:6.2}% ({}/{}) | Speed: {:.0} tok/s",
+            100.0 * (deasc_100_ok as f64) / (deasc_100_tot.max(1) as f64),
+            deasc_100_ok,
+            deasc_100_tot,
             100.0 * (clean_tok_ok as f64) / (clean_tok_tot.max(1) as f64),
             clean_tok_ok,
             clean_tok_tot,
             deasc_tps,
         );
+        println!(
+            "  Deasciify Mixed CI  : 50%={:6.2}% ({}/{}) | 25%={:6.2}% ({}/{}) | Partial={:6.2}% ({}/{})",
+            100.0 * (deasc_50_ok as f64) / (deasc_50_tot.max(1) as f64),
+            deasc_50_ok,
+            deasc_50_tot,
+            100.0 * (deasc_25_ok as f64) / (deasc_25_tot.max(1) as f64),
+            deasc_25_ok,
+            deasc_25_tot,
+            100.0 * (deasc_part_ok as f64) / (deasc_part_tot.max(1) as f64),
+            deasc_part_ok,
+            deasc_part_tot,
+        );
+        if foreign_tot > 0 {
+            println!(
+                "  Deasciify Foreign   : {:6.2}% ({}/{})",
+                100.0 * (foreign_ok as f64) / (foreign_tot as f64),
+                foreign_ok,
+                foreign_tot,
+            );
+        }
         if oov_tot > 0 {
             println!(
                 "  S2 OOV Char-Harmony : {:6.2}% ({}/{})",
@@ -6132,13 +6853,23 @@ fn evaluate_on_dev_splits(
             );
         }
         println!(
-            "  Normalizer 7-Ch Dev : 1-WER {:6.2}% CS / {:6.2}% CI | SentExact {:6.2}% CS / {:6.2}% CI | Speed: {:.0} tok/s",
+            "  Normalizer 7-Ch Dev : 1-WER {:6.2}% CS / {:6.2}% CI | SentExact {:6.2}% CS / {:6.2}% CI | Fresh Speed: {:.0} tok/s",
             100.0 * (1.0 - (edits_cs as f64) / (gold_words.max(1) as f64)),
             100.0 * (1.0 - (edits_ci as f64) / (gold_words.max(1) as f64)),
             100.0 * (sent_exact_cs as f64) / (synth_n.max(1) as f64),
             100.0 * (sent_exact_ci as f64) / (synth_n.max(1) as f64),
             norm_tps,
         );
+        for (cname, (sn, ex_ci, gw, eci, ecs)) in &ch_stats {
+            println!(
+                "    ch {:<12}: N={:<4} 1-WER {:6.2}% CS / {:6.2}% CI | SentExact {:6.2}%",
+                cname,
+                sn,
+                100.0 * (1.0 - (*ecs as f64) / ((*gw).max(1) as f64)),
+                100.0 * (1.0 - (*eci as f64) / ((*gw).max(1) as f64)),
+                100.0 * (*ex_ci as f64) / ((*sn).max(1) as f64),
+            );
+        }
         if env::var("DEBUG_DEV_ERRORS").ok().as_deref() == Some("1") {
             println!("  [DEBUG] Sample dev_fw2 Deasciify errors:");
             for (inp, gold, pred) in &deasc_errs {
@@ -6163,7 +6894,7 @@ fn evaluate_on_dev_splits(
             trmor_preds.push(norm.normalize(s));
         }
         let trmor_elapsed = t_trmor.elapsed().as_secs_f64().max(1e-9);
-        for (s, out) in trmor_dev_sents.iter().zip(trmor_preds) {
+        for (s, out) in trmor_dev_sents.iter().zip(trmor_preds.iter()) {
             let g_toks: Vec<&str> = s.split_whitespace().collect();
             let p_toks: Vec<&str> = out.split_whitespace().collect();
             if g_toks == p_toks {
@@ -6175,7 +6906,7 @@ fn evaluate_on_dev_splits(
                 trmor_ok += g_toks.len().saturating_sub(edits);
                 trmor_tot += g_toks.len();
                 if trmor_diffs.len() < 25 {
-                    trmor_diffs.push((s.clone(), out));
+                    trmor_diffs.push((s.clone(), out.clone()));
                 }
             }
         }
@@ -6195,10 +6926,30 @@ fn evaluate_on_dev_splits(
             trmor_tps,
         );
         if env::var("DEBUG_DEV_ERRORS").ok().as_deref() == Some("1") {
-            println!("  [DEBUG] Sample TrMor2018 dev b%10==8 diffs:");
-            for (g, p) in &trmor_diffs {
-                println!("    GOLD: {g}");
-                println!("    PRED: {p}");
+            let mut tok_hist: BTreeMap<(String, String), usize> = BTreeMap::new();
+            for (s, out) in trmor_dev_sents.iter().zip(trmor_preds.iter()) {
+                let gt: Vec<&str> = s.split_whitespace().collect();
+                let pt: Vec<&str> = out.split_whitespace().collect();
+                if gt.len() == pt.len() {
+                    for (&g, &p) in gt.iter().zip(pt.iter()) {
+                        if g != p {
+                            *tok_hist.entry((g.to_owned(), p.to_owned())).or_insert(0) += 1;
+                        }
+                    }
+                } else {
+                    *tok_hist
+                        .entry((
+                            "<LEN_DIFF>".to_owned(),
+                            format!("{}->{}", gt.len(), pt.len()),
+                        ))
+                        .or_insert(0) += 1;
+                }
+            }
+            let mut ranked_hist: Vec<((String, String), usize)> = tok_hist.into_iter().collect();
+            ranked_hist.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            println!("  [DEBUG] Top-30 TrMor2018 dev b%10==8 token diffs:");
+            for ((g, p), c) in ranked_hist.iter().take(30) {
+                println!("    {:>4}x  {g:?} -> {p:?}", c);
             }
         }
     }
@@ -6420,7 +7171,7 @@ fn evaluate_spell_on_trmor_dev(
     let mut rng = Rng64::new(seed ^ 0x5EED_59E1);
     rng.shuffle(&mut pool);
 
-    let per_cat = 500usize;
+    let per_cat = 1_000usize;
     let mut cats: [(&'static str, Vec<(String, &DevPoolWord)>); 4] = [
         ("diacritic", Vec::with_capacity(per_cat)),
         ("edit1", Vec::with_capacity(per_cat)),
@@ -6543,6 +7294,7 @@ fn evaluate_spell_on_trmor_dev(
             let mut t5 = 0usize;
             let mut cat_us: Vec<f64> = Vec::with_capacity(items.len());
             let mut shown = 0usize;
+            let mut miss_buckets: BTreeMap<&'static str, usize> = BTreeMap::new();
             for (typo, entry) in items {
                 let gold_lo = kucult(&entry.word);
                 let t0 = Instant::now();
@@ -6571,19 +7323,42 @@ fn evaluate_spell_on_trmor_dev(
                 if hit5 {
                     t5 += 1;
                 }
-                if debug_spell && !hit1 && shown < 12 && use_ctx {
-                    shown += 1;
-                    let ps: Vec<String> = preds
-                        .iter()
-                        .map(|p| format!("{}(d={:.2},s={:.2})", p.word, p.distance, p.score))
-                        .collect();
-                    println!(
-                        "    [MISS {cat_name}] in={typo:?} gold={:?} ctx=({:?},{:?}) hit5={hit5} preds=[{}]",
-                        entry.word,
-                        entry.left,
-                        entry.right,
-                        ps.join(", ")
-                    );
+                if debug_spell && !hit1 && use_ctx {
+                    let gold_pos = preds.iter().position(|p| kucult(&p.word) == gold_lo);
+                    if let (Some(p0), Some(gi)) = (preds.first(), gold_pos) {
+                        let pg = &preds[gi];
+                        let p0_len = p0.word.chars().count();
+                        let pg_len = pg.word.chars().count();
+                        let in_len = typo.chars().count();
+                        let tag = if p0.distance + 0.01 < pg.distance {
+                            "pred_d<gold_d"
+                        } else if p0.distance > pg.distance + 0.01 {
+                            "pred_d>gold_d"
+                        } else if p0_len < in_len && pg_len >= in_len {
+                            "eq_d_pred_shorter"
+                        } else if p0_len > in_len && pg_len <= in_len {
+                            "eq_d_pred_longer"
+                        } else {
+                            "eq_d_same_len"
+                        };
+                        *miss_buckets.entry(tag).or_insert(0) += 1;
+                    } else if gold_pos.is_none() {
+                        *miss_buckets.entry("not_in_top5").or_insert(0) += 1;
+                    }
+                    if shown < 8 {
+                        shown += 1;
+                        let ps: Vec<String> = preds
+                            .iter()
+                            .map(|p| format!("{}(d={:.2},s={:.2})", p.word, p.distance, p.score))
+                            .collect();
+                        println!(
+                            "    [MISS {cat_name}] in={typo:?} gold={:?} ctx=({:?},{:?}) hit5={hit5} preds=[{}]",
+                            entry.word,
+                            entry.left,
+                            entry.right,
+                            ps.join(", ")
+                        );
+                    }
                 }
             }
             cat_us.sort_by(f64::total_cmp);
@@ -6596,6 +7371,9 @@ fn evaluate_spell_on_trmor_dev(
                 100.0 * (t5 as f64) / (n as f64),
                 p50,
             );
+            if debug_spell && use_ctx && !miss_buckets.is_empty() {
+                println!("    [MISS_BUCKETS {cat_name}] {:?}", miss_buckets);
+            }
             tot_n += items.len();
             tot_t1 += t1;
             tot_t5 += t5;
@@ -6943,7 +7721,7 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     let s4_clean =
         sample_clean_sentences(&train_path, &trmor_train, cfg.s4_sents, cfg.seed ^ 0xA4)?;
     let (deasc_dense, deasc_sparse) =
-        train_s4_deasciifier(&cfg, &analyzer, &stage2_model, &s4_clean);
+        train_s4_deasciifier(&cfg, &analyzer, &stage2_model, &s4_clean)?;
     build_input.deasc_dense = deasc_dense;
     build_input.deasc_sparse = deasc_sparse;
 
@@ -6958,7 +7736,7 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     let s7_clean =
         sample_clean_sentences(&train_path, &trmor_train, cfg.s7_sents, cfg.seed ^ 0xA7)?;
     let (norm_dense, norm_sparse) =
-        train_s7_span_normalizer(&cfg, &analyzer, &stage3_model, &s7_clean);
+        train_s7_span_normalizer(&cfg, &analyzer, &stage3_model, &s7_clean)?;
     build_input.norm_dense = norm_dense;
     build_input.norm_sparse = norm_sparse;
 
@@ -7174,7 +7952,7 @@ mod tests {
         });
         input.char_transitions[7] = -0.375;
         input.char_weights.push((42, 1.25));
-        input.foreign_keep.push("barbie".into());
+        input.foreign_keep.push("laptop".into());
         input.brands.push(("openai".into(), "OpenAI".into()));
         input.deasc_dense = INIT_DEASC_DENSE.to_vec();
         input.deasc_sparse.push((101, -2.5));
@@ -7192,5 +7970,146 @@ mod tests {
         let loaded = load_raw_intermediate(&tmp).expect("load raw");
         let _ = fs::remove_file(&tmp);
         assert_eq!(loaded, input);
+    }
+
+    #[test]
+    fn curly_apostrophe_normalization_and_ascii_web_noise_filter() {
+        assert_eq!(
+            normalize_curly_apostrophes("İstanbul’da Ahmet‘in Türkiye’ye"),
+            "İstanbul'da Ahmet'in Türkiye'ye"
+        );
+        let analyzer = Analyzer::new();
+        // Clean diacritic-bearing Turkish sentence is NEVER flagged as ASCII web noise.
+        assert!(!is_ascii_folded_turkish_web_line(
+            &analyzer,
+            "Bugün İstanbul'da hava çok güzel değil mi?"
+        ));
+        // Clean ASCII-only English / neutral sentence is NOT flagged.
+        assert!(!is_ascii_folded_turkish_web_line(
+            &analyzer,
+            "The quick brown fox jumps over the lazy dog"
+        ));
+        // ASCII-folded Turkish web sentence (`cok`, `guzel`, `degil`, `simdi`) IS flagged!
+        assert!(is_ascii_folded_turkish_web_line(
+            &analyzer,
+            "Bugun hava cok guzel degil ama simdi biraz daha iyi"
+        ));
+    }
+
+    #[test]
+    fn deterministic_s6_split_sorting_before_cap() {
+        let mut seeds = BTreeMap::new();
+        seeds.insert("tabiki".to_string(), "tabii ki".to_string());
+        let mut cands_a = vec![
+            (500u32, "hergün".to_string(), "her gün".to_string()),
+            (900u32, "herşey".to_string(), "her şey".to_string()),
+            (700u32, "iyiki".to_string(), "iyi ki".to_string()),
+            (700u32, "demekki".to_string(), "demek ki".to_string()),
+        ];
+        let mut cands_b = cands_a.clone();
+        cands_b.reverse();
+
+        let out_a = select_deterministic_s6_splits(&seeds, &mut cands_a, 4, |_, _| true);
+        let out_b = select_deterministic_s6_splits(&seeds, &mut cands_b, 4, |_, _| true);
+        assert_eq!(out_a, out_b, "S6 split cap must be order-independent");
+        assert_eq!(out_a.len(), 4);
+        assert!(
+            out_a.contains_key("herşey"),
+            "highest count must survive cap"
+        );
+        assert!(
+            out_a.contains_key("demekki"),
+            "tie-break by fused key asc must pick 'demekki' ahead of 'iyiki'"
+        );
+    }
+
+    #[test]
+    fn all_seven_noise_subchannels_coverage() {
+        let analyzer = Analyzer::new();
+        let mut rng = Rng64::new(987_654_321);
+
+        // 1. Intra-word partial diacritic drop keeps >= 1 explicit Turkish diacritic intact.
+        let part = fold_partial_diacritics_word("çalışıyorum", &mut rng)
+            .expect("multi-diacritic word must produce partial fold");
+        assert_ne!(part, "çalışıyorum");
+        assert!(
+            has_turkish_diacritic(&part),
+            "partial diacritic fold must keep >= 1 explicit diacritic: {part:?}"
+        );
+
+        // 2. Typo noise covers voicing swaps AND insertions (in addition to del/trans/qkey).
+        let mut saw_ins = false;
+        let mut saw_voicing = false;
+        for step in 0..200 {
+            let mut trng = Rng64::new(1000 + step);
+            if let Some(t) = apply_simple_typo_noise("kitaplar", &mut trng) {
+                if t.chars().count() == "kitaplar".chars().count() + 1 {
+                    saw_ins = true;
+                }
+                if t == "gitaplar" || t == "kidaplar" || t == "kitablar" {
+                    saw_voicing = true;
+                }
+            }
+        }
+        assert!(saw_ins, "typo generator must emit single insertions");
+        assert!(
+            saw_voicing,
+            "typo generator must emit Turkish voicing swaps"
+        );
+
+        // 3. BOS bare proper-noun lowercasing + fused 2-word OOV splits + curly normalization.
+        let mut saw_bos_proper_lower = false;
+        let mut saw_oov_fuse = false;
+        let mut saw_partial_sent = false;
+        for step in 0..400 {
+            let s1 = "İstanbul’da güneş çok güzel görünüyor arkadaşlar";
+            let ex1 = generate_aligned_synthetic_example(s1, 50_000 + step, Some(&analyzer));
+            if ex1.spans.iter().any(|sp| sp.gold_target == "İstanbul'da")
+                && ex1.noisy_tokens.iter().any(|t| t == "istanbulda")
+            {
+                saw_bos_proper_lower = true;
+            }
+            if ex1
+                .noisy_tokens
+                .iter()
+                .zip(ex1.spans.iter())
+                .any(|(nt, sp)| {
+                    sp.src_end - sp.src_start == 1
+                        && !sp.gold_target.contains(' ')
+                        && nt != &sp.gold_target
+                        && has_turkish_diacritic(nt)
+                        && fold_diacritics_keep_case(nt)
+                            == fold_diacritics_keep_case(&sp.gold_target)
+                })
+            {
+                saw_partial_sent = true;
+            }
+            let s2 = "İstanbul çok güzel şehir bugün hava temiz görünüyor";
+            let ex2 = generate_aligned_synthetic_example(s2, 80_000 + step, Some(&analyzer));
+            if ex2.noisy_tokens.first().map(String::as_str) == Some("istanbul")
+                && ex2.spans.first().map(|s| s.gold_target.as_str()) == Some("İstanbul")
+            {
+                saw_bos_proper_lower = true;
+            }
+            if ex2
+                .spans
+                .iter()
+                .any(|sp| sp.src_end == sp.src_start + 1 && sp.gold_target.contains(' '))
+            {
+                saw_oov_fuse = true;
+            }
+        }
+        assert!(
+            saw_bos_proper_lower,
+            "Channel 7 must lowercase BOS bare/apostrophe proper nouns with ASCII apostrophe gold"
+        );
+        assert!(
+            saw_oov_fuse,
+            "Channel 6A must fuse adjacent lowercase clean words into OOV 1->2 split targets"
+        );
+        assert!(
+            saw_partial_sent,
+            "Channel 1 must emit intra-word partial diacritic drops"
+        );
     }
 }

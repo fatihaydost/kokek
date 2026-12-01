@@ -276,13 +276,15 @@ fn fold_circumflex_char(c: char) -> char {
 }
 
 #[inline]
-fn eq_ignoring_circumflex(a: &str, b: &str) -> bool {
-    let mut ia = a.chars().map(fold_circumflex_char);
-    let mut ib = b.chars().map(fold_circumflex_char);
+fn preserves_explicit_tr_diacritics(surface: &str, cand_surface: &str) -> bool {
+    let mut isrc = surface.chars();
+    let mut icnd = cand_surface.chars();
     loop {
-        match (ia.next(), ib.next()) {
-            (Some(ca), Some(cb)) => {
-                if ca != cb {
+        match (isrc.next(), icnd.next()) {
+            (Some(sc), Some(cc)) => {
+                if is_explicit_turkish_diacritic(sc)
+                    && fold_circumflex_char(cc) != fold_circumflex_char(sc)
+                {
                     return false;
                 }
             }
@@ -408,6 +410,13 @@ pub(crate) fn generate_deasc_candidates_inner(
     let has_ambig = has_ascii_ambiguous_letter(surface);
     let has_circ = has_circumflex(surface);
 
+    // No single-character Turkish word carries a diacritic (`ç/ğ/ı/ö/ş/ü`); standalone 1-char
+    // letters (`i`, `o`, `a`, `b`, `c`, Ottoman izafet `Defter - i Aşk`, detached `' i`) must
+    // stay verbatim rather than flipping `i -> ı` or `o -> ö`.
+    if !has_circ && surface.chars().count() == 1 {
+        return vec![identity_candidate(surface)];
+    }
+
     // O(1) fast-path invariance when no ASCII-ambiguous Turkish letter is present.
     match opts.circumflex {
         CircumflexPolicy::Strip => {
@@ -482,7 +491,6 @@ pub(crate) fn generate_deasc_candidates_inner(
 
         if let Some(existing) = cands.iter_mut().find(|c| c.surface == final_surface) {
             existing.is_morph_valid = true;
-            existing.is_strict_valid = true;
             existing.has_common_pos |= is_common;
             existing.has_proper_pos |= is_proper;
             if is_proper && !existing.verified_proper {
@@ -490,6 +498,10 @@ pub(crate) fn generate_deasc_candidates_inner(
                     .proper_headword(&analysis.root)
                     .is_some_and(|info| info.verified);
             }
+            let is_verified_strict = is_common
+                || existing.verified_proper
+                || (analysis.pos == Pos::Abbreviation && is_all_uppercase(work_surface));
+            existing.is_strict_valid |= is_verified_strict;
             existing.analysis_count = existing.analysis_count.saturating_add(1);
             if morph_len < existing.min_morphemes {
                 existing.min_morphemes = morph_len;
@@ -501,6 +513,9 @@ pub(crate) fn generate_deasc_candidates_inner(
                 && analyzer
                     .proper_headword(&analysis.root)
                     .is_some_and(|info| info.verified);
+            let is_verified_strict = is_common
+                || verified_proper
+                || (analysis.pos == Pos::Abbreviation && is_all_uppercase(work_surface));
             let restore_circ_exact = opts.circumflex == CircumflexPolicy::Restore
                 && has_circumflex(&final_surface)
                 && strip_circumflex(&final_surface) == work_surface;
@@ -511,7 +526,7 @@ pub(crate) fn generate_deasc_candidates_inner(
                 pos_tag,
                 is_identity: is_exact_surface,
                 is_morph_valid: true,
-                is_strict_valid: true,
+                is_strict_valid: is_verified_strict,
                 has_common_pos: is_common,
                 has_proper_pos: is_proper,
                 verified_proper,
@@ -647,8 +662,9 @@ pub(crate) fn compute_dense_features(
     };
 
     let input_has_tr = has_explicit_turkish_diacritic(surface);
-    let preserves_tr_diacritics =
-        input_has_tr && (cand.is_identity || eq_ignoring_circumflex(&cand.surface, surface));
+    let preserves_tr_diacritics = input_has_tr
+        && cand.is_strict_valid
+        && preserves_explicit_tr_diacritics(surface, &cand.surface);
     let input_upper = starts_uppercase(surface);
     let clean_iv_exact = cand.is_identity
         && cand.is_strict_valid

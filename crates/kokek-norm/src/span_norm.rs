@@ -41,8 +41,9 @@ use crate::protect::{ProtectedToken, TokenClass, scan_protected_tokens, splice_t
 /// - `9`: Span-scaled morphological validity (`src_len` if `is_morph_valid`, else `0.0`)
 /// - `10`: Span-scaled strict orthographic validity (`src_len` if `is_strict_valid`, else `0.0`)
 /// - `11`: Span-scaled common (non-ProperNoun / non-Abbreviation) POS support
-/// - `12`: Proper-noun / canonical-brand casing bonus (`1.0` brand or capitalized pure proper,
-///   `0.4` capitalized verified proper with common twin, else `0.0`)
+/// - `12`: Proper-noun / canonical-brand casing bonus (`2.0` canonical brand, `1.0` capitalized
+///   pure/verified proper, `0.6` unverified capitalized proper, `0.4` capitalized verified proper
+///   with common twin, else `0.0`)
 /// - `13`: Proper-noun apostrophe restoration bonus (`1.0` pure or verified proper, `0.5` unverified ambiguous proper)
 /// - `14`: `S0` [`crate::kkn1::CasingRole`] compatibility bucket normalized to `[0.0, 1.0]`
 /// - `15`: Edit distance (`weighted` for `Typo`, case-insensitive char edits for casing, else char diff)
@@ -87,6 +88,7 @@ const DEFAULT_NORM_DENSE: [f32; NORM_DENSE_DIM] = [
 
 const BEAM_WIDTH: usize = 10;
 const MAX_DEASC_ARCS: usize = 4;
+const MAX_OOV_S0_SPLITS: usize = 2;
 const MAX_TYPO_ARCS: usize = 6;
 const MAX_ARCS_PER_POS: usize = 24;
 
@@ -783,6 +785,18 @@ fn is_mixed_case_token(s: &str) -> bool {
     has_upper && has_lower && upper_after_first
 }
 
+/// Lowercases a token for `S0`/`S1` LM lookups, matching `egit_norm`'s exact key normalization:
+/// ASCII mixed-case tokens (`OpenAI`, `FastAPI`, `LinkedIn`, `iPhone`) use ASCII lowercase so
+/// `'I'` maps to `'i'` instead of Turkish dotless `'ı'`.
+#[inline]
+pub(crate) fn lm_lower_token(tok: &str) -> String {
+    if tok.is_ascii() && is_mixed_case_token(tok) {
+        tok.to_ascii_lowercase()
+    } else {
+        kucult(tok)
+    }
+}
+
 fn inspect_strict_surface(analyzer: &Analyzer, word: &str) -> SurfaceMorphInfo {
     let analyses = analyzer.analyze_with_mode(word, AnalysisMode::Strict);
     let mut info = SurfaceMorphInfo {
@@ -956,7 +970,7 @@ fn make_arc(
     src_is_strict_valid: bool,
 ) -> LatticeArc {
     let is_identity = target == source;
-    let target_lowers: Vec<String> = target.split_whitespace().map(kucult).collect();
+    let target_lowers: Vec<String> = target.split_whitespace().map(lm_lower_token).collect();
     let edit_distance = match op {
         None => 0.0,
         Some(SpanOp::ProperCasing | SpanOp::Apostrophe) => casing_adjusted_edits(source, &target),
@@ -1103,11 +1117,22 @@ fn add_proper_noun_arcs(
         if s0_overwhelmingly_lower && !orig_is_title && !is_tdk_lang {
             continue;
         }
-        if has_any_common_pos && !orig_is_title && !is_tdk_lang && !s0_favors_title {
+        // Lowercase tokens that already have a valid common-POS parse (`çakmaktı`, `denizde`)
+        // must NOT be converted into capitalized surname proper nouns (`Çakmak'tı`, `Deniz'de`).
+        if has_any_common_pos && !orig_is_title && !is_tdk_lang {
             continue;
         }
 
         let rendered = analyzer.render_analysis_surface(work_surface, a);
+        // Protect valid common-POS words (`Cebimin` = `cep+im+in`) from diacritic-changing proper
+        // surname rewrites (`Çebi'min`).
+        if has_any_common_pos
+            && !already_has_apos
+            && !is_tdk_lang
+            && kucult(&rendered) != orig_lower
+        {
+            continue;
+        }
         let suffix_str: String = a.morphemes.iter().map(|m| m.surface.as_str()).collect();
         let has_suffix = !suffix_str.is_empty();
         let suppress_apos = should_suppress_apostrophe(head.no_quote, a);
@@ -1134,8 +1159,20 @@ fn add_proper_noun_arcs(
 
         // 2. If inflectional suffix is present, no exact uninflected ProperNoun headword already
         //    matches (protecting `Nevada` vs `Neva+da`), and apostrophe is allowed (TDK rules),
-        //    emit apostrophe form.
-        if opts.restore_apostrophe && has_suffix && !suppress_apos && !has_uninflected_proper {
+        //    emit apostrophe form. Guard against unverified Tier-1 `P2sg` (`-n-`) false splits on
+        //    foreign names or lowercase common nouns (`Georgiana` → `Georgia'na`, `şilinden` → `Şili'nden`).
+        let unverified_p2sg_false_split = !already_has_apos
+            && !head.verified
+            && a.morphemes
+                .iter()
+                .find(|m| !m.surface.is_empty())
+                .is_some_and(|m| m.id == MorphemeId::P2sg);
+        if opts.restore_apostrophe
+            && has_suffix
+            && !suppress_apos
+            && !has_uninflected_proper
+            && !unverified_p2sg_false_split
+        {
             let target = if already_has_apos {
                 if opts.restore_casing {
                     let stem_part = if orig_all_upper {
@@ -1429,6 +1466,172 @@ fn add_clitic_split_arcs(
     added_oov_clitic
 }
 
+/// Resolves one half of a bounded OOV `1→2` `S0+S0` split (`left` or `right`), requiring clean
+/// non-vulgar morphological validity (common POS or verified Tier-2 proper noun) AND explicit `S0`
+/// unigram attestation. Two-character halves additionally require `uni_norm >= 0.30` so obscure
+/// 2-letter stems do not create false splits on typos.
+fn resolve_s0_split_part(
+    analyzer: &Analyzer,
+    model: &NormalizationModel,
+    raw: &str,
+) -> Option<(String, String, f32)> {
+    let chars = raw.chars().count();
+    if chars < 2 {
+        return None;
+    }
+    let hdr = model.header();
+    let uni_span = (hdr.uni_logp_max - hdr.uni_logp_min).max(1.0);
+    let min_norm_for_len = if chars == 2 { 0.30 } else { 0.0 };
+    let has_ambig = has_ascii_ambiguous_letter(raw);
+    let raw_lo = lm_lower_token(raw);
+
+    if !has_ambig {
+        let (lp, _) = model.unigram(&raw_lo)?;
+        if ((lp - hdr.uni_logp_min) / uni_span) < min_norm_for_len {
+            return None;
+        }
+        let strict = analyzer.analyze_with_mode(raw, AnalysisMode::Strict);
+        let ok = strict.iter().any(|a| {
+            !analyzer.is_vulgar_analysis(a)
+                && (!matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
+                    || (a.pos == Pos::ProperNoun
+                        && analyzer
+                            .proper_headword(&a.root)
+                            .is_some_and(|h| h.verified)))
+        });
+        return ok.then_some((raw.to_owned(), raw_lo, lp));
+    }
+
+    // `Flexible` is a superset of `Strict`, so a single pass captures both exact surfaces and
+    // diacritic-restored halves (`cokguzel` → `çok güzel`, `iyiaksamlar` → `iyi akşamlar`).
+    let flex = analyzer.analyze_with_mode(raw, AnalysisMode::Flexible);
+    let mut best: Option<(bool, f32, String, String)> = None;
+    for a in &flex {
+        if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
+            continue;
+        }
+        let is_common = a.pos != Pos::ProperNoun;
+        if !is_common
+            && !analyzer
+                .proper_headword(&a.root)
+                .is_some_and(|h| h.verified)
+        {
+            continue;
+        }
+        let rendered = analyzer.render_analysis_surface(raw, a);
+        let lo = lm_lower_token(&rendered);
+        let Some((lp, _)) = model.unigram(&lo) else {
+            continue;
+        };
+        if ((lp - hdr.uni_logp_min) / uni_span) < min_norm_for_len {
+            continue;
+        }
+        let replace = match &best {
+            None => true,
+            Some((bc, blp, _, _)) => (is_common, lp) > (*bc, *blp),
+        };
+        if replace {
+            best = Some((is_common, lp, rendered, lo));
+        }
+    }
+    best.map(|(_, lp, surf, lo)| (surf, lo, lp))
+}
+
+/// Bounded OOV-only `1→2` `S0+S0` split generator (Spec §5.3): scans interior split points
+/// (`left_chars >= 2 && right_chars >= 2`) of an OOV token (`6..=24` chars) that is not already a
+/// well-attested `S0` word, keeping only pairs where both halves resolve cleanly via morphology
+/// AND appear in `S0` (with positive `S1` lift or `>= 3` chars on both halves), and emitting the
+/// top-2 pairs ranked by joint bigram log-probability. Returns `true` if a high-confidence split
+/// with positive `S1` bigram lift was added.
+fn add_oov_s0_split_arcs(
+    arcs: &mut Vec<LatticeArc>,
+    analyzer: &Analyzer,
+    model: &NormalizationModel,
+    src_idx: usize,
+    tok_text: &str,
+    tok_lower: &str,
+    src_is_strict_valid: bool,
+) -> bool {
+    let char_len = tok_text.chars().count();
+    if !(6..=24).contains(&char_len) || tok_text.contains(['\'', '’']) {
+        return false;
+    }
+    // Protect real OOV-from-KKL2 words/loanwords that are already attested in S0 (`fiziken`).
+    let hdr = model.header();
+    let uni_span = (hdr.uni_logp_max - hdr.uni_logp_min).max(1.0);
+    if model
+        .unigram(tok_lower)
+        .is_some_and(|(lp, _)| ((lp - hdr.uni_logp_min) / uni_span) >= 0.20)
+    {
+        return false;
+    }
+
+    let mut char_byte_offsets: Vec<usize> = tok_text.char_indices().map(|(b, _)| b).collect();
+    char_byte_offsets.push(tok_text.len());
+
+    let mut pairs: Vec<(f32, f32, String, String)> = Vec::new();
+    for (split_c, &byte_pos) in char_byte_offsets
+        .iter()
+        .enumerate()
+        .take(char_len - 1)
+        .skip(2)
+    {
+        let left_c = split_c;
+        let right_c = char_len - split_c;
+        let left_raw = &tok_text[..byte_pos];
+        let right_raw = &tok_text[byte_pos..];
+        let Some((left_surf, left_lo, lp_l)) = resolve_s0_split_part(analyzer, model, left_raw)
+        else {
+            continue;
+        };
+        let Some((right_surf, right_lo, lp_r)) = resolve_s0_split_part(analyzer, model, right_raw)
+        else {
+            continue;
+        };
+        let bi_lift = model.bigram_lift(&left_lo, &right_lo);
+        let l_norm = ((lp_l - hdr.uni_logp_min) / uni_span).clamp(0.0, 1.0);
+        let r_norm = ((lp_r - hdr.uni_logp_min) / uni_span).clamp(0.0, 1.0);
+        // Require explicit `S1` bigram support (`bi_lift > -0.25`) OR solid `S0` attestation on
+        // both >=3-char halves (`>= 0.35`) so fused 2-word OOV pairs split cleanly while rare/typo
+        // words (`benimkiler`, `sözüyordu`) do not spuriously split.
+        if bi_lift <= -0.25 && !(left_c >= 3 && right_c >= 3 && l_norm >= 0.35 && r_norm >= 0.35) {
+            continue;
+        }
+        pairs.push((lp_l + lp_r + bi_lift, bi_lift, left_surf, right_surf));
+    }
+
+    if pairs.is_empty() {
+        return false;
+    }
+
+    pairs.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    pairs.dedup_by(|a, b| a.2 == b.2 && a.3 == b.3);
+
+    let mut added_strong = false;
+    for (_, bi_lift, left_surf, right_surf) in pairs.into_iter().take(MAX_OOV_S0_SPLITS) {
+        if bi_lift > 0.0 {
+            added_strong = true;
+        }
+        let target = format!("{left_surf} {right_surf}");
+        let info = inspect_multi_word_target(analyzer, &[&left_surf, &right_surf]);
+        let arc = make_arc(
+            src_idx,
+            src_idx + 1,
+            tok_text,
+            target,
+            Some(SpanOp::Split),
+            info,
+            src_is_strict_valid,
+        );
+        push_or_merge_arc(arcs, arc);
+    }
+    added_strong
+}
+
 /// Checks whether the raw source gap between `left` and `right` is pure horizontal whitespace
 /// (`" "` or `"\t"`), ensuring merges never cross newlines, punctuation, or protected spans.
 #[inline]
@@ -1610,6 +1813,9 @@ fn build_segment_lattice_inner(
         preserve_foreign: opts.preserve_foreign,
         known_words_only: false,
     };
+    let sent_has_diacritics = seg_tokens
+        .iter()
+        .any(|t| t.class == TokenClass::Word && has_any_turkish_letter(t.text));
 
     // Pass 1: Build all `1→1`, `1→2`, and `1→3` arcs per token position.
     for (i, &tok) in seg_tokens.iter().enumerate() {
@@ -1634,8 +1840,83 @@ fn build_segment_lattice_inner(
             continue;
         }
 
-        let tok_lower = kucult(tok.text);
+        let tok_lower = lm_lower_token(tok.text);
         let tok_ascii = ascii_katla(tok.text);
+        let tok_chars = tok.text.chars().count();
+        // Detached Turkish suffix fragments in space-tokenized formal text:
+        // - after spaced apostrophe (`Türkbank ' ı`, `2000 ' lerden`), while leaving tight
+        //   single-quoted prose (`'buyuk'`) untouched (`seg_tokens[i - 1].end == tok.start`);
+        // - plural/case suffix after a numeric token (`1970 lerden`, `1960 lardaki`, `2.30 lara`);
+        // - impossible-onset `nd-` case suffixes (`Oyak Grubu ndan`, `Avrupa Yakası nda`).
+        let after_spaced_apos = i >= 2
+            && matches!(seg_tokens[i - 1].text, "'" | "’")
+            && seg_tokens[i - 1].end < tok.start
+            && tok_chars <= 8
+            && is_all_lowercase(tok.text)
+            && (seg_tokens[i - 2].class == TokenClass::Word
+                || seg_tokens[i - 2].text.bytes().any(|b| b.is_ascii_digit()));
+        let after_number_suffix = i > 0
+            && seg_tokens[i - 1].text.bytes().any(|b| b.is_ascii_digit())
+            && is_all_lowercase(tok.text)
+            && (tok_lower.starts_with("lar")
+                || tok_lower.starts_with("ler")
+                || matches!(
+                    tok_lower.as_str(),
+                    "da" | "de"
+                        | "ta"
+                        | "te"
+                        | "dan"
+                        | "den"
+                        | "tan"
+                        | "ten"
+                        | "daki"
+                        | "deki"
+                        | "taki"
+                        | "teki"
+                        | "in"
+                        | "ın"
+                        | "un"
+                        | "ün"
+                        | "nin"
+                        | "nın"
+                        | "nun"
+                        | "nün"
+                        | "a"
+                        | "e"
+                        | "ı"
+                        | "i"
+                        | "u"
+                        | "ü"
+                        | "ya"
+                        | "ye"
+                        | "yı"
+                        | "yi"
+                        | "yu"
+                        | "yü"
+                        | "nci"
+                        | "ncı"
+                        | "ncu"
+                        | "ncü"
+                        | "inci"
+                        | "ıncı"
+                        | "uncu"
+                        | "üncü"
+                ));
+        let is_detached_nd_suffix = i > 0
+            && is_all_lowercase(tok.text)
+            && matches!(
+                tok_lower.as_str(),
+                "nda" | "nde" | "ndan" | "nden" | "ndaki" | "ndeki"
+            );
+        let after_proper_genitive = i > 0
+            && sent_has_diacritics
+            && starts_uppercase(seg_tokens[i - 1].text)
+            && is_all_lowercase(tok.text)
+            && matches!(
+                tok_lower.as_str(),
+                "nun" | "nin" | "nın" | "nün" | "in" | "ın" | "un" | "ün"
+            );
+        let is_detached_suffix = after_spaced_apos || after_number_suffix || is_detached_nd_suffix;
         let strict_info = inspect_strict_surface(analyzer, tok.text);
         // Unverified Tier-1 `proper-from-corpus.dict` collisions on lowercase tokens (e.g. `Varmı`)
         // must NOT block clitic splits, S5 vowel-drop recovery, or OOV typo repair.
@@ -1698,7 +1979,7 @@ fn build_segment_lattice_inner(
 
         // Apostrophe-inflected canonical brand or foreign-keep token (`openai'de`, `barbie'nin`).
         if let Some((stem, tail)) = split_apostrophe(tok.text) {
-            let stem_lo = kucult(stem);
+            let stem_lo = lm_lower_token(stem);
             let stem_ascii = ascii_katla(stem);
             if let Some(canon_brand) = model
                 .canonical_brand(&stem_lo)
@@ -1828,7 +2109,13 @@ fn build_segment_lattice_inner(
             arcs[0].has_common_pos = false;
         }
 
+        let skip_oov_harmony = is_detached_suffix
+            || (is_title_case(tok.text) && (i > 0 || sent_has_diacritics))
+            || has_any_turkish_letter(tok.text);
         for cand in non_id_deasc.iter().take(MAX_DEASC_ARCS) {
+            if after_proper_genitive || (cand.is_oov_harmony && skip_oov_harmony) {
+                continue;
+            }
             if cand.is_morph_valid {
                 if cand.has_common_pos || cand.verified_proper || starts_uppercase(tok.text) {
                     has_any_morph_deasc = true;
@@ -1914,19 +2201,22 @@ fn build_segment_lattice_inner(
                 opts,
             );
 
-            // ALL-CAPS acronym fallback from S0 (`upper_bucket > title_bucket && upper_bucket > lower_bucket`)
-            // or pure `Pos::Abbreviation` when not listed in S3 brands.
-            if opts.restore_casing && is_all_lowercase(tok.text) && !any_common_all {
-                let is_pure_abbrev = proper_analyses.iter().any(|a| {
-                    !analyzer.is_vulgar_analysis(a)
-                        && a.pos == Pos::Abbreviation
-                        && a.morphemes.is_empty()
-                });
-                let s0_prefers_upper = model.unigram(&tok_lower).is_some_and(|(_, role)| {
-                    role.upper_bucket() > role.lower_bucket()
-                        && role.upper_bucket() > role.title_bucket()
-                });
-                if is_pure_abbrev || s0_prefers_upper {
+            // ALL-CAPS acronym fallback from S0 (`upper_bucket >= 10` and strictly dominant over
+            // `lower_bucket` and `title_bucket`) when not listed in S3 brands. Do NOT blindly
+            // uppercase `Pos::Abbreviation`, because 1–3 char Turkish suffix fragments (`i`, `ı`,
+            // `ın`, `b`, `c`, `nda`, `na`, `cm`, `lu`) carry `Pos::Abbreviation` in KKL2.
+            if opts.restore_casing
+                && is_all_lowercase(tok.text)
+                && !any_common_all
+                && !is_detached_suffix
+            {
+                let s0_prefers_upper = tok_chars >= 3
+                    && model.unigram(&tok_lower).is_some_and(|(_, role)| {
+                        role.upper_bucket() >= 10
+                            && role.upper_bucket() > role.lower_bucket()
+                            && role.upper_bucket() > role.title_bucket()
+                    });
+                if s0_prefers_upper {
                     let upper_surf = tr_upper(tok.text);
                     let info = SurfaceMorphInfo {
                         is_strict_valid: true,
@@ -2087,13 +2377,48 @@ fn build_segment_lattice_inner(
             has_direct_split_or_informal = true;
         }
 
+        // Turkish quote-attached suffix fragments (`Burası"ndan`, `“Ev”den`) must NOT undergo S5
+        // vowel-drop expansion, OOV splitting, or typo rewriting as standalone words.
+        let attached_after_quote = text.is_some_and(|full| {
+            tok.start > 0
+                && full
+                    .get(..tok.start)
+                    .and_then(|prefix| prefix.chars().next_back())
+                    .is_some_and(|c| matches!(c, '"' | '”' | '“' | '\'' | '’'))
+        });
+        // Bounded OOV-only `1→2` `S0+S0` split generator (Spec §5.3): runs strictly on OOV tokens
+        // (`!src_is_strict_valid && !has_any_morph_deasc && char_len >= 6`) without apostrophes.
+        let mut has_strong_oov_s0_split = false;
+        if opts.split_and_merge
+            && !attached_after_quote
+            && !is_detached_suffix
+            && !(is_title_case(tok.text) && i > 0)
+            && !src_is_strict_valid
+            && !has_any_morph_deasc
+            && tok_chars >= 6
+            && !tok.text.contains(['\'', '’'])
+        {
+            has_strong_oov_s0_split = add_oov_s0_split_arcs(
+                &mut arcs,
+                analyzer,
+                model,
+                i,
+                tok.text,
+                &tok_lower,
+                src_is_strict_valid,
+            );
+        }
+
         // `S5` Consonant-Skeleton vowel-drop recovery (`karşmda` → `karşımda`, `braz` → `biraz`).
         // Gated on `opts.expand_informal && tok_chars >= 3` and NOT already `Strict`-valid (which
         // protects verified proper nouns like `TÜRK` from mapping to `TEORİK`), nor apostrophe-
-        // inflected or mid-sentence TitleCase proper names (`Tom'un`, `Georgiana`).
-        let tok_chars = tok.text.chars().count();
-        let skip_s5_proper =
-            tok.text.contains(['\'', '’']) || (starts_uppercase(tok.text) && i > 0);
+        // inflected, quote-attached/detached suffix fragments, TitleCase proper names, or short
+        // ALL-CAPS acronyms (`DYP`, `MNG`, `YKM`, `KSS`).
+        let skip_s5_proper = attached_after_quote
+            || is_detached_suffix
+            || tok.text.contains(['\'', '’'])
+            || (is_title_case(tok.text) && (i > 0 || sent_has_diacritics))
+            || (is_all_uppercase(tok.text) && tok_chars <= 6);
         let mut has_pure_vowel_drop_s5 = false;
         if opts.expand_informal && tok_chars >= 3 && !src_is_strict_valid && !skip_s5_proper {
             let skel = consonant_skeleton_inner(tok.text);
@@ -2137,27 +2462,54 @@ fn build_segment_lattice_inner(
             }
         }
 
-        // OOV-gated `analyzer.suggest(tok, 6)` typo recovery (strictly skipped on valid/deasciifiable,
-        // directly split/informal/pure-vowel-drop-S5 words, long concatenated tokens, ALL-CAPS short
-        // acronyms, foreign-letter `q/w/x` words, CamelCase identifiers, or high-frequency `S0`
-        // neologisms/proper nouns to prevent false corruptions and preserve >= 15k tok/s throughput).
+        // OOV-gated `analyzer.suggest_bounded(tok, 6, 1.25, 400)` typo recovery (strictly skipped
+        // on valid/deasciifiable, directly split/informal/pure-vowel-drop-S5/quote-attached tokens,
+        // long tokens, ALL-CAPS short acronyms, CamelCase identifiers, mid-sentence bare TitleCase
+        // proper names (`Bay Wopsle`, `Pip`), or `S0`/`S3` foreign-keep & TitleCase-dominant names;
+        // intentionally allows `q/w/x` Q-keyboard typos, sentence-initial typos, and apostrophized
+        // OOV proper typos like `Ankra'dan`).
         let has_verified_strict = src_is_strict_valid
             && (arcs[0].has_common_pos
                 || (arcs[0].has_proper_pos
                     && (arcs[0].verified_proper || starts_uppercase(tok.text))));
-        let skip_suggest_shape = tok_chars > 18
+        let hdr_s0 = model.header();
+        let span_s0 = (hdr_s0.uni_logp_max - hdr_s0.uni_logp_min).max(1.0);
+        let is_protected_oov_entry = |lo: &str, ascii: &str, is_upper_form: bool| -> bool {
+            is_model_foreign_keep(model, ascii)
+                || model.canonical_brand(lo).is_some()
+                || model.canonical_brand(ascii).is_some()
+                || model.unigram(lo).is_some_and(|(lp, role)| {
+                    role.is_foreign_keep()
+                        || ((lp - hdr_s0.uni_logp_min) / span_s0) >= 0.12
+                        || (is_upper_form
+                            && role.title_bucket() >= role.lower_bucket().saturating_add(3))
+                })
+        };
+        let is_s0_protected_oov =
+            is_protected_oov_entry(&tok_lower, &tok_ascii, starts_uppercase(tok.text))
+                || split_apostrophe(tok.text).is_some_and(|(stem, _)| {
+                    is_protected_oov_entry(
+                        &lm_lower_token(stem),
+                        &ascii_katla(stem),
+                        starts_uppercase(stem),
+                    )
+                });
+        let skip_suggest_shape = attached_after_quote
+            || is_detached_suffix
+            || has_strong_oov_s0_split
+            || tok_chars > 15
             || tok.text.bytes().any(|b| b.is_ascii_digit())
             || (tok_chars <= 6 && is_all_uppercase(tok.text) && !has_any_turkish_letter(tok.text))
-            || tok_ascii.bytes().any(|b| matches!(b, b'q' | b'w' | b'x'))
             || is_mixed_case_token(tok.text)
-            || (starts_uppercase(tok.text) && (i > 0 || tok.text.contains(['\'', '’'])))
-            || {
-                let hdr = model.header();
-                let span = (hdr.uni_logp_max - hdr.uni_logp_min).max(1.0);
-                model
-                    .unigram(&tok_lower)
-                    .is_some_and(|(lp, _)| ((lp - hdr.uni_logp_min) / span) >= 0.15)
-            };
+            || (is_title_case(tok.text)
+                && !tok.text.contains(['\'', '’'])
+                && (i > 0
+                    || (sent_has_diacritics
+                        && !tok
+                            .text
+                            .bytes()
+                            .any(|b| matches!(b, b'q' | b'w' | b'x' | b'Q' | b'W' | b'X')))))
+            || is_s0_protected_oov;
         if opts.fix_typos
             && !has_verified_strict
             && !has_any_morph_deasc
@@ -2166,7 +2518,7 @@ fn build_segment_lattice_inner(
             && !skip_suggest_shape
             && tok_chars >= 3
         {
-            for s in analyzer.suggest(tok.text, MAX_TYPO_ARCS) {
+            for s in analyzer.suggest_bounded(tok.text, MAX_TYPO_ARCS, 1.25, 400) {
                 if s.word == tok.text {
                     continue;
                 }
@@ -2798,7 +3150,7 @@ fn decode_segment(
         .iter()
         .map(|t| {
             if t.class == TokenClass::Word {
-                kucult(t.text)
+                lm_lower_token(t.text)
             } else {
                 String::new()
             }
