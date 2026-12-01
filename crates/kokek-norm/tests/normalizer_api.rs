@@ -646,7 +646,7 @@ fn train_hooks_s7_feature_extractors_and_bootstrap_guard_zero_skew() {
     );
 
     // Setting FLAG_BOOTSTRAP on the exact same weights must cleanly bypass S7 and fall back to defaults.
-    let mut boot_in = trained_in;
+    let mut boot_in = trained_in.clone();
     boot_in.flags = FLAG_BOOTSTRAP;
     let boot_model = compile_model(&boot_in);
     let norm_boot = Normalizer::with_model(&analyzer, boot_model);
@@ -655,4 +655,135 @@ fn train_hooks_s7_feature_extractors_and_bootstrap_guard_zero_skew() {
         "evde güzel",
         "FLAG_BOOTSTRAP must ignore synthetic S7 weights and use calibrated defaults"
     );
+
+    // Fix Round 1 / Critical #1: Non-bootstrap model (`flags == 0`) with empty or mismatched
+    // `norm_dense` length MUST ignore `norm_sparse` and fall back to `DEFAULT_NORM_DENSE`.
+    let mut empty_dense_in = trained_in.clone();
+    empty_dense_in.norm_dense = Vec::new();
+    let empty_dense_model = compile_model(&empty_dense_in);
+    let norm_empty_dense = Normalizer::with_model(&analyzer, empty_dense_model);
+    assert_eq!(
+        norm_empty_dense.normalize("evde güzel"),
+        "evde güzel",
+        "non-bootstrap model with empty norm_dense must NOT activate S7 sparse weights"
+    );
+
+    let mut bad_dim_in = trained_in;
+    bad_dim_in.norm_dense = vec![0.0; NORM_DENSE_DIM + 4];
+    let bad_dim_model = compile_model(&bad_dim_in);
+    let norm_bad_dim = Normalizer::with_model(&analyzer, bad_dim_model);
+    assert_eq!(
+        norm_bad_dim.normalize("evde güzel"),
+        "evde güzel",
+        "non-bootstrap model with mismatched norm_dense.len() must NOT activate S7 sparse weights"
+    );
+}
+
+#[test]
+fn fix_round_1_all_caps_turkish_dotted_i_ki_clitic_split() {
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // Fix Round 1 / Critical #2: UTF-8 2-byte Turkish `'İ'` (`"Kİ"` = 3 bytes) must split by char
+    // index rather than subtracting 2 bytes (which previously corrupted `"GELDİKİ"` -> `"GELDİK İ"`).
+    let demekki = norm.normalize_detailed("DEMEKKİ", NormalizeOptions::default());
+    assert_eq!(demekki.text, "DEMEK Kİ");
+    assert_eq!(manual_splice("DEMEKKİ", &demekki.edits), demekki.text);
+    assert_eq!(demekki.edits.len(), 1);
+    assert_eq!(demekki.edits[0].op, SpanOp::Split);
+
+    let geldiki = norm.normalize_detailed("GELDİKİ", NormalizeOptions::default());
+    assert_eq!(geldiki.text, "GELDİ Kİ");
+    assert_eq!(manual_splice("GELDİKİ", &geldiki.edits), geldiki.text);
+    assert_eq!(geldiki.edits.len(), 1);
+    assert_eq!(geldiki.edits[0].op, SpanOp::Split);
+
+    let combined = "DEMEKKİ GELDİKİ";
+    let both = norm.normalize_detailed(combined, NormalizeOptions::default());
+    assert_eq!(both.text, "DEMEK Kİ GELDİ Kİ");
+    assert_eq!(manual_splice(combined, &both.edits), both.text);
+}
+
+#[test]
+fn fix_round_1_capitalized_proper_homograph_apostrophe_restoration() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Overwhelmingly lowercase S0 entries (`lower_bucket > title_bucket + 3`) for Turkish
+    // common+proper homographs (Ağrı/ağrı, Aydın/aydın).
+    input.unigrams = vec![
+        uni("ağrı", -4.2, 14, 2, 0, 0),
+        uni("ağrıda", -6.0, 13, 1, 0, 0),
+        uni("aydın", -4.0, 14, 2, 0, 0),
+        uni("aydında", -5.8, 13, 1, 0, 0),
+        uni("hava", -3.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("güzel", -3.5, 14, 1, 0, 0),
+    ];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // Fix Round 1 / Important #4: Explicitly capitalized inflected homographs MUST get apostrophe.
+    let agri = norm.normalize_detailed("Ağrıda hava güzel", NormalizeOptions::default());
+    assert_eq!(agri.text, "Ağrı'da hava güzel");
+    assert_eq!(manual_splice("Ağrıda hava güzel", &agri.edits), agri.text);
+    assert_eq!(agri.edits.len(), 1);
+    assert_eq!(agri.edits[0].op, SpanOp::Apostrophe);
+
+    let aydin = norm.normalize_detailed("Aydında hava güzel", NormalizeOptions::default());
+    assert_eq!(aydin.text, "Aydın'da hava güzel");
+    assert_eq!(
+        manual_splice("Aydında hava güzel", &aydin.edits),
+        aydin.text
+    );
+    assert_eq!(aydin.edits.len(), 1);
+    assert_eq!(aydin.edits[0].op, SpanOp::Apostrophe);
+
+    // Lowercase forms MUST remain common nouns untouched (`edits.is_empty()`).
+    let lower_agri = norm.normalize_detailed("ağrıda", NormalizeOptions::default());
+    assert_eq!(lower_agri.text, "ağrıda");
+    assert!(lower_agri.edits.is_empty());
+
+    let lower_aydin = norm.normalize_detailed("aydında", NormalizeOptions::default());
+    assert_eq!(lower_aydin.text, "aydında");
+    assert!(lower_aydin.edits.is_empty());
+}
+
+#[test]
+fn fix_round_1_spellchecker_uncached_single_pass_and_known_words_only() {
+    use kokek_core::CacheConfig;
+
+    let Ok(analyzer) = Analyzer::builder().cache(CacheConfig::Disabled).build() else {
+        panic!("failed to build uncached Analyzer");
+    };
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // S5 skeleton + edit1 + context + vulgar filter all work under single-pass Strict & known_words_only.
+    let skel = norm.suggest("karşmda", 5);
+    assert_eq!(skel.first().map(|s| s.word.as_str()), Some("karşımda"));
+
+    let edit1 = norm.suggest("ktiap", 5);
+    assert_eq!(edit1.first().map(|s| s.word.as_str()), Some("kitap"));
+
+    let ctx = norm.suggest_in_context(&["litap", "ettim"], 0, 5);
+    assert_eq!(ctx.first().map(|s| s.word.as_str()), Some("hitap"));
+
+    // Non-Turkish gibberish with ASCII-ambiguous letters must not yield fabricated S2 OOV strings.
+    let oov = norm.suggest("xqcgiosuzzz", 5);
+    for s in &oov {
+        assert!(
+            norm.check_spelling(&s.word),
+            "spell suggestion must be lexicon/model-verified, got {:?}",
+            s
+        );
+    }
+
+    // Vulgar suppression remains enforced in single-pass loop.
+    for typo in ["got", "bko"] {
+        for s in norm.suggest(typo, 10) {
+            if s.word != typo {
+                assert!(!matches!(s.word.as_str(), "göt" | "bok"));
+            }
+        }
+    }
 }

@@ -14,9 +14,7 @@ use kokek_core::{AnalysisMode, Analyzer, Pos};
 use crate::char_harmony::has_ascii_ambiguous_letter;
 use crate::deasciify::{DeasciifyOptions, generate_deasc_candidates_inner};
 use crate::kkn1::NormalizationModel;
-use crate::span_norm::{
-    apply_case_like, consonant_skeleton_inner, is_vulgar_only_surface, starts_uppercase,
-};
+use crate::span_norm::{apply_case_like, consonant_skeleton_inner, starts_uppercase};
 
 /// Single ranked spelling suggestion returned by [`crate::Normalizer::suggest`] and
 /// [`crate::Normalizer::suggest_in_context`].
@@ -174,6 +172,8 @@ fn suggest_core(
     let has_exact_match = pool.iter().any(|c| c.distance == 0.0);
 
     // 2. `S5` consonant-skeleton candidates for vowel-dropped typos (`karşmda` → `karşımda`).
+    //    Lexicon/unigram verification is deferred to the single-pass scoring loop below to avoid
+    //    redundant uncached `Strict` analyses.
     if !has_exact_match && word.chars().count() >= 3 {
         let skel = consonant_skeleton_inner(word);
         if skel.len() >= 2 {
@@ -182,13 +182,6 @@ fn suggest_core(
                     continue;
                 }
                 let cased = apply_case_like(word, target_lo);
-                if analyzer
-                    .analyze_with_mode(&cased, AnalysisMode::Strict)
-                    .is_empty()
-                    && model.unigram(target_lo).is_none()
-                {
-                    continue;
-                }
                 let dist = skeleton_edit_distance(word, &cased);
                 push_candidate(&mut pool, cased, dist, true);
             }
@@ -198,9 +191,14 @@ fn suggest_core(
     // 3. Single-word contextual diacritic restoration candidates not yet in the pool.
     //    Runs for all OOV words and also in contextual mode (`left_ctx`/`right_ctx` present) to
     //    catch real-word ASCII homograph errors (e.g., `"iyi aksamlar"` -> `"akşamlar"`).
+    //    Uses `known_words_only: true` so `S2` OOV char-harmony Viterbi never runs only to be
+    //    discarded on non-diacritic typos.
     let has_context = left_ctx.is_some() || right_ctx.is_some();
     if (!has_exact_match || has_context) && has_ascii_ambiguous_letter(word) {
-        let deasc_opts = DeasciifyOptions::default();
+        let deasc_opts = DeasciifyOptions {
+            known_words_only: true,
+            ..DeasciifyOptions::default()
+        };
         for cand in generate_deasc_candidates_inner(analyzer, model, word, &deasc_opts) {
             if cand.is_identity || !cand.is_morph_valid {
                 continue;
@@ -216,17 +214,24 @@ fn suggest_core(
 
     let mut ranked: Vec<SpellSuggestion> = Vec::with_capacity(pool.len());
     for cand in pool {
-        // Always-on Vulgar suppression (ADR-0006): never suggest a non-identity vulgar word.
-        if cand.word != word && is_vulgar_only_surface(analyzer, &cand.word) {
+        let uni_hit = model
+            .unigram(&cand.lower)
+            .or_else(|| split_apostrophe(&cand.lower).and_then(|(stem, _)| model.unigram(stem)));
+
+        // Single-pass `Strict` analysis per candidate: verifies `S5` candidates, enforces
+        // always-on `Vulgar` suppression (ADR-0006), and computes morphological bonus in one call.
+        let strict = analyzer.analyze_with_mode(&cand.word, AnalysisMode::Strict);
+        if cand.from_skeleton && strict.is_empty() && uni_hit.is_none() {
             continue;
         }
 
-        let strict = analyzer.analyze_with_mode(&cand.word, AnalysisMode::Strict);
+        let mut has_vulgar = false;
         let mut has_common_pos = false;
         let mut has_verified_proper = false;
         let mut min_morphemes = u8::MAX;
         for a in &strict {
             if analyzer.is_vulgar_analysis(a) {
+                has_vulgar = true;
                 continue;
             }
             if !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation) {
@@ -239,6 +244,10 @@ fn suggest_core(
             min_morphemes = min_morphemes.min(a.morphemes.len().min(u8::MAX as usize) as u8);
         }
 
+        if cand.word != word && has_vulgar && !has_common_pos {
+            continue;
+        }
+
         let morph_bonus = if has_common_pos {
             0.45 + 0.25 / (1.0 + f32::from(min_morphemes))
         } else if !strict.is_empty() && !has_verified_proper && !input_upper {
@@ -249,10 +258,7 @@ fn suggest_core(
             -0.50
         };
 
-        let (uni_norm, uni_present) = match model
-            .unigram(&cand.lower)
-            .or_else(|| split_apostrophe(&cand.lower).and_then(|(stem, _)| model.unigram(stem)))
-        {
+        let (uni_norm, uni_present) = match uni_hit {
             Some((lp, _)) => (((lp - hdr.uni_logp_min) / uni_span).clamp(0.0, 1.0), 1.0f32),
             None => (0.0f32, 0.0f32),
         };

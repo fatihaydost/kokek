@@ -72,7 +72,7 @@ const DEFAULT_NORM_DENSE: [f32; NORM_DENSE_DIM] = [
     0.90,  // 10: span-scaled is_strict_valid
     0.80,  // 11: span-scaled has_common_pos
     1.85,  // 12: proper_casing_bonus (brand / capitalized proper noun)
-    1.10,  // 13: apostrophe_bonus
+    2.40,  // 13: apostrophe_bonus
     0.65,  // 14: S0 CasingRole compatibility
     -0.22, // 15: edit_distance
     2.20,  // 16: from_s6_bonus
@@ -985,7 +985,7 @@ fn add_proper_noun_arcs(
         let s0_overwhelmingly_lower = model
             .unigram(&a.root)
             .is_some_and(|(_, role)| role.lower_bucket() > role.title_bucket().saturating_add(3));
-        if s0_overwhelmingly_lower && !is_tdk_lang {
+        if s0_overwhelmingly_lower && is_all_lowercase(orig_surface) && !is_tdk_lang {
             continue;
         }
         if has_any_common_pos && is_all_lowercase(orig_surface) && !is_tdk_lang && !s0_favors_title
@@ -1260,14 +1260,16 @@ fn add_clitic_split_arcs(
     }
 
     // 3. Conjunction `ki` split (OOV fused forms only, e.g., `demekki`, `iyiki`, `anladımki`,
-    //    never splitting lexicalized Strict words like `halbuki`, `oysaki`, `mademki`, `belki`, `sanki`).
+    //    `DEMEKKİ`, `GELDİKİ`, never splitting lexicalized Strict words like `halbuki`, `oysaki`,
+    //    `mademki`, `belki`, `sanki`). Compute split boundary by char index because uppercase
+    //    Turkish `'İ'` (`U+0130`) is 2 UTF-8 bytes (`"Kİ"` is 3 bytes).
     if !src_is_strict_valid
         && tok_lower.ends_with("ki")
-        && tok_text.len() > 2
-        && tok_text.is_char_boundary(tok_text.len() - 2)
+        && let Some((split_byte, _)) = tok_text.char_indices().rev().nth(1)
+        && split_byte > 0
     {
-        let left_raw = &tok_text[..tok_text.len() - 2];
-        let right_raw = &tok_text[tok_text.len() - 2..];
+        let left_raw = &tok_text[..split_byte];
+        let right_raw = &tok_text[split_byte..];
         if let Some(left_surf) = resolve_split_left(analyzer, model, left_raw) {
             let target = format!("{left_surf} {right_raw}");
             let info = inspect_multi_word_target(analyzer, &[&left_surf, right_raw]);
@@ -1906,8 +1908,15 @@ fn build_segment_lattice_inner(
         }
 
         // Productive Turkish clitic splits (`mı/mi/mu/mü`, `da/de`, `ki`).
-        // Pass `has_any_morph_deasc` so valid diacritic-dropped Turkish locatives/relatives
-        // (`turkcede`, `gunde`, `koyde`, `umraniyede`) are protected just like Strict `evde`.
+        // Require common POS or Tier-2 verified proper noun to suppress clitic splitting so noisy
+        // Tier-1 `proper-from-corpus.dict` entries (`Demekki`, `Varmı`) never block splits even
+        // when written in TitleCase or ALL-CAPS (`DEMEKKİ` → `DEMEK Kİ`).
+        let src_blocks_clitic_split = (arcs[0].is_strict_valid
+            && (arcs[0].has_common_pos || arcs[0].verified_proper))
+            || non_id_deasc
+                .iter()
+                .take(MAX_DEASC_ARCS)
+                .any(|c| c.is_morph_valid && (c.has_common_pos || c.verified_proper));
         if opts.split_and_merge
             && add_clitic_split_arcs(
                 &mut arcs,
@@ -1916,7 +1925,7 @@ fn build_segment_lattice_inner(
                 i,
                 tok.text,
                 &tok_lower,
-                has_any_morph_deasc,
+                src_blocks_clitic_split,
             )
         {
             has_direct_split_or_informal = true;
@@ -2206,23 +2215,25 @@ pub(crate) fn compute_norm_dense_features(
     let tgt_upper = starts_uppercase(&arc.target);
     let is_tdk_proper_root =
         !arc.head_root.is_empty() && is_tdk_no_quote_proper_root(&arc.head_root);
-    let clean_iv_identity = arc.is_identity
-        && arc.is_strict_valid
-        && ((arc.has_common_pos && !is_tdk_proper_root) || (arc.has_proper_pos && src_upper));
-
     let s0_favors_title = !first_lo.is_empty()
         && model
             .unigram(first_lo)
             .or_else(|| split_apostrophe(first_lo).and_then(|(stem, _)| model.unigram(stem)))
             .is_some_and(|(_, role)| role.title_bucket() > role.lower_bucket());
+    let clean_iv_identity = arc.is_identity
+        && arc.is_strict_valid
+        && ((arc.has_common_pos && !is_tdk_proper_root)
+            || (arc.has_proper_pos && src_upper && (arc.verified_proper || s0_favors_title)));
 
     let proper_casing_bonus = if arc.is_canonical_brand {
         1.0
     } else if arc.has_proper_pos && tgt_upper && (!arc.has_common_pos || is_tdk_proper_root) {
         if arc.verified_proper || s0_favors_title || is_tdk_proper_root {
             1.0
-        } else {
+        } else if is_title_case(&arc.target) {
             0.6
+        } else {
+            0.0
         }
     } else if arc.has_proper_pos && tgt_upper && arc.verified_proper {
         0.4
@@ -2515,13 +2526,14 @@ pub fn extract_norm_sparse_features(
 }
 
 #[inline]
-fn active_norm_dense_weights(model: &NormalizationModel) -> &[f32] {
-    let is_bootstrap = (model.header().flags & FLAG_BOOTSTRAP) != 0;
+fn active_norm_weights(model: &NormalizationModel) -> (&[f32], bool) {
+    let hdr = model.header();
     let model_dense = model.norm_dense();
-    if !is_bootstrap && model_dense.len() == NORM_DENSE_DIM {
-        model_dense
+    let has_trained_s7 = (hdr.flags & FLAG_BOOTSTRAP) == 0 && model_dense.len() == NORM_DENSE_DIM;
+    if has_trained_s7 {
+        (model_dense, hdr.norm_sparse_count > 0)
     } else {
-        &DEFAULT_NORM_DENSE
+        (&DEFAULT_NORM_DENSE, false)
     }
 }
 
@@ -2640,8 +2652,7 @@ fn decode_segment(
         next_word_at[idx] = last_word;
     }
 
-    let dense_weights = active_norm_dense_weights(model);
-    let use_sparse = (model.header().flags & FLAG_BOOTSTRAP) == 0;
+    let (dense_weights, use_sparse) = active_norm_weights(model);
 
     let mut states: Vec<Vec<SemiHyp>> = vec![Vec::new(); n + 1];
     states[0].push(SemiHyp {
