@@ -2540,6 +2540,35 @@ fn alt_prog_vowel(v: char) -> char {
     }
 }
 
+/// Category of an informal surface rewrite produced by [`Analyzer::informal_rewrites`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum InformalRewriteKind {
+    /// Collapsed repeated-letter elongation (`"tatlımmm"` → `["tatlım"]`).
+    Elongation,
+    /// Spoken Turkish `-AcAk` / `-Iyor` verb contraction (`"yapcam"` → `["yapacağım"]`).
+    SpokenVerb,
+    /// Single-token curated colloquialism or spelling error (`"deil"` → `["değil"]`, `"direk"` → `["direkt"]`).
+    ColloquialSingle,
+    /// Multi-word fused colloquial expression or verb+clitic split (`"herşey"` → `["her", "şey"]`).
+    ColloquialSplit,
+    /// Productive misspelled stem rewrite (`"herkezden"` → `["herkesten"]`).
+    StemMisspelling,
+}
+
+/// A single lexicon-verified informal rewrite candidate returned by [`Analyzer::informal_rewrites`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct InformalRewrite {
+    /// Rewritten surface part(s) preserving the input token's casing pattern.
+    pub parts: Vec<String>,
+    /// Rule stage that produced this rewrite candidate.
+    pub kind: InformalRewriteKind,
+    /// `true` when the input is also a valid formal Turkish word (e.g. `"direk"` vs `"direkt"`),
+    /// so the rewrite should only compete softly in context rather than blindly replacing it.
+    pub soft_homograph: bool,
+}
+
 /// Verified candidate surface + analyses produced by an informal rewrite rule.
 #[derive(Clone)]
 struct VerifiedRewrite {
@@ -2714,12 +2743,12 @@ impl Analyzer {
     }
 
     /// Looks up static single-token colloquial entry or productive misspelled stem.
-    fn lookup_single_lexicon(
+    fn lookup_single_lexicon<const WITH_META: bool>(
         &self,
         orig: &str,
         lower: &str,
         is_sentence_start: bool,
-    ) -> Option<(VerifiedRewrite, EntryPolicy)> {
+    ) -> Option<(VerifiedRewrite, EntryPolicy, InformalRewriteKind)> {
         if let Some(entry) = SINGLE_LEXICON.iter().find(|e| e.key == lower) {
             if entry.policy == EntryPolicy::AbbrevGuarded
                 && !self.abbrev_entry_allowed(orig, entry.key, is_sentence_start)
@@ -2727,25 +2756,34 @@ impl Analyzer {
                 return None;
             }
             let verified = self.verify_informal_candidate(entry.target, |_| true)?;
-            return Some((verified, entry.policy));
+            return Some((
+                verified,
+                entry.policy,
+                InformalRewriteKind::ColloquialSingle,
+            ));
         }
 
         // Productive misspelled stems (`süprizler` → `sürprizler`, `şarzım` → `şarjım`,
         // `herkezden` → `herkesten`, `yanlızlık` → `yalnızlık`, `yalnışlıkla` → `yanlışlıkla`).
+        let stem_kind = if WITH_META {
+            InformalRewriteKind::StemMisspelling
+        } else {
+            InformalRewriteKind::ColloquialSingle
+        };
         for stem in STEM_MISSPELLINGS {
             if let Some(tail) = lower.strip_prefix(stem.wrong)
                 && !tail.is_empty()
             {
                 let direct = format!("{}{tail}", stem.right);
                 if let Some(v) = self.verify_informal_candidate(&direct, |_| true) {
-                    return Some((v, EntryPolicy::Direct));
+                    return Some((v, EntryPolicy::Direct, stem_kind));
                 }
                 if stem.devoice_d
                     && let Some(rest) = tail.strip_prefix('d')
                 {
                     let devoiced = format!("{}t{rest}", stem.right);
                     if let Some(v) = self.verify_informal_candidate(&devoiced, |_| true) {
-                        return Some((v, EntryPolicy::Direct));
+                        return Some((v, EntryPolicy::Direct, stem_kind));
                     }
                 }
             }
@@ -2957,10 +2995,69 @@ impl Analyzer {
         None
     }
 
+    /// Returns lexicon-verified informal rewrite candidates for a single `surface` token
+    /// (elongation collapse, spoken verb contractions, colloquial lexicon entries, fused
+    /// multi-word splits, and productive stem misspellings).
+    pub fn informal_rewrites(&self, surface: &str) -> Vec<InformalRewrite> {
+        let (plan, kind, has_viterbi_tail) = self.plan_informal_core::<true>(surface, true);
+        match plan {
+            TokenPlan::PassThrough => Vec::new(),
+            TokenPlan::SoftUnion { target, .. } => vec![InformalRewrite {
+                parts: vec![target],
+                kind,
+                soft_homograph: true,
+            }],
+            TokenPlan::SingleRewrite { mut rewrites } => {
+                if has_viterbi_tail {
+                    rewrites.pop();
+                }
+                rewrites
+                    .into_iter()
+                    .map(|r| InformalRewrite {
+                        parts: vec![apply_case_like(surface, &r.surface)],
+                        kind,
+                        soft_homograph: false,
+                    })
+                    .collect()
+            }
+            TokenPlan::MultiWord { parts, .. } => vec![InformalRewrite {
+                parts,
+                kind: InformalRewriteKind::ColloquialSplit,
+                soft_homograph: false,
+            }],
+        }
+    }
+
     /// Plans how a single input token `word` should be handled under `AnalysisMode::Informal`.
+    #[inline]
     fn plan_informal_token(&self, word: &str, is_sentence_start: bool) -> TokenPlan {
+        self.plan_informal_core::<false>(word, is_sentence_start).0
+    }
+
+    /// Shared rule engine backing both [`Self::plan_informal_token`] (zero metadata overhead when
+    /// `WITH_META == false`) and [`Analyzer::informal_rewrites`] (`WITH_META == true`).
+    fn plan_informal_core<const WITH_META: bool>(
+        &self,
+        word: &str,
+        is_sentence_start: bool,
+    ) -> (TokenPlan, InformalRewriteKind, bool) {
+        let pass = || {
+            (
+                TokenPlan::PassThrough,
+                InformalRewriteKind::Elongation,
+                false,
+            )
+        };
+        let mk = |plan: TokenPlan, kind: InformalRewriteKind, tail: bool| {
+            if WITH_META {
+                (plan, kind, tail)
+            } else {
+                (plan, InformalRewriteKind::Elongation, false)
+            }
+        };
+
         if is_informal_protected(word) {
-            return TokenPlan::PassThrough;
+            return pass();
         }
 
         let lower = sapkasiz(&kucult(word));
@@ -2973,15 +3070,19 @@ impl Analyzer {
             && let Some((parts, head_idx)) =
                 self.lookup_multi_lexicon(word, &lower, is_sentence_start)
         {
-            return TokenPlan::MultiWord { parts, head_idx };
+            return mk(
+                TokenPlan::MultiWord { parts, head_idx },
+                InformalRewriteKind::ColloquialSplit,
+                false,
+            );
         }
 
         // Step 2: Curated single-token lexicon (`deil`, `bi`, `tmm`, `slm`, `orjinal`, `traş`, `direk`, ...).
         if !has_apostrophe
-            && let Some((verified, policy)) =
-                self.lookup_single_lexicon(word, &lower, is_sentence_start)
+            && let Some((verified, policy, kind)) =
+                self.lookup_single_lexicon::<WITH_META>(word, &lower, is_sentence_start)
         {
-            return match policy {
+            let plan = match policy {
                 EntryPolicy::SoftHomograph => {
                     if self.has_formal_strict_parse(word, is_sentence_start) {
                         TokenPlan::SoftUnion {
@@ -3014,12 +3115,13 @@ impl Analyzer {
                     }
                 }
             };
+            return mk(plan, kind, false);
         }
 
         // Step 3: If `Strict` already has a verified formal parse, NEVER run speculative
         // elongation collapse or spoken verb contraction.
         if self.has_formal_strict_parse(word, is_sentence_start) {
-            return TokenPlan::PassThrough;
+            return pass();
         }
 
         // Step 4: Letter elongation collapse (`çooook`, `güzeeeel`, `maddde`, `coooook`,
@@ -3040,7 +3142,11 @@ impl Analyzer {
                 }
             }
             if !rewrites.is_empty() {
-                return TokenPlan::SingleRewrite { rewrites };
+                return mk(
+                    TokenPlan::SingleRewrite { rewrites },
+                    InformalRewriteKind::Elongation,
+                    false,
+                );
             }
             // 4b) Chain collapsed variants into multi-word lexicon (`saooool`, `herşeeey`, `noluyoooo`),
             //     single-word lexicon (`tmmmm`, `slmmm`), or verb contractions (`geliyooooom`, `yapcaaaam`).
@@ -3049,26 +3155,34 @@ impl Analyzer {
                     if let Some((parts, head_idx)) =
                         self.lookup_multi_lexicon(word, variant, is_sentence_start)
                     {
-                        return TokenPlan::MultiWord { parts, head_idx };
+                        return mk(
+                            TokenPlan::MultiWord { parts, head_idx },
+                            InformalRewriteKind::ColloquialSplit,
+                            false,
+                        );
                     }
-                    if let Some((v, EntryPolicy::Direct | EntryPolicy::AbbrevGuarded)) =
-                        self.lookup_single_lexicon(word, variant, is_sentence_start)
+                    if let Some((v, EntryPolicy::Direct | EntryPolicy::AbbrevGuarded, kind)) =
+                        self.lookup_single_lexicon::<WITH_META>(word, variant, is_sentence_start)
                     {
-                        return TokenPlan::SingleRewrite { rewrites: vec![v] };
+                        return mk(TokenPlan::SingleRewrite { rewrites: vec![v] }, kind, false);
                     }
                     let verbs = self.expand_verb_contractions_lower(variant);
                     if !verbs.is_empty() {
-                        return TokenPlan::SingleRewrite { rewrites: verbs };
+                        return mk(
+                            TokenPlan::SingleRewrite { rewrites: verbs },
+                            InformalRewriteKind::SpokenVerb,
+                            false,
+                        );
                     }
                 }
             }
-            return TokenPlan::PassThrough;
+            return pass();
         }
 
         // Step 5: Spoken Turkish verb contractions & fused verb+question clitics.
         // Guard against apostrophes and mid-sentence Title-case proper nouns (`Alcan`, `Olcan`).
         if has_apostrophe || (style == CaseStyle::Title && !is_sentence_start) {
-            return TokenPlan::PassThrough;
+            return pass();
         }
 
         let mut verb_rewrites = self.expand_verb_contractions_lower(&lower);
@@ -3076,6 +3190,7 @@ impl Analyzer {
             // If `Flexible` (`analyze_ascii`) also finds a Tier-2 non-ghost common parse
             // (e.g., `kalcam` → `kalçam` [Noun] vs `kalacağım` [Verb]), include it in the
             // candidate union so Viterbi resolves between the ASCII noun and spoken verb by context.
+            let mut has_viterbi_tail = false;
             if let Some(ascii_common) = self.verify_informal_candidate(&lower, |a| {
                 !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation) && !is_asif_poss_ghost(a)
             }) && !verb_rewrites
@@ -3083,17 +3198,26 @@ impl Analyzer {
                 .any(|r| r.surface == ascii_common.surface)
             {
                 verb_rewrites.push(ascii_common);
+                has_viterbi_tail = true;
             }
-            return TokenPlan::SingleRewrite {
-                rewrites: verb_rewrites,
-            };
+            return mk(
+                TokenPlan::SingleRewrite {
+                    rewrites: verb_rewrites,
+                },
+                InformalRewriteKind::SpokenVerb,
+                has_viterbi_tail,
+            );
         }
 
         if let Some((parts, head_idx)) = self.expand_fused_question(word, &lower) {
-            return TokenPlan::MultiWord { parts, head_idx };
+            return mk(
+                TokenPlan::MultiWord { parts, head_idx },
+                InformalRewriteKind::ColloquialSplit,
+                false,
+            );
         }
 
-        TokenPlan::PassThrough
+        pass()
     }
 
     /// Single-word informal morphological analysis backing `Analyzer::analyze_with_mode(word, Informal)`.

@@ -79,15 +79,14 @@ pub const FLAG_HAS_VOWEL_STEM: u16 = 1 << 15;
 
 /// Static 8-byte aligned embedded `data/lexicon.kkl1` full 6-dict image (Apache-2.0, zero heap allocs).
 #[cfg(not(feature = "slim"))]
-static EMBEDDED_LEXICON_BYTES: AlignedBytes<
-    { include_bytes!("../../../../data/lexicon.kkl1").len() },
-> = AlignedBytes(*include_bytes!("../../../../data/lexicon.kkl1"));
+static EMBEDDED_LEXICON_BYTES: AlignedBytes<{ include_bytes!("../../data/lexicon.kkl1").len() }> =
+    AlignedBytes(*include_bytes!("../../data/lexicon.kkl1"));
 
 /// Static 8-byte aligned embedded `data/lexicon_slim.kkl1` verified 5-dict image (`FLAG_INCLUDES_CORPUS_PROPER = 0`).
 #[cfg(feature = "slim")]
 static EMBEDDED_LEXICON_BYTES: AlignedBytes<
-    { include_bytes!("../../../../data/lexicon_slim.kkl1").len() },
-> = AlignedBytes(*include_bytes!("../../../../data/lexicon_slim.kkl1"));
+    { include_bytes!("../../data/lexicon_slim.kkl1").len() },
+> = AlignedBytes(*include_bytes!("../../data/lexicon_slim.kkl1"));
 
 // Compile-time structural guard on the embedded binary image.
 const _: () = {
@@ -2322,6 +2321,19 @@ impl<'a> LexiconView<'a> {
     #[inline]
     pub fn is_vulgar(&self, root_id: u32) -> bool {
         self.root_ext_flags(root_id).contains(ExtRootFlags::VULGAR)
+    }
+
+    /// Returns `true` iff any canonical `(root, pos)` entry across `base` and `overlay`
+    /// carries [`ExtRootFlags::VULGAR`].
+    #[inline]
+    pub fn is_vulgar_root(&self, root: &str, pos: Pos) -> bool {
+        let mut vulgar = false;
+        self.for_each_canonical_root(root, |kok, _| {
+            if kok.tur == pos && kok.ext_flags.contains(ExtRootFlags::VULGAR) {
+                vulgar = true;
+            }
+        });
+        vulgar
     }
 
     /// Visits every canonical `(KokRef, Option<vowel_stem>)` matching `root` across `base` and `overlay`.

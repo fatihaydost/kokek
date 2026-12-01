@@ -75,7 +75,7 @@ fn main() {
     });
     let ud_model = (ud_kok && (kip == "cumle" || kip == "tam_analiz")).then(|| {
         QuantizedModel::from_bytes(
-            include_bytes!("../../data/lemma.kkm1"),
+            include_bytes!("../../crates/kokek-ud-data/data/lemma.kkm1"),
             ModelKind::Lemma,
             LEMMA_SCHEMA_HASH,
         )

@@ -45,19 +45,27 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+CORE_DATA="crates/kokek-core/data"
+UD_DATA="crates/kokek-ud-data/data"
 KAYITLI_BINARY_SHA=""
 KAYITLI_SLIM_SHA=""
+KAYITLI_UD_SHA=""
 OOF_DIR=""
 temizle_geciciler() {
     if [ -n "${KAYITLI_BINARY_SHA:-}" ] && [ -f "$KAYITLI_BINARY_SHA" ]; then
-        cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
+        cp "$KAYITLI_BINARY_SHA" "$CORE_DATA/BINARY.sha256"
         rm -f "$KAYITLI_BINARY_SHA"
         KAYITLI_BINARY_SHA=""
     fi
     if [ -n "${KAYITLI_SLIM_SHA:-}" ] && [ -f "$KAYITLI_SLIM_SHA" ]; then
-        cp "$KAYITLI_SLIM_SHA" data/SLIM.sha256
+        cp "$KAYITLI_SLIM_SHA" "$CORE_DATA/SLIM.sha256"
         rm -f "$KAYITLI_SLIM_SHA"
         KAYITLI_SLIM_SHA=""
+    fi
+    if [ -n "${KAYITLI_UD_SHA:-}" ] && [ -f "$KAYITLI_UD_SHA" ]; then
+        cp "$KAYITLI_UD_SHA" "$UD_DATA/UD.sha256"
+        rm -f "$KAYITLI_UD_SHA"
+        KAYITLI_UD_SHA=""
     fi
     if [ -n "${OOF_DIR:-}" ] && [ -d "$OOF_DIR" ]; then
         rm -rf "$OOF_DIR"
@@ -71,7 +79,7 @@ kullanim() {
 Kullanım: ./tools/modelleri-egit.sh [--compile-only | --verify-only | -h | --help]
   (bayraksız)     : Sabit tarifle secim/lemma/upos eğitimi + KKL1/KKM1 derleme + doğrulama
   --compile-only  : Mevcut data/*.bin ve data/zemberek/ ile yalnız kokek-compiler build-all + denetim
-  --verify-only   : Hiçbir dosya yazmadan data/BINARY.sha256, data/MODELLER.sha256 ve kokek-compiler verify
+  --verify-only   : Hiçbir dosya yazmadan BINARY/SLIM/UD/MODELLER.sha256 ve kokek-compiler verify
 EOF
 }
 
@@ -109,12 +117,12 @@ done
 
 ikilileri_dogrula() {
     echo "== İkili doğrulama (kokek-compiler verify)" >&2
-    cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon.kkl1
-    cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon_slim.kkl1
-    cargo run --release -p kokek-compiler -- verify --kkm1 data/secim.kkm1 --kind analysis --verify-accuracy data/secim.bin
-    cargo run --release -p kokek-compiler -- verify --kkm1 data/secim_slim.kkm1 --kind analysis
-    cargo run --release -p kokek-compiler -- verify --kkm1 data/lemma.kkm1 --kind lemma --verify-accuracy data/lemma.bin
-    cargo run --release -p kokek-compiler -- verify --kkm1 data/upos.kkm1 --kind upos --verify-accuracy data/upos.bin
+    cargo run --release -p kokek-compiler -- verify --kkl1 "$CORE_DATA/lexicon.kkl1"
+    cargo run --release -p kokek-compiler -- verify --kkl1 "$CORE_DATA/lexicon_slim.kkl1"
+    cargo run --release -p kokek-compiler -- verify --kkm1 "$CORE_DATA/secim.kkm1" --kind analysis --verify-accuracy data/secim.bin
+    cargo run --release -p kokek-compiler -- verify --kkm1 "$CORE_DATA/secim_slim.kkm1" --kind analysis
+    cargo run --release -p kokek-compiler -- verify --kkm1 "$UD_DATA/lemma.kkm1" --kind lemma --verify-accuracy data/lemma.bin
+    cargo run --release -p kokek-compiler -- verify --kkm1 "$UD_DATA/upos.kkm1" --kind upos --verify-accuracy data/upos.bin
 }
 
 derle_ve_dogrula() {
@@ -126,66 +134,91 @@ derle_ve_dogrula() {
     local sha_yaz="${MODELLER_SHA_YAZ:-0}"
     local binary_sha_vardi=0
     local slim_sha_vardi=0
-    if [ -f data/BINARY.sha256 ]; then
+    local ud_sha_vardi=0
+    if [ -f "$CORE_DATA/BINARY.sha256" ]; then
         binary_sha_vardi=1
         if [ "$sha_yaz" != 1 ]; then
-            # build-all data/BINARY.sha256 üzerine yazdığından kayıtlı özeti önceden koru.
+            # build-all BINARY.sha256 üzerine yazdığından kayıtlı özeti önceden koru.
             KAYITLI_BINARY_SHA=$(mktemp)
-            cp data/BINARY.sha256 "$KAYITLI_BINARY_SHA"
+            cp "$CORE_DATA/BINARY.sha256" "$KAYITLI_BINARY_SHA"
         fi
     fi
-    if [ -f data/SLIM.sha256 ]; then
+    if [ -f "$CORE_DATA/SLIM.sha256" ]; then
         slim_sha_vardi=1
         if [ "$sha_yaz" != 1 ]; then
             KAYITLI_SLIM_SHA=$(mktemp)
-            cp data/SLIM.sha256 "$KAYITLI_SLIM_SHA"
+            cp "$CORE_DATA/SLIM.sha256" "$KAYITLI_SLIM_SHA"
+        fi
+    fi
+    if [ -f "$UD_DATA/UD.sha256" ]; then
+        ud_sha_vardi=1
+        if [ "$sha_yaz" != 1 ]; then
+            KAYITLI_UD_SHA=$(mktemp)
+            cp "$UD_DATA/UD.sha256" "$KAYITLI_UD_SHA"
         fi
     fi
 
     echo "== KKL1 + KKM1 derleme ve nicemleme doğrulaması (kokek-compiler build-all)" >&2
-    cargo run --release -p kokek-compiler -- build-all --data-dir data --output-dir data --verify-accuracy
+    cargo run --release -p kokek-compiler -- build-all --data-dir data --output-dir "$CORE_DATA" --ud-output-dir "$UD_DATA" --verify-accuracy
 
     echo "== Slim KKL1 + KKM1 (tau=1.45) derleme ve doğrulaması (kokek-compiler build-slim)" >&2
-    cargo run --release -p kokek-compiler -- build-slim --data-dir data --output-dir data --verify-accuracy
+    cargo run --release -p kokek-compiler -- build-slim --data-dir data --output-dir "$CORE_DATA" --verify-accuracy
 
     if [ "$sha_yaz" = 1 ]; then
-        echo "data/BINARY.sha256 ve data/SLIM.sha256 yazıldı" >&2
+        echo "$CORE_DATA/BINARY.sha256, $CORE_DATA/SLIM.sha256 ve $UD_DATA/UD.sha256 yazıldı" >&2
     else
         if [ "$binary_sha_vardi" = 1 ]; then
-            cp "$KAYITLI_BINARY_SHA" data/BINARY.sha256
+            cp "$KAYITLI_BINARY_SHA" "$CORE_DATA/BINARY.sha256"
             rm -f "$KAYITLI_BINARY_SHA"
             KAYITLI_BINARY_SHA=""
         else
-            rm -f data/BINARY.sha256
+            rm -f "$CORE_DATA/BINARY.sha256"
         fi
         if [ "$slim_sha_vardi" = 1 ]; then
-            cp "$KAYITLI_SLIM_SHA" data/SLIM.sha256
+            cp "$KAYITLI_SLIM_SHA" "$CORE_DATA/SLIM.sha256"
             rm -f "$KAYITLI_SLIM_SHA"
             KAYITLI_SLIM_SHA=""
         else
-            rm -f data/SLIM.sha256
+            rm -f "$CORE_DATA/SLIM.sha256"
+        fi
+        if [ "$ud_sha_vardi" = 1 ]; then
+            cp "$KAYITLI_UD_SHA" "$UD_DATA/UD.sha256"
+            rm -f "$KAYITLI_UD_SHA"
+            KAYITLI_UD_SHA=""
+        else
+            rm -f "$UD_DATA/UD.sha256"
         fi
     fi
 
     local sha_hata=0
-    if [ -f data/BINARY.sha256 ]; then
-        echo "== SHA-256 bütünlük denetimi (data/BINARY.sha256)" >&2
-        if ! sha256sum -c data/BINARY.sha256; then
+    if [ -f "$CORE_DATA/BINARY.sha256" ]; then
+        echo "== SHA-256 bütünlük denetimi ($CORE_DATA/BINARY.sha256)" >&2
+        if ! sha256sum -c "$CORE_DATA/BINARY.sha256"; then
             sha_hata=1
         fi
     else
-        echo "uyarı: data/BINARY.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
-        sha256sum data/lexicon.kkl1 data/secim.kkm1 data/lemma.kkm1 data/upos.kkm1
+        echo "uyarı: $CORE_DATA/BINARY.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
+        sha256sum "$CORE_DATA/lexicon.kkl1" "$CORE_DATA/secim.kkm1"
     fi
 
-    if [ -f data/SLIM.sha256 ]; then
-        echo "== SHA-256 bütünlük denetimi (data/SLIM.sha256)" >&2
-        if ! sha256sum -c data/SLIM.sha256; then
+    if [ -f "$CORE_DATA/SLIM.sha256" ]; then
+        echo "== SHA-256 bütünlük denetimi ($CORE_DATA/SLIM.sha256)" >&2
+        if ! sha256sum -c "$CORE_DATA/SLIM.sha256"; then
             sha_hata=1
         fi
     else
-        echo "uyarı: data/SLIM.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
-        sha256sum data/lexicon_slim.kkl1 data/secim_slim.kkm1
+        echo "uyarı: $CORE_DATA/SLIM.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
+        sha256sum "$CORE_DATA/lexicon_slim.kkl1" "$CORE_DATA/secim_slim.kkm1"
+    fi
+
+    if [ -f "$UD_DATA/UD.sha256" ]; then
+        echo "== SHA-256 bütünlük denetimi ($UD_DATA/UD.sha256)" >&2
+        if ! sha256sum -c "$UD_DATA/UD.sha256"; then
+            sha_hata=1
+        fi
+    else
+        echo "uyarı: $UD_DATA/UD.sha256 yok; denetim atlandı (yazmak için MODELLER_SHA_YAZ=1)" >&2
+        sha256sum "$UD_DATA/lemma.kkm1" "$UD_DATA/upos.kkm1"
     fi
 
     if [ -f data/MODELLER.sha256 ]; then
@@ -207,11 +240,12 @@ derle_ve_dogrula() {
 
 if [ "$KIP" = "verify" ]; then
     echo "== Salt-okuma doğrulama (--verify-only; hiçbir dosya yazılmaz)" >&2
-    for f in data/BINARY.sha256 data/SLIM.sha256 data/MODELLER.sha256; do
+    for f in "$CORE_DATA/BINARY.sha256" "$CORE_DATA/SLIM.sha256" "$UD_DATA/UD.sha256" data/MODELLER.sha256; do
         [ -f "$f" ] || { echo "eksik sağlama dosyası: $f" >&2; exit 1; }
     done
-    sha256sum -c data/BINARY.sha256
-    sha256sum -c data/SLIM.sha256
+    sha256sum -c "$CORE_DATA/BINARY.sha256"
+    sha256sum -c "$CORE_DATA/SLIM.sha256"
+    sha256sum -c "$UD_DATA/UD.sha256"
     sha256sum -c data/MODELLER.sha256
     ikilileri_dogrula
     exit 0
@@ -242,13 +276,13 @@ done
 [ -d data/zemberek ] || { echo "eksik sözlük dizini: data/zemberek" >&2; exit 1; }
 
 echo "== 0/4 lexicon.kkl1 (güncel data/zemberek/ sözlüğü)" >&2
-cargo run --release -p kokek-compiler -- kkl1 --input data/zemberek --output data/lexicon.kkl1
+cargo run --release -p kokek-compiler -- kkl1 --input data/zemberek --output "$CORE_DATA/lexicon.kkl1"
 
 echo "== 1/4 secim.bin (TrMor2018, V3Pruned + J1 0.80,0.10,0.10 rotate delta=2.0, 8 tur, tohum 7, eşik 0,8)" >&2
 CIKTI=data/secim.bin cargo run --release -p kokek-train --features train --bin egit -- veri/trmor/trmor2018.train --noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate
 
 echo "== 1b/4 secim.kkm1 ara derlemesi (egit_upos yeni gömülü secim.kkm1 ile çalışsın)" >&2
-cargo run --release -p kokek-compiler -- kkm1 --kind analysis --input data/secim.bin --output data/secim.kkm1
+cargo run --release -p kokek-compiler -- kkm1 --kind analysis --input data/secim.bin --output "$CORE_DATA/secim.kkm1"
 
 echo "== 2/4 lemma.bin (UD BOUN/Kenet/Penn train+dev, ALAN=1 ESIK=2, 4 tur, M1b-B1 POS-korumalı Şema A + 80/10/10 rotate; IMST hariç)" >&2
 ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features train --bin egit -- \
@@ -257,7 +291,7 @@ ALAN=1 ESIK=2 CIKTI=data/lemma.bin cargo run --release -p kokek-train --features
   --noise-mix 0.80,0.10,0.10 --noise-delta 2.0 --noise-seed 20260801 --noise-mode rotate
 
 echo "== 2b/4 lemma.kkm1 ara derlemesi (egit_upos yeni gömülü lemma.kkm1 ile çalışsın)" >&2
-cargo run --release -p kokek-compiler -- kkm1 --kind lemma --input data/lemma.bin --output data/lemma.kkm1
+cargo run --release -p kokek-compiler -- kkm1 --kind lemma --input data/lemma.bin --output "$UD_DATA/lemma.kkm1"
 
 echo "== 2c/4 5-katlı örneklem-dışı (OOF jackknife) lemma modelleri (UPOS yığınlama sızıntısı önleme)" >&2
 OOF_DIR=$(mktemp -d)

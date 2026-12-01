@@ -31,7 +31,7 @@ use crate::disambig::UposModelSource;
 use crate::disambig::{Cumle, ModelSource, secim_modeli};
 use crate::error::Result;
 use crate::generate::{SuffixSpec, attach_suffix, generate_forms};
-use crate::lexicon::{LexiconSource, LexiconView, OverlayLexicon};
+use crate::lexicon::{ExtRootFlags, LexiconSource, LexiconView, OverlayLexicon};
 use crate::normalize::Suggestion;
 use crate::tokenize::sentence_spans;
 #[cfg(feature = "ud")]
@@ -68,6 +68,19 @@ impl AnalysisMode {
             Self::Informal => 2,
         }
     }
+}
+
+/// Canonical casing and orthographic metadata for a lexicon proper-noun headword.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ProperHeadwordInfo {
+    /// Canonical TitleCase surface (`"Ümraniye"`, `"İsmail"`, `"Icardi"`).
+    pub canonical: String,
+    /// Whether the lexicon marks this proper noun with [`ExtRootFlags::NO_QUOTE`].
+    pub no_quote: bool,
+    /// `true` for Tier-2 verified dictionary / overlay entries; `false` for Tier-1
+    /// `proper-from-corpus.dict` entries.
+    pub verified: bool,
 }
 
 /// Disambiguated token in a sentence or document, returned by [`Analyzer::analyze_text`].
@@ -557,6 +570,76 @@ impl Analyzer {
     /// Damerau-Levenshtein with Turkish Q-keyboard proximity, max edit cost `2.0`).
     pub fn suggest(&self, word: &str, max_results: usize) -> Vec<Suggestion> {
         crate::normalize::suggest::suggest(self, word, max_results)
+    }
+
+    /// Renders the Turkish diacritic- and case-restored surface form corresponding to
+    /// `(surface, analysis)` using the active lexicon (`"gozluk"` → `"gözlük"`,
+    /// `"Istanbul'dan"` → `"İstanbul'dan"`, `"kitabini"` → `"kitabını"`).
+    pub fn render_analysis_surface(&self, surface: &str, analysis: &Analysis) -> String {
+        crate::normalize::analiz_yuzeyi(self.lexicon_view(), surface, analysis)
+    }
+
+    /// Looks up canonical TitleCase spelling and orthographic flags for a lowercase proper-noun
+    /// stem or root (`"ümraniye"` → `"Ümraniye"`, `"icardi"` → `"Icardi"`, `"arap"` →
+    /// `no_quote == true`).
+    ///
+    /// Returns `None` when no `Pos::ProperNoun` lexicon entry matches `lower_stem`.
+    pub fn proper_headword(&self, lower_stem: &str) -> Option<ProperHeadwordInfo> {
+        if lower_stem.is_empty() {
+            return None;
+        }
+        let lex = self.lexicon_view();
+        let folded_key = crate::phonology::sapkasiz(lower_stem);
+        let mut best: Option<(bool, bool, &str, ExtRootFlags)> = None;
+        fn consider<'a>(
+            best: &mut Option<(bool, bool, &'a str, ExtRootFlags)>,
+            lower_stem: &str,
+            kok: crate::lexicon::KokRef<'a>,
+        ) {
+            if kok.tur != Pos::ProperNoun {
+                return;
+            }
+            let rank = (kok.ham == lower_stem, kok.verified);
+            let replace = match *best {
+                None => true,
+                Some((best_exact, best_verified, _, _)) => rank > (best_exact, best_verified),
+            };
+            if replace {
+                *best = Some((rank.0, rank.1, kok.ham, kok.ext_flags));
+            }
+        }
+
+        lex.for_each_canonical_root(&folded_key, |kok, _| consider(&mut best, lower_stem, kok));
+        if best.is_none() {
+            lex.for_each_stem(&folded_key, |hit| {
+                if hit.unlu_ister.is_none() && hit.kok.ext_flags.contains(ExtRootFlags::LOCALE_EN) {
+                    consider(&mut best, lower_stem, hit.kok);
+                }
+            });
+        }
+
+        let (_, verified, ham, ext_flags) = best?;
+        let mut chars = ham.chars();
+        let first = chars.next()?;
+        let mut canonical = String::with_capacity(ham.len() + 2);
+        if ext_flags.contains(ExtRootFlags::LOCALE_EN) {
+            canonical.push(first.to_ascii_uppercase());
+        } else {
+            let upper = match first {
+                'â' => 'Â',
+                'î' => 'Î',
+                'û' => 'Û',
+                c => crate::phonology::turkce_buyut_harf(c),
+            };
+            canonical.push(upper);
+        }
+        canonical.push_str(chars.as_str());
+
+        Some(ProperHeadwordInfo {
+            canonical,
+            no_quote: ext_flags.contains(ExtRootFlags::NO_QUOTE),
+            verified,
+        })
     }
 
     /// Generates rule-based UD lemma candidates for `word` (every parse root, every derivational
@@ -1158,7 +1241,7 @@ mod testler {
 
     #[test]
     fn custom_lexicon_bytes_validation_and_cache_isolation() {
-        let embedded_bytes: &'static [u8] = include_bytes!("../../../../data/lexicon.kkl1");
+        let embedded_bytes: &'static [u8] = include_bytes!("../../data/lexicon.kkl1");
 
         // Rejects corrupt magic / checksum cleanly.
         assert!(matches!(
@@ -1206,9 +1289,9 @@ mod testler {
     #[test]
     fn custom_kkm1_analysis_model_validation_and_builder() {
         #[cfg(not(feature = "slim"))]
-        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim.kkm1");
+        let secim_bytes: &'static [u8] = include_bytes!("../../data/secim.kkm1");
         #[cfg(feature = "slim")]
-        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim_slim.kkm1");
+        let secim_bytes: &'static [u8] = include_bytes!("../../data/secim_slim.kkm1");
 
         // Embedded model initializes cleanly via fallible loader.
         let embedded = crate::disambig::try_embedded_secim().unwrap();
@@ -1323,11 +1406,11 @@ mod testler {
     #[test]
     fn custom_kkm1_ud_models_validation_and_builder() {
         #[cfg(not(feature = "slim"))]
-        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim.kkm1");
+        let secim_bytes: &'static [u8] = include_bytes!("../../data/secim.kkm1");
         #[cfg(feature = "slim")]
-        let secim_bytes: &'static [u8] = include_bytes!("../../../../data/secim_slim.kkm1");
-        let lemma_bytes: &'static [u8] = include_bytes!("../../../../data/lemma.kkm1");
-        let upos_bytes: &'static [u8] = include_bytes!("../../../../data/upos.kkm1");
+        let secim_bytes: &'static [u8] = include_bytes!("../../data/secim_slim.kkm1");
+        let lemma_bytes: &'static [u8] = kokek_ud_data::LEMMA_KKM1;
+        let upos_bytes: &'static [u8] = kokek_ud_data::UPOS_KKM1;
 
         // Embedded UD models validate cleanly via fallible loaders.
         assert_eq!(

@@ -2761,8 +2761,9 @@ fn j7_kiyas_calistir(args: &[String]) {
         100.0 * tok_i16_ayni as f64 / tok_tumu.max(1) as f64,
     );
 
-    // 2. UD 2.18 salt-okuma UPOS yan-etki ölçümü (mevcut data/upos.kkm1 sabit, eski V2Full vs yeni V3Pruned secim).
-    let upos_bytes = std::fs::read("data/upos.kkm1").expect("data/upos.kkm1");
+    // 2. UD 2.18 salt-okuma UPOS yan-etki ölçümü (mevcut crates/kokek-ud-data/data/upos.kkm1 sabit, eski V2Full vs yeni V3Pruned secim).
+    let upos_bytes = std::fs::read("crates/kokek-ud-data/data/upos.kkm1")
+        .expect("crates/kokek-ud-data/data/upos.kkm1");
     let upos = QuantizedUposModel::from_vec(upos_bytes, UPOS_SCHEMA_HASH).expect("upos.kkm1");
     println!(
         "\n=== J7 AŞAMA C.4 — UD 2.18 UPOS SALT-OKUMA YAN-ETKİ KONTROLÜ (data/upos.kkm1 SABİT) ==="

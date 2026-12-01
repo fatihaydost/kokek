@@ -1,0 +1,19 @@
+[package]
+name = "kokek-ud-data"
+version = "0.1.0"
+edition = "2024"
+description = "Universal Dependencies Turkish lemma and UPOS KKM1 model weights for kokek (CC-BY-SA-4.0)"
+license = "CC-BY-SA-4.0"
+repository = "https://github.com/fatihaydost/kokek"
+homepage = "https://fatihaydost.github.io/kokek/"
+keywords = ["turkish", "nlp", "morphology", "ud", "upos"]
+categories = ["text-processing", "algorithms"]
+include = [
+    "Cargo.toml",
+    "src/**",
+    "data/lemma.kkm1",
+    "data/upos.kkm1",
+    "data/UD.sha256",
+]
+
+[dependencies]

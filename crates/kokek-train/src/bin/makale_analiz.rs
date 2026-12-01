@@ -1601,11 +1601,17 @@ fn main() {
     let secim_bayt = std::fs::metadata("data/secim.bin").unwrap().len();
     let lemma_bayt = std::fs::metadata("data/lemma.bin").unwrap().len();
     let upos_bayt = std::fs::metadata("data/upos.bin").unwrap().len();
-    let secim_kkm1_bayt = std::fs::metadata("data/secim.kkm1").unwrap().len();
-    let lemma_kkm1_bayt = std::fs::metadata("data/lemma.kkm1").unwrap().len();
-    let upos_kkm1_bayt = std::fs::metadata("data/upos.kkm1").unwrap().len();
+    let secim_kkm1_bayt = std::fs::metadata("crates/kokek-core/data/secim.kkm1")
+        .unwrap()
+        .len();
+    let lemma_kkm1_bayt = std::fs::metadata("crates/kokek-ud-data/data/lemma.kkm1")
+        .unwrap()
+        .len();
+    let upos_kkm1_bayt = std::fs::metadata("crates/kokek-ud-data/data/upos.kkm1")
+        .unwrap()
+        .len();
     let secim_model = QuantizedModel::from_bytes(
-        include_bytes!("../../../../data/secim.kkm1"),
+        include_bytes!("../../../kokek-core/data/secim.kkm1"),
         ModelKind::Analysis,
         ANALYSIS_SCHEMA_HASH,
     )

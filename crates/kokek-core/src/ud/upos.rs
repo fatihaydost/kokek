@@ -1,4 +1,4 @@
-//! Feature-gated (`ud`) Universal Dependencies zero-copy UPOS model (`data/upos.kkm1`,
+//! Feature-gated (`ud`) Universal Dependencies zero-copy UPOS model (`kokek-ud-data`,
 //! CC BY-SA 4.0) and full sentence reading ([`Reading`]).
 
 use std::cell::RefCell;
@@ -17,7 +17,6 @@ use crate::disambig::kkm1::{KKM1_HEADER_SIZE, QuantType};
 use crate::disambig::viterbi::{FastAdayOzeti, LemmaCandPre, tekli_static_keys};
 use crate::disambig::{Cumle, ModelKind, QuantizedModel, QuantizedUposModel, UPOS_SCHEMA_HASH};
 use crate::error::{KokekError, Result};
-use crate::lexicon::binutil::AlignedBytes;
 use crate::lexicon::{FxHasher, LexiconView, fx};
 use crate::phonology::{kucult, sapkali_var_mi, sapkasiz};
 use crate::types::{Pos, UposTag};
@@ -37,13 +36,9 @@ use super::{
     upos_uyumlu_sec,
 };
 
-/// Static 8-byte aligned embedded `data/upos.kkm1` image (CC BY-SA 4.0, zero heap allocs).
-static EMBEDDED_UPOS_BYTES: AlignedBytes<{ include_bytes!("../../../../data/upos.kkm1").len() }> =
-    AlignedBytes(*include_bytes!("../../../../data/upos.kkm1"));
-
-// Compile-time structural guard on the embedded binary image.
+// Compile-time structural guard on the embedded binary image from `kokek-ud-data`.
 const _: () = {
-    let b = EMBEDDED_UPOS_BYTES.as_bytes();
+    let b = kokek_ud_data::UPOS_KKM1;
     assert!(b.len() >= KKM1_HEADER_SIZE);
     assert!(b[0] == b'K' && b[1] == b'K' && b[2] == b'M' && b[3] == b'1');
     assert!(b[4] == 1 && b[5] == 0);
@@ -65,16 +60,16 @@ pub struct Reading {
 /// Backward-compatible Turkish type alias for [`Reading`].
 pub type Okuma = Reading;
 
-/// Fallible zero-copy accessor for the embedded `data/upos.kkm1` model.
+/// Fallible zero-copy accessor for the embedded `kokek-ud-data` `upos.kkm1` model.
 pub(crate) fn try_embedded_upos() -> Result<&'static QuantizedUposModel> {
     static EMBEDDED: OnceLock<Result<QuantizedUposModel>> = OnceLock::new();
     let res = EMBEDDED.get_or_init(|| {
-        QuantizedUposModel::from_static_verified(EMBEDDED_UPOS_BYTES.as_bytes(), UPOS_SCHEMA_HASH)
+        QuantizedUposModel::from_static_verified(kokek_ud_data::UPOS_KKM1, UPOS_SCHEMA_HASH)
     });
     match res {
         Ok(model) => Ok(model),
         Err(_) => match QuantizedUposModel::from_static_verified(
-            EMBEDDED_UPOS_BYTES.as_bytes(),
+            kokek_ud_data::UPOS_KKM1,
             UPOS_SCHEMA_HASH,
         ) {
             Err(err) => Err(err),
@@ -1260,7 +1255,7 @@ mod tests {
         );
         // Take the embedded v2 KKM1 image, stamp v1 schema hash with a valid CRC-32,
         // and confirm QuantizedUposModel::from_cow rejects it with SchemaMismatch.
-        let mut v1_bytes = EMBEDDED_UPOS_BYTES.as_bytes().to_vec();
+        let mut v1_bytes = kokek_ud_data::UPOS_KKM1.to_vec();
         assert!(v1_bytes.len() >= KKM1_UPOS_ENTRIES_OFF);
         v1_bytes[8..16].copy_from_slice(&UPOS_SCHEMA_HASH_V1.to_le_bytes());
         let crc = crc32_update(crc32_update(0, &v1_bytes[0..28]), &v1_bytes[32..]);

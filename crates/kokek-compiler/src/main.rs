@@ -3,7 +3,7 @@
 //! Usage:
 //!   kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]
 //!   kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>] [--prune-threshold <f32>]
-//!   kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--manifest-prefix <prefix>] [--verify-accuracy]
+//!   kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--ud-output-dir <dir>] [--manifest-prefix <prefix>] [--ud-manifest-prefix <prefix>] [--verify-accuracy]
 //!   kokek-compiler build-slim [--data-dir <dir>] [--output-dir <dir>] [--prune-threshold <f32>] [--manifest-prefix <prefix>] [--verify-accuracy]
 //!   kokek-compiler verify --kkl1 <file.kkl1>
 //!   kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]
@@ -38,7 +38,7 @@ fn usage() {
          USAGE:\n  \
            kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]\n  \
            kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>] [--prune-threshold <f32>]\n  \
-           kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--manifest-prefix <prefix>] [--verify-accuracy]\n  \
+           kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--ud-output-dir <dir>] [--manifest-prefix <prefix>] [--ud-manifest-prefix <prefix>] [--verify-accuracy]\n  \
            kokek-compiler build-slim [--data-dir <dir>] [--output-dir <dir>] [--prune-threshold <f32>] [--manifest-prefix <prefix>] [--verify-accuracy]\n  \
            kokek-compiler verify --kkl1 <file.kkl1>\n  \
            kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]"
@@ -271,7 +271,9 @@ fn run() -> Result<(), String> {
         "build-all" => {
             let mut data_dir = PathBuf::from("data");
             let mut output_dir: Option<PathBuf> = None;
+            let mut ud_output_dir: Option<PathBuf> = None;
             let mut manifest_prefix: Option<String> = None;
+            let mut ud_manifest_prefix: Option<String> = None;
             let mut verify_accuracy = false;
             let mut i = 0;
             while i < rest.len() {
@@ -286,23 +288,55 @@ fn run() -> Result<(), String> {
                         let val = rest.get(i).ok_or("missing value for --output-dir")?;
                         output_dir = Some(PathBuf::from(val));
                     }
+                    "--ud-output-dir" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --ud-output-dir")?;
+                        ud_output_dir = Some(PathBuf::from(val));
+                    }
                     "--manifest-prefix" => {
                         i += 1;
                         let val = rest.get(i).ok_or("missing value for --manifest-prefix")?;
                         manifest_prefix = Some(val.clone());
+                    }
+                    "--ud-manifest-prefix" => {
+                        i += 1;
+                        let val = rest
+                            .get(i)
+                            .ok_or("missing value for --ud-manifest-prefix")?;
+                        ud_manifest_prefix = Some(val.clone());
                     }
                     "--verify-accuracy" => verify_accuracy = true,
                     flag => return Err(format!("unknown build-all flag: {flag}")),
                 }
                 i += 1;
             }
-            let out_dir = output_dir.unwrap_or_else(|| data_dir.clone());
-            fs::create_dir_all(&out_dir)
-                .map_err(|e| format!("create_dir_all {}: {e}", out_dir.display()))?;
-            let prefix = format_manifest_prefix(manifest_prefix.as_deref(), &out_dir);
-            let mut manifest_lines: Vec<String> = Vec::with_capacity(4);
+            let explicit_out = output_dir.is_some();
+            let core_out_dir =
+                output_dir.unwrap_or_else(|| PathBuf::from("crates/kokek-core/data"));
+            let ud_out_dir = ud_output_dir.unwrap_or_else(|| {
+                if explicit_out {
+                    core_out_dir.clone()
+                } else {
+                    PathBuf::from("crates/kokek-ud-data/data")
+                }
+            });
+            fs::create_dir_all(&core_out_dir)
+                .map_err(|e| format!("create_dir_all {}: {e}", core_out_dir.display()))?;
+            fs::create_dir_all(&ud_out_dir)
+                .map_err(|e| format!("create_dir_all {}: {e}", ud_out_dir.display()))?;
+            let core_prefix = format_manifest_prefix(manifest_prefix.as_deref(), &core_out_dir);
+            let ud_prefix = format_manifest_prefix(
+                ud_manifest_prefix.as_deref().or_else(|| {
+                    (ud_out_dir == core_out_dir)
+                        .then_some(manifest_prefix.as_deref())
+                        .flatten()
+                }),
+                &ud_out_dir,
+            );
+            let mut core_manifest_lines: Vec<String> = Vec::with_capacity(2);
+            let mut ud_manifest_lines: Vec<String> = Vec::with_capacity(2);
 
-            // 1. Full 6-dict lexicon.kkl1 (flags = 0x0001, exact 1,799,760 B + CRC-32).
+            // 1. Full 6-dict lexicon.kkl1 (flags = 0x0001, MIT/Apache-2.0 -> kokek-core/data).
             let zdir = data_dir.join("zemberek");
             let kkl_built = encode_kkl1_from_dir(
                 &zdir,
@@ -324,11 +358,11 @@ fn run() -> Result<(), String> {
                 ));
             }
             let kkl_reader = Kkl1Reader::from_bytes(&kkl_built.bytes).map_err(|e| e.to_string())?;
-            let kkl_out = out_dir.join("lexicon.kkl1");
+            let kkl_out = core_out_dir.join("lexicon.kkl1");
             fs::write(&kkl_out, &kkl_built.bytes)
                 .map_err(|e| format!("write {}: {e}", kkl_out.display()))?;
             let kkl_sha = hex_sha256(&sha256(&kkl_built.bytes));
-            manifest_lines.push(format!("{kkl_sha}  {prefix}lexicon.kkl1"));
+            core_manifest_lines.push(format!("{kkl_sha}  {core_prefix}lexicon.kkl1"));
             println!(
                 "KKL1 OK: {} bytes={} flags=0x{:04x} roots={} (verified={}) stems={} crc32=0x{:08x} sha256={}",
                 kkl_out.display(),
@@ -341,14 +375,15 @@ fn run() -> Result<(), String> {
                 kkl_sha,
             );
 
-            // 2. All 3 I16Linear KKM1 models: secim.kkm1, lemma.kkm1, upos.kkm1.
-            for (src_name, dst_name, kind) in [
-                ("secim.bin", "secim.kkm1", ModelKind::Analysis),
-                ("lemma.bin", "lemma.kkm1", ModelKind::Lemma),
-                ("upos.bin", "upos.kkm1", ModelKind::Upos),
+            // 2. All 3 I16Linear KKM1 models: secim.kkm1 -> core_out_dir, lemma.kkm1 & upos.kkm1 -> ud_out_dir.
+            for (src_name, dst_name, kind, is_ud) in [
+                ("secim.bin", "secim.kkm1", ModelKind::Analysis, false),
+                ("lemma.bin", "lemma.kkm1", ModelKind::Lemma, true),
+                ("upos.bin", "upos.kkm1", ModelKind::Upos, true),
             ] {
                 let src_path = data_dir.join(src_name);
-                let dst_path = out_dir.join(dst_name);
+                let dst_dir = if is_ud { &ud_out_dir } else { &core_out_dir };
+                let dst_path = dst_dir.join(dst_name);
                 let raw =
                     fs::read(&src_path).map_err(|e| format!("read {}: {e}", src_path.display()))?;
                 let entries = parse_legacy_bin(&raw).map_err(|e| e.to_string())?;
@@ -389,7 +424,11 @@ fn run() -> Result<(), String> {
                 fs::write(&dst_path, &built.bytes)
                     .map_err(|e| format!("write {}: {e}", dst_path.display()))?;
                 let digest = hex_sha256(&sha256(&built.bytes));
-                manifest_lines.push(format!("{digest}  {prefix}{dst_name}"));
+                if is_ud {
+                    ud_manifest_lines.push(format!("{digest}  {ud_prefix}{dst_name}"));
+                } else {
+                    core_manifest_lines.push(format!("{digest}  {core_prefix}{dst_name}"));
+                }
                 println!(
                     "KKM1 OK: {} kind={:?} quant=I16Linear bytes={} entries={} scale={:.6e} max_err={:.6e} crc32=0x{:08x} sha256={}",
                     dst_path.display(),
@@ -403,16 +442,27 @@ fn run() -> Result<(), String> {
                 );
             }
 
-            // 3. Deterministic SHA-256 manifest.
-            let manifest_path = out_dir.join("BINARY.sha256");
-            let mut manifest_body = manifest_lines.join("\n");
-            manifest_body.push('\n');
-            fs::write(&manifest_path, manifest_body.as_bytes())
-                .map_err(|e| format!("write {}: {e}", manifest_path.display()))?;
+            // 3. Deterministic SHA-256 manifests (`BINARY.sha256` for MIT/Apache-2.0 core, `UD.sha256` for CC BY-SA 4.0 UD).
+            let core_manifest_path = core_out_dir.join("BINARY.sha256");
+            let mut core_manifest_body = core_manifest_lines.join("\n");
+            core_manifest_body.push('\n');
+            fs::write(&core_manifest_path, core_manifest_body.as_bytes())
+                .map_err(|e| format!("write {}: {e}", core_manifest_path.display()))?;
             println!(
                 "MANIFEST OK: {} ({} artifacts)",
-                manifest_path.display(),
-                manifest_lines.len()
+                core_manifest_path.display(),
+                core_manifest_lines.len()
+            );
+
+            let ud_manifest_path = ud_out_dir.join("UD.sha256");
+            let mut ud_manifest_body = ud_manifest_lines.join("\n");
+            ud_manifest_body.push('\n');
+            fs::write(&ud_manifest_path, ud_manifest_body.as_bytes())
+                .map_err(|e| format!("write {}: {e}", ud_manifest_path.display()))?;
+            println!(
+                "UD MANIFEST OK: {} ({} artifacts)",
+                ud_manifest_path.display(),
+                ud_manifest_lines.len()
             );
             Ok(())
         }
@@ -450,7 +500,7 @@ fn run() -> Result<(), String> {
                 }
                 i += 1;
             }
-            let out_dir = output_dir.unwrap_or_else(|| data_dir.clone());
+            let out_dir = output_dir.unwrap_or_else(|| PathBuf::from("crates/kokek-core/data"));
             fs::create_dir_all(&out_dir)
                 .map_err(|e| format!("create_dir_all {}: {e}", out_dir.display()))?;
             let prefix = format_manifest_prefix(manifest_prefix.as_deref(), &out_dir);

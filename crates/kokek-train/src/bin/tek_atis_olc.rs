@@ -468,7 +468,7 @@ fn cmd_trmor(args: &[String]) {
         kip,
         "ud-pool1-strict" | "ud-pool1-flex" | "ud-pool2-strict" | "ud-pool2-flex"
     )
-    .then(|| lemma_model_yukle(lemma_yol.unwrap_or("data/lemma.kkm1")));
+    .then(|| lemma_model_yukle(lemma_yol.unwrap_or("crates/kokek-ud-data/data/lemma.kkm1")));
 
     let f = File::create(cikti_yol).expect("çıktı TSV oluşturulamadı");
     let mut yaz = BufWriter::new(f);
@@ -766,8 +766,8 @@ fn cmd_ud(args: &[String]) {
     let flex = analyzer_kur(AnalysisMode::Flexible, lemma_yol);
     let active = if flex_mod { &flex } else { &strict };
     let lex = LexiconView::new(CompiledLexicon::embedded(), None);
-    let harici_model =
-        (pool2 || zs_flex).then(|| lemma_model_yukle(lemma_yol.unwrap_or("data/lemma.kkm1")));
+    let harici_model = (pool2 || zs_flex)
+        .then(|| lemma_model_yukle(lemma_yol.unwrap_or("crates/kokek-ud-data/data/lemma.kkm1")));
 
     let mut upos_cid: Vec<usize> = Vec::new();
     let mut v_reading_upos: Vec<u8> = Vec::new();

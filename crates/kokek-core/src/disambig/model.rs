@@ -10,14 +10,13 @@ use super::kkm1::{ANALYSIS_SCHEMA_HASH, KKM1_HEADER_SIZE, ModelKind, QuantizedMo
 
 /// Static 8-byte aligned embedded `data/secim.kkm1` full image (MIT TrMor2018, zero heap allocs).
 #[cfg(not(feature = "slim"))]
-static EMBEDDED_SECIM_BYTES: AlignedBytes<{ include_bytes!("../../../../data/secim.kkm1").len() }> =
-    AlignedBytes(*include_bytes!("../../../../data/secim.kkm1"));
+static EMBEDDED_SECIM_BYTES: AlignedBytes<{ include_bytes!("../../data/secim.kkm1").len() }> =
+    AlignedBytes(*include_bytes!("../../data/secim.kkm1"));
 
 /// Static 8-byte aligned embedded `data/secim_slim.kkm1` magnitude-pruned image (`|w| >= 1.45`).
 #[cfg(feature = "slim")]
-static EMBEDDED_SECIM_BYTES: AlignedBytes<
-    { include_bytes!("../../../../data/secim_slim.kkm1").len() },
-> = AlignedBytes(*include_bytes!("../../../../data/secim_slim.kkm1"));
+static EMBEDDED_SECIM_BYTES: AlignedBytes<{ include_bytes!("../../data/secim_slim.kkm1").len() }> =
+    AlignedBytes(*include_bytes!("../../data/secim_slim.kkm1"));
 
 // Compile-time structural guard on the embedded binary image.
 const _: () = {

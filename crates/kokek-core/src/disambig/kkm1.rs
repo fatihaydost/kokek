@@ -1504,7 +1504,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn production_kkm1_artifacts_validate_and_reject_drift_and_overflow() {
-        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let data_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
 
         let secim_bytes = std::fs::read(data_dir.join("secim.kkm1")).expect("read secim.kkm1");
         let secim =
@@ -1542,27 +1542,31 @@ mod tests {
             })
         ));
 
-        let lemma_bytes = std::fs::read(data_dir.join("lemma.kkm1")).expect("read lemma.kkm1");
-        let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
-            .expect("validate lemma.kkm1");
-        assert_eq!(lemma.header().entry_count, 60_695);
+        #[cfg(feature = "ud")]
+        {
+            let lemma_bytes = kokek_ud_data::LEMMA_KKM1;
+            let lemma =
+                Kkm1ScalarReader::from_bytes(lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
+                    .expect("validate lemma.kkm1");
+            assert_eq!(lemma.header().entry_count, 60_695);
 
-        let upos_bytes = std::fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
-        let upos =
-            Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
-        assert_eq!(upos.header().entry_count, 110_000);
-        assert_eq!(upos.subheader().posting_count, 309_679);
-        assert_eq!(upos.subheader().num_tags, 17);
+            let upos_bytes = kokek_ud_data::UPOS_KKM1;
+            let upos = Kkm1UposReader::from_bytes(upos_bytes, UPOS_SCHEMA_HASH)
+                .expect("validate upos.kkm1");
+            assert_eq!(upos.header().entry_count, 110_000);
+            assert_eq!(upos.subheader().posting_count, 309_679);
+            assert_eq!(upos.subheader().num_tags, 17);
 
-        // 32-bit overflow craft on UPOS entry_count = u32::MAX with recomputed CRC-32.
-        let mut bad_upos = upos_bytes[..KKM1_UPOS_ENTRIES_OFF].to_vec();
-        bad_upos[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
-        let crc = crc32_update(crc32_update(0, &bad_upos[0..28]), &bad_upos[32..]);
-        bad_upos[28..32].copy_from_slice(&crc.to_le_bytes());
-        assert!(matches!(
-            Kkm1UposReader::from_bytes(&bad_upos, UPOS_SCHEMA_HASH),
-            Err(KokekError::InvalidLayout { format: "KKM1", .. }
-                | KokekError::TruncatedData { format: "KKM1", .. })
-        ));
+            // 32-bit overflow craft on UPOS entry_count = u32::MAX with recomputed CRC-32.
+            let mut bad_upos = upos_bytes[..KKM1_UPOS_ENTRIES_OFF].to_vec();
+            bad_upos[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+            let crc = crc32_update(crc32_update(0, &bad_upos[0..28]), &bad_upos[32..]);
+            bad_upos[28..32].copy_from_slice(&crc.to_le_bytes());
+            assert!(matches!(
+                Kkm1UposReader::from_bytes(&bad_upos, UPOS_SCHEMA_HASH),
+                Err(KokekError::InvalidLayout { format: "KKM1", .. }
+                    | KokekError::TruncatedData { format: "KKM1", .. })
+            ));
+        }
     }
 }

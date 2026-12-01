@@ -13,8 +13,12 @@ fn kokek_bin() -> &'static str {
     env!("CARGO_BIN_EXE_kokek")
 }
 
-fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
+fn core_data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kokek-core/data")
+}
+
+fn ud_data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kokek-ud-data/data")
 }
 
 fn run_cli(args: &[&str]) -> Output {
@@ -1109,7 +1113,8 @@ fn suggest_spellings_formats_max_and_stdin() {
 
 #[test]
 fn inspect_valid_kkl1_and_kkm1_artifacts() {
-    let dd = data_dir();
+    let dd = core_data_dir();
+    let ud_dd = ud_data_dir();
 
     // KKL1 full lexicon
     let kkl_full = run_cli(&[
@@ -1298,7 +1303,7 @@ fn inspect_valid_kkl1_and_kkm1_artifacts() {
     // KKM1 lemma
     let lemma = run_cli(&[
         "inspect",
-        dd.join("lemma.kkm1").to_str().expect("utf8 path"),
+        ud_dd.join("lemma.kkm1").to_str().expect("utf8 path"),
         "--format",
         "json",
     ]);
@@ -1327,7 +1332,7 @@ fn inspect_valid_kkl1_and_kkm1_artifacts() {
     // KKM1 upos
     let upos = run_cli(&[
         "inspect",
-        dd.join("upos.kkm1").to_str().expect("utf8 path"),
+        ud_dd.join("upos.kkm1").to_str().expect("utf8 path"),
         "--format",
         "json",
     ]);
@@ -1351,7 +1356,7 @@ fn inspect_valid_kkl1_and_kkm1_artifacts() {
 
 #[test]
 fn inspect_rejects_corrupt_truncated_bad_magic_and_missing_files() {
-    let dd = data_dir();
+    let dd = core_data_dir();
 
     // Missing file -> exit 1
     let missing = run_cli(&["inspect", "/nonexistent/path/to/missing.kkl1"]);

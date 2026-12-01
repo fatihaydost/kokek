@@ -5,7 +5,6 @@ use std::borrow::Cow;
 
 use crate::automaton::Analysis;
 use crate::disambig::{Cumle, yuzey_w_w3};
-use crate::lexicon::ExtRootFlags;
 use crate::normalize::{adaylardan_yuzey, analiz_yuzeyi};
 #[cfg(any(test, feature = "train-hooks"))]
 use crate::phonology::cumle_turkce_harfli;
@@ -151,17 +150,11 @@ impl Analyzer {
         self.lexicon_view().root_tier(&a.root, a.pos)
     }
 
-    /// Analiz kökü `ExtRootFlags::VULGAR` taşıyor mu?
+    /// Returns `true` when `analysis`'s root carries `ExtRootFlags::VULGAR` in the active lexicon.
     #[inline]
-    pub(crate) fn is_vulgar_analysis(&self, a: &Analysis) -> bool {
-        let lex = self.lexicon_view();
-        let mut vulgar = false;
-        lex.for_each_canonical_root(&a.root, |kok, _| {
-            if kok.tur == a.pos && kok.ext_flags.contains(ExtRootFlags::VULGAR) {
-                vulgar = true;
-            }
-        });
-        vulgar
+    pub fn is_vulgar_analysis(&self, analysis: &Analysis) -> bool {
+        self.lexicon_view()
+            .is_vulgar_root(&analysis.root, analysis.pos)
     }
 
     /// `normal` yalnızca OOV/derlem-özel-isim (`katman < 2`) veya büyük-harfli kesmeli cins isim
@@ -830,7 +823,7 @@ impl Analyzer {
     /// analysis using the active compiled lexicon.
     #[cfg(feature = "train-hooks")]
     pub fn restored_surface(&self, word: &str, analysis: &Analysis) -> String {
-        analiz_yuzeyi(self.lexicon_view(), word, analysis)
+        self.render_analysis_surface(word, analysis)
     }
 
     /// Evaluation hook (`train-hooks` + `ud`): exposes the active UD lemma model for paired

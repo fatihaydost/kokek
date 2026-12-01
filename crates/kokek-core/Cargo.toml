@@ -4,23 +4,34 @@ version = "0.1.0"
 edition = "2024"
 description = "Türkçe morfolojik çözümleyici çekirdeği: sıfır çalışma zamanı bağımlılığı"
 # Varsayılan derlemede (`default = []`) yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü
-# (`lexicon.kkl1`, Apache-2.0) + MIT lisanslı `secim.kkm1` gömülür; isteğe bağlı `ud`
-# özelliği CC BY-SA 4.0 lisanslı `lemma.kkm1`/`upos.kkm1` ağırlıklarını ekler, bkz. `NOTICE`.
+# (`data/lexicon.kkl1`, Apache-2.0) + MIT lisanslı `data/secim.kkm1` gömülür; isteğe bağlı `ud`
+# özelliği CC BY-SA 4.0 lisanslı `kokek-ud-data` (`lemma.kkm1`/`upos.kkm1`) paketini ekler, bkz. `NOTICE`.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fatihaydost/kokek"
 homepage = "https://fatihaydost.github.io/kokek/"
 keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]
 categories = ["text-processing", "algorithms"]
+include = [
+    "Cargo.toml",
+    "src/**",
+    "data/lexicon.kkl1",
+    "data/lexicon_slim.kkl1",
+    "data/secim.kkm1",
+    "data/secim_slim.kkm1",
+    "data/BINARY.sha256",
+    "data/SLIM.sha256",
+]
 
 [features]
 default = []
 slim = []
-ud = []
+ud = ["dep:kokek-ud-data"]
 serde = ["dep:serde"]
 rayon = ["dep:rayon"]
 train-hooks = []
 
 [dependencies]
+kokek-ud-data = { version = "0.1.0", path = "../kokek-ud-data", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
 

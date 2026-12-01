@@ -853,18 +853,23 @@ fn cli_compiles_and_verifies_in_temp_dir_without_touching_data() {
 
 #[test]
 fn kkm1_i16_quantization_preserves_model_rankings_and_score_correlation() {
-    let data_dir = workspace_root().join("data");
+    let root = workspace_root();
+    let data_dir = root.join("data");
+    let core_data_dir = root.join("crates/kokek-core/data");
+    let ud_data_dir = root.join("crates/kokek-ud-data/data");
 
     // Read-only ranking & correlation check on scalar models (secim & lemma).
-    for (bin_name, kkm_name, kind, schema) in [
+    for (bin_name, kkm_path, kkm_name, kind, schema) in [
         (
             "secim.bin",
+            core_data_dir.join("secim.kkm1"),
             "secim.kkm1",
             ModelKind::Analysis,
             ANALYSIS_SCHEMA_HASH,
         ),
         (
             "lemma.bin",
+            ud_data_dir.join("lemma.kkm1"),
             "lemma.kkm1",
             ModelKind::Lemma,
             LEMMA_SCHEMA_HASH,
@@ -872,7 +877,7 @@ fn kkm1_i16_quantization_preserves_model_rankings_and_score_correlation() {
     ] {
         let raw_bin = fs::read(data_dir.join(bin_name)).expect("read legacy bin");
         let entries = parse_legacy_bin(&raw_bin).expect("parse legacy bin");
-        let raw_kkm = fs::read(data_dir.join(kkm_name)).expect("read production kkm1");
+        let raw_kkm = fs::read(&kkm_path).expect("read production kkm1");
         let reader =
             Kkm1ScalarReader::from_bytes(&raw_kkm, kind, schema).expect("validate production kkm1");
 
@@ -912,7 +917,7 @@ fn kkm1_i16_quantization_preserves_model_rankings_and_score_correlation() {
     // Read-only ranking & correlation check on grouped UPOS model.
     let upos_bin = fs::read(data_dir.join("upos.bin")).expect("read upos.bin");
     let upos_entries = parse_legacy_bin(&upos_bin).expect("parse upos.bin");
-    let upos_kkm = fs::read(data_dir.join("upos.kkm1")).expect("read upos.kkm1");
+    let upos_kkm = fs::read(ud_data_dir.join("upos.kkm1")).expect("read upos.kkm1");
     let ureader = Kkm1UposReader::from_bytes(&upos_kkm, UPOS_SCHEMA_HASH).expect("validate upos");
 
     let urep = verify_upos_quant_accuracy(&upos_entries, &ureader, 2_000, 40);
@@ -951,22 +956,24 @@ fn kkm1_i16_quantization_preserves_model_rankings_and_score_correlation() {
 #[test]
 fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     let root = workspace_root();
-    let manifest_path = root.join("data/BINARY.sha256");
-    let manifest = fs::read_to_string(&manifest_path).expect("read data/BINARY.sha256");
-    let lines: Vec<&str> = manifest.lines().filter(|l| !l.trim().is_empty()).collect();
+    let core_manifest_path = root.join("crates/kokek-core/data/BINARY.sha256");
+    let core_manifest =
+        fs::read_to_string(&core_manifest_path).expect("read crates/kokek-core/data/BINARY.sha256");
+    let core_lines: Vec<&str> = core_manifest
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     assert_eq!(
-        lines.len(),
-        4,
-        "data/BINARY.sha256 must list all 4 binary artifacts"
+        core_lines.len(),
+        2,
+        "crates/kokek-core/data/BINARY.sha256 must list lexicon.kkl1 and secim.kkm1"
     );
 
-    let expected_paths = [
-        "data/lexicon.kkl1",
-        "data/secim.kkm1",
-        "data/lemma.kkm1",
-        "data/upos.kkm1",
+    let expected_core_paths = [
+        "crates/kokek-core/data/lexicon.kkl1",
+        "crates/kokek-core/data/secim.kkm1",
     ];
-    for (line, exp_rel) in lines.iter().zip(expected_paths.iter()) {
+    for (line, exp_rel) in core_lines.iter().zip(expected_core_paths.iter()) {
         let mut parts = line.split_whitespace();
         let exp_hex = parts.next().expect("sha256 hex");
         let rel = parts.next().expect("relative path");
@@ -979,7 +986,38 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
         );
     }
 
-    let kkl_bytes = fs::read(root.join("data/lexicon.kkl1")).expect("read lexicon.kkl1");
+    let ud_manifest_path = root.join("crates/kokek-ud-data/data/UD.sha256");
+    let ud_manifest =
+        fs::read_to_string(&ud_manifest_path).expect("read crates/kokek-ud-data/data/UD.sha256");
+    let ud_lines: Vec<&str> = ud_manifest
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    assert_eq!(
+        ud_lines.len(),
+        2,
+        "crates/kokek-ud-data/data/UD.sha256 must list lemma.kkm1 and upos.kkm1"
+    );
+
+    let expected_ud_paths = [
+        "crates/kokek-ud-data/data/lemma.kkm1",
+        "crates/kokek-ud-data/data/upos.kkm1",
+    ];
+    for (line, exp_rel) in ud_lines.iter().zip(expected_ud_paths.iter()) {
+        let mut parts = line.split_whitespace();
+        let exp_hex = parts.next().expect("sha256 hex");
+        let rel = parts.next().expect("relative path");
+        assert_eq!(rel, *exp_rel);
+        let bytes = fs::read(root.join(rel)).expect("read UD binary artifact");
+        assert_eq!(
+            hex_sha256(&sha256(&bytes)),
+            exp_hex,
+            "SHA-256 mismatch for {rel}"
+        );
+    }
+
+    let kkl_bytes =
+        fs::read(root.join("crates/kokek-core/data/lexicon.kkl1")).expect("read lexicon.kkl1");
     assert_eq!(kkl_bytes.len(), 1_828_200);
     let kkl = Kkl1Reader::from_bytes(&kkl_bytes).expect("validate lexicon.kkl1");
     assert_eq!(kkl.header().version, 2);
@@ -988,7 +1026,8 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     assert_eq!(kkl.header().verified_root_count, 40_815);
     assert_eq!(kkl.header().extra_attr_count, 410);
 
-    let secim_bytes = fs::read(root.join("data/secim.kkm1")).expect("read secim.kkm1");
+    let secim_bytes =
+        fs::read(root.join("crates/kokek-core/data/secim.kkm1")).expect("read secim.kkm1");
     assert_eq!(secim_bytes.len(), 1_464_208);
     let secim =
         Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
@@ -996,14 +1035,16 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
     assert_eq!(secim.header().quant_type, QuantType::I16Linear);
     assert_eq!(secim.header().entry_count, 166_125);
 
-    let lemma_bytes = fs::read(root.join("data/lemma.kkm1")).expect("read lemma.kkm1");
+    let lemma_bytes =
+        fs::read(root.join("crates/kokek-ud-data/data/lemma.kkm1")).expect("read lemma.kkm1");
     assert_eq!(lemma_bytes.len(), 620_768);
     let lemma = Kkm1ScalarReader::from_bytes(&lemma_bytes, ModelKind::Lemma, LEMMA_SCHEMA_HASH)
         .expect("validate lemma.kkm1");
     assert_eq!(lemma.header().quant_type, QuantType::I16Linear);
     assert_eq!(lemma.header().entry_count, 60_695);
 
-    let upos_bytes = fs::read(root.join("data/upos.kkm1")).expect("read upos.kkm1");
+    let upos_bytes =
+        fs::read(root.join("crates/kokek-ud-data/data/upos.kkm1")).expect("read upos.kkm1");
     assert_eq!(upos_bytes.len(), 1_944_264);
     let upos =
         Kkm1UposReader::from_bytes(&upos_bytes, UPOS_SCHEMA_HASH).expect("validate upos.kkm1");
@@ -1015,18 +1056,31 @@ fn production_binary_artifacts_match_manifest_and_validate_cleanly() {
 #[test]
 fn cli_build_all_is_deterministic_across_two_runs_and_matches_data() {
     let bin = env!("CARGO_BIN_EXE_kokek-compiler");
-    let data_dir = workspace_root().join("data");
+    let root = workspace_root();
+    let data_dir = root.join("data");
+    let core_prod_dir = root.join("crates/kokek-core/data");
+    let ud_prod_dir = root.join("crates/kokek-ud-data/data");
     let tmp = std::env::temp_dir().join(format!("kokek-compiler-build-all-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
-    let run1 = tmp.join("run1");
-    let run2 = tmp.join("run2");
+    let run1_core = tmp.join("run1-core");
+    let run1_ud = tmp.join("run1-ud");
+    let run2_core = tmp.join("run2-core");
+    let run2_ud = tmp.join("run2-ud");
 
     let st1 = Command::new(bin)
         .args(["build-all", "--data-dir"])
         .arg(&data_dir)
         .arg("--output-dir")
-        .arg(&run1)
-        .args(["--manifest-prefix", "data", "--verify-accuracy"])
+        .arg(&run1_core)
+        .arg("--ud-output-dir")
+        .arg(&run1_ud)
+        .args([
+            "--manifest-prefix",
+            "crates/kokek-core/data",
+            "--ud-manifest-prefix",
+            "crates/kokek-ud-data/data",
+            "--verify-accuracy",
+        ])
         .status()
         .expect("run build-all 1");
     assert!(st1.success());
@@ -1035,33 +1089,45 @@ fn cli_build_all_is_deterministic_across_two_runs_and_matches_data() {
         .args(["build-all", "--data-dir"])
         .arg(&data_dir)
         .arg("--output-dir")
-        .arg(&run2)
-        .args(["--manifest-prefix", "data"])
+        .arg(&run2_core)
+        .arg("--ud-output-dir")
+        .arg(&run2_ud)
+        .args([
+            "--manifest-prefix",
+            "crates/kokek-core/data",
+            "--ud-manifest-prefix",
+            "crates/kokek-ud-data/data",
+        ])
         .status()
         .expect("run build-all 2");
     assert!(st2.success());
 
-    for name in [
-        "lexicon.kkl1",
-        "secim.kkm1",
-        "lemma.kkm1",
-        "upos.kkm1",
-        "BINARY.sha256",
-    ] {
-        let b1 = fs::read(run1.join(name)).expect("read run1");
-        let b2 = fs::read(run2.join(name)).expect("read run2");
-        let prod = fs::read(data_dir.join(name)).expect("read prod data");
+    for name in ["lexicon.kkl1", "secim.kkm1", "BINARY.sha256"] {
+        let b1 = fs::read(run1_core.join(name)).expect("read run1 core");
+        let b2 = fs::read(run2_core.join(name)).expect("read run2 core");
+        let prod = fs::read(core_prod_dir.join(name)).expect("read prod core data");
         assert_eq!(b1, b2, "non-deterministic build-all output for {name}");
         assert_eq!(
             b1, prod,
-            "production data/{name} differs from fresh build-all"
+            "production crates/kokek-core/data/{name} differs from fresh build-all"
+        );
+    }
+
+    for name in ["lemma.kkm1", "upos.kkm1", "UD.sha256"] {
+        let b1 = fs::read(run1_ud.join(name)).expect("read run1 ud");
+        let b2 = fs::read(run2_ud.join(name)).expect("read run2 ud");
+        let prod = fs::read(ud_prod_dir.join(name)).expect("read prod ud data");
+        assert_eq!(b1, b2, "non-deterministic build-all output for {name}");
+        assert_eq!(
+            b1, prod,
+            "production crates/kokek-ud-data/data/{name} differs from fresh build-all"
         );
     }
 
     // Also exercise `verify --verify-accuracy` CLI flag on scalar and UPOS models.
     let st3 = Command::new(bin)
         .args(["verify", "--kkm1"])
-        .arg(run1.join("secim.kkm1"))
+        .arg(run1_core.join("secim.kkm1"))
         .args(["--kind", "analysis", "--verify-accuracy"])
         .arg(data_dir.join("secim.bin"))
         .status()
@@ -1070,7 +1136,7 @@ fn cli_build_all_is_deterministic_across_two_runs_and_matches_data() {
 
     let st4 = Command::new(bin)
         .args(["verify", "--kkm1"])
-        .arg(run1.join("upos.kkm1"))
+        .arg(run1_ud.join("upos.kkm1"))
         .args(["--kind", "upos", "--verify-accuracy"])
         .arg(data_dir.join("upos.bin"))
         .status()
@@ -1084,16 +1150,21 @@ fn cli_build_all_is_deterministic_across_two_runs_and_matches_data() {
 fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
     let root = workspace_root();
     let data_dir = root.join("data");
-    let manifest_path = data_dir.join("SLIM.sha256");
-    let manifest = fs::read_to_string(&manifest_path).expect("read data/SLIM.sha256");
+    let core_data_dir = root.join("crates/kokek-core/data");
+    let manifest_path = core_data_dir.join("SLIM.sha256");
+    let manifest =
+        fs::read_to_string(&manifest_path).expect("read crates/kokek-core/data/SLIM.sha256");
     let lines: Vec<&str> = manifest.lines().filter(|l| !l.trim().is_empty()).collect();
     assert_eq!(
         lines.len(),
         2,
-        "data/SLIM.sha256 must list lexicon_slim.kkl1 and secim_slim.kkm1"
+        "crates/kokek-core/data/SLIM.sha256 must list lexicon_slim.kkl1 and secim_slim.kkm1"
     );
 
-    let expected_paths = ["data/lexicon_slim.kkl1", "data/secim_slim.kkm1"];
+    let expected_paths = [
+        "crates/kokek-core/data/lexicon_slim.kkl1",
+        "crates/kokek-core/data/secim_slim.kkm1",
+    ];
     for (line, exp_rel) in lines.iter().zip(expected_paths.iter()) {
         let mut parts = line.split_whitespace();
         let exp_hex = parts.next().expect("sha256 hex");
@@ -1107,7 +1178,8 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         );
     }
 
-    let kkl_bytes = fs::read(data_dir.join("lexicon_slim.kkl1")).expect("read lexicon_slim.kkl1");
+    let kkl_bytes =
+        fs::read(core_data_dir.join("lexicon_slim.kkl1")).expect("read lexicon_slim.kkl1");
     let kkl = Kkl1Reader::from_bytes(&kkl_bytes).expect("validate lexicon_slim.kkl1");
     assert_eq!(kkl.header().version, 2);
     assert_eq!(kkl.header().flags, 0);
@@ -1116,7 +1188,8 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
     assert_eq!(kkl.header().stem_count, 43_319);
     assert_eq!(kkl.header().extra_attr_count, 401);
 
-    let secim_bytes = fs::read(data_dir.join("secim_slim.kkm1")).expect("read secim_slim.kkm1");
+    let secim_bytes =
+        fs::read(core_data_dir.join("secim_slim.kkm1")).expect("read secim_slim.kkm1");
     let secim =
         Kkm1ScalarReader::from_bytes(&secim_bytes, ModelKind::Analysis, ANALYSIS_SCHEMA_HASH)
             .expect("validate secim_slim.kkm1");
@@ -1140,7 +1213,7 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
             "--prune-threshold",
             "1.45",
             "--manifest-prefix",
-            "data",
+            "crates/kokek-core/data",
             "--verify-accuracy",
         ])
         .status()
@@ -1152,7 +1225,12 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
         .arg(&data_dir)
         .arg("--output-dir")
         .arg(&run2)
-        .args(["--prune-threshold", "1.45", "--manifest-prefix", "data"])
+        .args([
+            "--prune-threshold",
+            "1.45",
+            "--manifest-prefix",
+            "crates/kokek-core/data",
+        ])
         .status()
         .expect("run build-slim 2");
     assert!(st2.success());
@@ -1160,11 +1238,11 @@ fn slim_binary_artifacts_and_build_slim_are_deterministic_and_match_manifest() {
     for name in ["lexicon_slim.kkl1", "secim_slim.kkm1", "SLIM.sha256"] {
         let b1 = fs::read(run1.join(name)).expect("read run1 slim");
         let b2 = fs::read(run2.join(name)).expect("read run2 slim");
-        let prod = fs::read(data_dir.join(name)).expect("read prod slim");
+        let prod = fs::read(core_data_dir.join(name)).expect("read prod slim");
         assert_eq!(b1, b2, "non-deterministic build-slim output for {name}");
         assert_eq!(
             b1, prod,
-            "production data/{name} differs from fresh build-slim"
+            "production crates/kokek-core/data/{name} differs from fresh build-slim"
         );
     }
 

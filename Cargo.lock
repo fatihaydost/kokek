@@ -542,6 +542,7 @@ dependencies = [
 name = "kokek-core"
 version = "0.1.0"
 dependencies = [
+ "kokek-ud-data",
  "proptest",
  "rayon",
  "serde",
@@ -562,6 +563,10 @@ version = "0.1.0"
 dependencies = [
  "kokek-core",
 ]
+
+[[package]]
+name = "kokek-ud-data"
+version = "0.1.0"
 
 [[package]]
 name = "kokek-wasm"

@@ -26,8 +26,8 @@ pub mod ud;
 #[cfg(feature = "train-hooks")]
 pub use analyze::FlexibleGuards;
 pub use analyze::{
-    AnalysisMode, Analyzer, AnalyzerBuilder, CacheConfig, FlexiblePolicy, Token, fallback_root,
-    fallback_roots,
+    AnalysisMode, Analyzer, AnalyzerBuilder, CacheConfig, FlexiblePolicy, ProperHeadwordInfo,
+    Token, fallback_root, fallback_roots,
 };
 pub use automaton::{Analysis, Morpheme, MorphemeId};
 pub use disambig::{QuantizedModel, QuantizedUposModel};
@@ -38,7 +38,7 @@ pub use format::{
 };
 pub use generate::{ApostrophePolicy, SuffixSpec};
 pub use lexicon::{CompiledLexicon, OverlayLexicon};
-pub use normalize::Suggestion;
+pub use normalize::{InformalRewrite, InformalRewriteKind, Suggestion};
 pub use phonology::{syllabify, syllabify_strict};
 pub use tokenize::{ByteCharCursor, sentence_spans, sentences, tokenize};
 pub use types::{Pos, PronounKind, Span, SpanKind, UposTag};
