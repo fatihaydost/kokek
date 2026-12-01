@@ -72,7 +72,7 @@ const DEFAULT_NORM_DENSE: [f32; NORM_DENSE_DIM] = [
     0.90,  // 10: span-scaled is_strict_valid
     0.80,  // 11: span-scaled has_common_pos
     1.85,  // 12: proper_casing_bonus (brand / capitalized proper noun)
-    2.40,  // 13: apostrophe_bonus
+    2.25,  // 13: apostrophe_bonus
     0.65,  // 14: S0 CasingRole compatibility
     -0.22, // 15: edit_distance
     2.20,  // 16: from_s6_bonus
@@ -811,6 +811,42 @@ fn harmonized_da_de(word: &str) -> Option<&'static str> {
     None
 }
 
+/// Returns `true` if `word` has at least one non-vulgar common-POS (`!ProperNoun && !Abbreviation`)
+/// parse under `AnalysisMode::Strict`.
+#[inline]
+fn has_common_pos_surface(analyzer: &Analyzer, word: &str) -> bool {
+    analyzer
+        .analyze_with_mode(word, AnalysisMode::Strict)
+        .iter()
+        .any(|a| {
+            !analyzer.is_vulgar_analysis(a) && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
+        })
+}
+
+/// Returns `true` if a lowercase token ends with a fused Turkish `ki` or question-clitic suffix
+/// pattern (`ki`, `mı/mi/mu/mü`, `mısın/misin/musun/müsün`, ...). Used solely to avoid granting
+/// unverified Tier-1 corpus-noise protection (`Demekki`, `Varmı`) over valid common-POS clitic splits.
+#[inline]
+fn looks_like_fused_q_or_ki(lower: &str) -> bool {
+    lower.ends_with("ki")
+        || lower.ends_with("mı")
+        || lower.ends_with("mi")
+        || lower.ends_with("mu")
+        || lower.ends_with("mü")
+        || lower.ends_with("mısın")
+        || lower.ends_with("misin")
+        || lower.ends_with("musun")
+        || lower.ends_with("müsün")
+        || lower.ends_with("mıyım")
+        || lower.ends_with("miyim")
+        || lower.ends_with("muyum")
+        || lower.ends_with("müyüm")
+        || lower.ends_with("mısınız")
+        || lower.ends_with("misiniz")
+        || lower.ends_with("musunuz")
+        || lower.ends_with("müsünüz")
+}
+
 /// Finds the best clean morphological surface for a split left-hand stem (`Strict` preferred,
 /// otherwise highest-unigram `Flexible` common-POS candidate).
 fn resolve_split_left(
@@ -964,7 +1000,11 @@ fn add_proper_noun_arcs(
     }
     let orig_all_upper = orig_surface.chars().filter(|c| c.is_alphabetic()).count() >= 2
         && is_all_uppercase(orig_surface);
+    let orig_is_title = is_title_case(orig_surface);
     let already_has_apos = orig_surface.contains(['\'', '’']);
+    let has_uninflected_proper = analyses.iter().any(|a| {
+        a.pos == Pos::ProperNoun && !analyzer.is_vulgar_analysis(a) && a.morphemes.is_empty()
+    });
 
     for a in analyses {
         if a.pos != Pos::ProperNoun || analyzer.is_vulgar_analysis(a) {
@@ -974,9 +1014,14 @@ fn add_proper_noun_arcs(
             continue;
         };
 
-        // Guard common+proper homographs (e.g., "deniz", "gül", "barış", "iyi") when lowercase:
-        // only propose TitleCase for lowercase common+proper twins if they are TDK language names
-        // (e.g. "almanca" which also carries [P:Adj]) OR if S0 strongly favors TitleCase.
+        // Guard common+proper homographs (e.g., "deniz", "gül", "barış", "kitap", "ocak", "dünya",
+        // "pazar", "ağrı"):
+        // 1. Unverified Tier-1 (`proper-from-corpus.dict`) common+proper homographs (`Kitap`,
+        //    `Ocak`, `Işık`, `Toprak`) NEVER bypass the common-noun guard, even in TitleCase or
+        //    ALL-CAPS, unless `is_tdk_lang` or `s0_favors_title`.
+        // 2. For verified common+proper / overwhelmingly-lowercase homographs (`Ağrı`, `Aydın`,
+        //    `Dünya`, `Pazar`), ONLY explicit TitleCase (`orig_is_title`) is a proper-noun casing
+        //    cue — ALL-CAPS (`DÜNYADA`, `PAZARDA`, `AĞRIDA`) is treated like lowercase.
         let is_tdk_lang = is_tdk_no_quote_proper_root(&a.root);
         let s0_favors_title = model.unigram(&a.root).is_some_and(|(_, role)| {
             role.title_bucket() >= role.lower_bucket().saturating_add(3)
@@ -985,11 +1030,13 @@ fn add_proper_noun_arcs(
         let s0_overwhelmingly_lower = model
             .unigram(&a.root)
             .is_some_and(|(_, role)| role.lower_bucket() > role.title_bucket().saturating_add(3));
-        if s0_overwhelmingly_lower && is_all_lowercase(orig_surface) && !is_tdk_lang {
+        if has_any_common_pos && !head.verified && !is_tdk_lang && !s0_favors_title {
             continue;
         }
-        if has_any_common_pos && is_all_lowercase(orig_surface) && !is_tdk_lang && !s0_favors_title
-        {
+        if s0_overwhelmingly_lower && !orig_is_title && !is_tdk_lang {
+            continue;
+        }
+        if has_any_common_pos && !orig_is_title && !is_tdk_lang && !s0_favors_title {
             continue;
         }
 
@@ -1018,8 +1065,10 @@ fn add_proper_noun_arcs(
             base.to_owned()
         };
 
-        // 2. If inflectional suffix is present and apostrophe is allowed (TDK rules), emit apostrophe form.
-        if opts.restore_apostrophe && has_suffix && !suppress_apos {
+        // 2. If inflectional suffix is present, no exact uninflected ProperNoun headword already
+        //    matches (protecting `Nevada` vs `Neva+da`), and apostrophe is allowed (TDK rules),
+        //    emit apostrophe form.
+        if opts.restore_apostrophe && has_suffix && !suppress_apos && !has_uninflected_proper {
             let target = if already_has_apos {
                 if opts.restore_casing {
                     let stem_part = if orig_all_upper {
@@ -1135,8 +1184,17 @@ fn add_proper_noun_arcs(
 /// Generates productive Turkish question-clitic (`mı/mi/mu/mü` + inflections), emphatic `da/de`,
 /// and conjunction `ki` `1→2` split arcs for `tok_text`.
 ///
+/// - `src_blocks_da_de_split`: `true` whenever `tok_text` (or a deasciified form) has ANY valid
+///   morphological parse (including Tier-1 `proper-from-corpus.dict` proper nouns like `Nevada`,
+///   `NEVADA`, `Berlinde`, `BERLİNDE`), gating `da/de` splits by `S1` lift + `split_valid_src_penalty`
+///   and requiring a common-POS left stem.
+/// - `src_blocks_q_or_ki_split`: `true` only for common-POS or Tier-2 verified proper nouns,
+///   allowing fused `ki` / question-clitic splits through noisy Tier-1 corpus entries (`Demekki`,
+///   `Varmı`) when the left stem has a valid common-POS `Strict` parse.
+///
 /// Returns `true` if a high-confidence OOV clitic split was added (allowing OOV typo DFS to be
 /// skipped on cleanly split clitic forms like `"kaşırmısın"` → `"kaşır mısın"`).
+#[allow(clippy::too_many_arguments)]
 fn add_clitic_split_arcs(
     arcs: &mut Vec<LatticeArc>,
     analyzer: &Analyzer,
@@ -1144,16 +1202,18 @@ fn add_clitic_split_arcs(
     src_idx: usize,
     tok_text: &str,
     tok_lower: &str,
-    src_is_strict_valid: bool,
+    src_blocks_da_de_split: bool,
+    src_blocks_q_or_ki_split: bool,
 ) -> bool {
     let char_len = tok_text.chars().count();
     if char_len < 4 || tok_text.contains(['\'', '’']) {
         return false;
     }
+    let tier1_only_src = src_blocks_da_de_split && !src_blocks_q_or_ki_split;
     let mut added_oov_clitic = false;
 
-    // 1. Productive question clitic (`mı/mi/mu/mü` + person/tense endings) — OOV fused tokens only.
-    if !src_is_strict_valid {
+    // 1. Productive question clitic (`mı/mi/mu/mü` + person/tense endings) — OOV or Tier-1 noise only.
+    if !src_blocks_q_or_ki_split {
         let mut char_byte_offsets: Vec<usize> = tok_text.char_indices().map(|(b, _)| b).collect();
         char_byte_offsets.push(tok_text.len());
         let min_split_chars = 2usize;
@@ -1183,6 +1243,9 @@ fn add_clitic_split_arcs(
             let Some(left_surf) = resolve_split_left(analyzer, model, left_raw) else {
                 continue;
             };
+            if tier1_only_src && !has_common_pos_surface(analyzer, &left_surf) {
+                continue;
+            }
             let Some(exp_v) = harmonized_question_vowel(&left_surf) else {
                 continue;
             };
@@ -1212,7 +1275,7 @@ fn add_clitic_split_arcs(
                     target,
                     Some(SpanOp::Split),
                     info,
-                    src_is_strict_valid,
+                    src_blocks_q_or_ki_split,
                 );
                 push_or_merge_arc(arcs, arc);
                 added_oov_clitic = true;
@@ -1222,9 +1285,9 @@ fn add_clitic_split_arcs(
 
     // 2. Emphatic `da/de` split:
     //    - Always allowed when fused form is OOV (e.g., `gelsede` → `gelse de`, `olsada` → `olsa da`).
-    //    - When fused form IS valid Strict (e.g., `evde`, `baklavada`), emit ONLY if `S1` has
-    //      strictly positive bigram lift `(left, da/de)` — and `split_valid_src_penalty` guards
-    //      valid locatives like `"evde kaldım"` unless overwhelming context + S7 justifies splitting.
+    //    - When fused form has ANY valid morphological parse (including Tier-1 proper nouns like
+    //      `Nevada`, `NEVADA`, `Berlinde`, `BERLİNDE`), require a common-POS left stem AND
+    //      strictly positive `S1` lift `(left, da/de)`, AND apply `split_valid_src_penalty` (`-4.50`).
     if tok_lower.ends_with("da") || tok_lower.ends_with("de") {
         let suffix_bytes = 2usize; // "da" and "de" are 2 ASCII bytes
         if tok_text.len() > suffix_bytes && tok_text.is_char_boundary(tok_text.len() - suffix_bytes)
@@ -1234,10 +1297,11 @@ fn add_clitic_split_arcs(
             let right_lo = kucult(right_raw);
             if let Some(left_surf) = resolve_split_left(analyzer, model, left_raw)
                 && harmonized_da_de(&left_surf) == Some(right_lo.as_str())
+                && (!src_blocks_da_de_split || has_common_pos_surface(analyzer, &left_surf))
             {
                 let left_lo = kucult(&left_surf);
                 let allow_split =
-                    !src_is_strict_valid || model.bigram_lift(&left_lo, &right_lo) > 0.0;
+                    !src_blocks_da_de_split || model.bigram_lift(&left_lo, &right_lo) > 0.0;
                 if allow_split {
                     let target = format!("{left_surf} {right_raw}");
                     let info = inspect_multi_word_target(analyzer, &[&left_surf, right_raw]);
@@ -1248,10 +1312,10 @@ fn add_clitic_split_arcs(
                         target,
                         Some(SpanOp::Split),
                         info,
-                        src_is_strict_valid,
+                        src_blocks_da_de_split,
                     );
                     push_or_merge_arc(arcs, arc);
-                    if !src_is_strict_valid {
+                    if !src_blocks_da_de_split {
                         added_oov_clitic = true;
                     }
                 }
@@ -1259,18 +1323,20 @@ fn add_clitic_split_arcs(
         }
     }
 
-    // 3. Conjunction `ki` split (OOV fused forms only, e.g., `demekki`, `iyiki`, `anladımki`,
-    //    `DEMEKKİ`, `GELDİKİ`, never splitting lexicalized Strict words like `halbuki`, `oysaki`,
-    //    `mademki`, `belki`, `sanki`). Compute split boundary by char index because uppercase
-    //    Turkish `'İ'` (`U+0130`) is 2 UTF-8 bytes (`"Kİ"` is 3 bytes).
-    if !src_is_strict_valid
+    // 3. Conjunction `ki` split (OOV or noisy Tier-1 fused forms with common-POS left stem, e.g.,
+    //    `demekki`, `iyiki`, `anladımki`, `DEMEKKİ`, `GELDİKİ`; never splitting lexicalized Strict
+    //    words like `halbuki`, `oysaki`, `mademki`, `belki`, `sanki`). Compute split boundary by
+    //    char index because uppercase Turkish `'İ'` (`U+0130`) is 2 UTF-8 bytes (`"Kİ"` is 3 bytes).
+    if !src_blocks_q_or_ki_split
         && tok_lower.ends_with("ki")
         && let Some((split_byte, _)) = tok_text.char_indices().rev().nth(1)
         && split_byte > 0
     {
         let left_raw = &tok_text[..split_byte];
         let right_raw = &tok_text[split_byte..];
-        if let Some(left_surf) = resolve_split_left(analyzer, model, left_raw) {
+        if let Some(left_surf) = resolve_split_left(analyzer, model, left_raw)
+            && (!tier1_only_src || has_common_pos_surface(analyzer, &left_surf))
+        {
             let target = format!("{left_surf} {right_raw}");
             let info = inspect_multi_word_target(analyzer, &[&left_surf, right_raw]);
             let arc = make_arc(
@@ -1280,7 +1346,7 @@ fn add_clitic_split_arcs(
                 target,
                 Some(SpanOp::Split),
                 info,
-                src_is_strict_valid,
+                src_blocks_q_or_ki_split,
             );
             push_or_merge_arc(arcs, arc);
             added_oov_clitic = true;
@@ -1908,10 +1974,16 @@ fn build_segment_lattice_inner(
         }
 
         // Productive Turkish clitic splits (`mı/mi/mu/mü`, `da/de`, `ki`).
-        // Require common POS or Tier-2 verified proper noun to suppress clitic splitting so noisy
-        // Tier-1 `proper-from-corpus.dict` entries (`Demekki`, `Varmı`) never block splits even
-        // when written in TitleCase or ALL-CAPS (`DEMEKKİ` → `DEMEK Kİ`).
-        let src_blocks_clitic_split = (arcs[0].is_strict_valid
+        // - `src_blocks_da_de_split`: protects ALL valid parses including Tier-1 proper nouns
+        //   (`Nevada`, `NEVADA`, `Berlinde`, `BERLİNDE`) from zero-penalty `da/de` splitting.
+        // - `src_blocks_q_or_ki_split`: restricts Tier-1 bypass strictly to `ki` and question
+        //   clitics with a common-POS left stem (`DEMEKKİ` → `DEMEK Kİ`, `varmı` → `var mı`).
+        let src_blocks_da_de_split = arcs[0].is_strict_valid
+            || non_id_deasc.iter().take(MAX_DEASC_ARCS).any(|c| {
+                c.is_morph_valid
+                    && (c.has_common_pos || c.verified_proper || starts_uppercase(tok.text))
+            });
+        let src_blocks_q_or_ki_split = (arcs[0].is_strict_valid
             && (arcs[0].has_common_pos || arcs[0].verified_proper))
             || non_id_deasc
                 .iter()
@@ -1925,7 +1997,8 @@ fn build_segment_lattice_inner(
                 i,
                 tok.text,
                 &tok_lower,
-                src_blocks_clitic_split,
+                src_blocks_da_de_split,
+                src_blocks_q_or_ki_split,
             )
         {
             has_direct_split_or_informal = true;
@@ -2220,17 +2293,19 @@ pub(crate) fn compute_norm_dense_features(
             .unigram(first_lo)
             .or_else(|| split_apostrophe(first_lo).and_then(|(stem, _)| model.unigram(stem)))
             .is_some_and(|(_, role)| role.title_bucket() > role.lower_bucket());
+    let unverified_fused_clitic =
+        !arc.verified_proper && !s0_favors_title && looks_like_fused_q_or_ki(first_lo);
     let clean_iv_identity = arc.is_identity
         && arc.is_strict_valid
         && ((arc.has_common_pos && !is_tdk_proper_root)
-            || (arc.has_proper_pos && src_upper && (arc.verified_proper || s0_favors_title)));
+            || (arc.has_proper_pos && src_upper && !unverified_fused_clitic));
 
     let proper_casing_bonus = if arc.is_canonical_brand {
         1.0
     } else if arc.has_proper_pos && tgt_upper && (!arc.has_common_pos || is_tdk_proper_root) {
         if arc.verified_proper || s0_favors_title || is_tdk_proper_root {
             1.0
-        } else if is_title_case(&arc.target) {
+        } else if !unverified_fused_clitic || is_title_case(&arc.target) {
             0.6
         } else {
             0.0
@@ -2242,7 +2317,7 @@ pub(crate) fn compute_norm_dense_features(
     };
 
     let apostrophe_bonus = if arc.has_apostrophe_edit && arc.has_proper_pos {
-        if !arc.has_common_pos { 1.0 } else { 0.5 }
+        if arc.verified_proper { 1.0 } else { 0.5 }
     } else {
         0.0
     };

@@ -787,3 +787,134 @@ fn fix_round_1_spellchecker_uncached_single_pass_and_known_words_only() {
         }
     }
 }
+
+#[test]
+fn fix_round_2_no_false_apostrophe_on_titlecase_tier1_or_all_caps_homographs() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    input.unigrams = vec![
+        uni("kitap", -3.4, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("kitapta", -5.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ocak", -4.4, 13, 2, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ocakta", -5.6, 13, 2, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("dünya", -3.2, 14, 1, 0, 0),
+        uni("dünyada", -4.2, 14, 1, 0, 0),
+        uni("pazar", -4.3, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("pazarda", -5.4, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("güneş", -4.1, 14, 1, 0, 0),
+        uni("güneşte", -5.9, 14, 1, 0, 0),
+        uni("ağrı", -4.2, 14, 2, 0, 0),
+        uni("ağrıda", -6.0, 13, 1, 0, 0),
+        uni("aydın", -4.0, 14, 2, 0, 0),
+        uni("aydında", -5.8, 13, 1, 0, 0),
+        uni("güzel", -3.5, 14, 1, 0, 0),
+        uni("şeyler", -4.0, 14, 1, 0, 0),
+        uni("var", -2.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yemek", -4.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("her", -2.4, 14, 1, 0, CasingRole::FLAG_STOPWORD),
+        uni("şey", -2.6, 14, 1, 0, 0),
+        uni("domates", -5.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yandım", -6.1, 14, 1, 0, 0),
+        uni("sızı", -6.2, 14, 1, 0, 0),
+        uni("hava", -3.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+    ];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // Sentence-initial TitleCase Tier-1 common+proper nouns MUST stay untouched (`edits.is_empty()`).
+    for sentence in ["Kitapta güzel şeyler var", "Ocakta yemek var"] {
+        let res = norm.normalize_detailed(sentence, NormalizeOptions::default());
+        assert_eq!(res.text, sentence);
+        assert!(
+            res.edits.is_empty(),
+            "TitleCase Tier-1 common noun must not get false apostrophe in {sentence:?}: {:?}",
+            res.edits
+        );
+    }
+
+    // ALL-CAPS common+proper homographs MUST stay untouched (`edits.is_empty()`).
+    for sentence in [
+        "DÜNYADA HER ŞEY",
+        "PAZARDA DOMATES",
+        "GÜNEŞTE YANDIM",
+        "AĞRIDA SIZI VAR",
+    ] {
+        let res = norm.normalize_detailed(sentence, NormalizeOptions::default());
+        assert_eq!(res.text, sentence);
+        assert!(
+            res.edits.is_empty(),
+            "ALL-CAPS homograph must not get false apostrophe in {sentence:?}: {:?}",
+            res.edits
+        );
+    }
+
+    // Verified explicitly TitleCase homographs MUST still restore apostrophes.
+    assert_eq!(norm.normalize("Ağrıda hava güzel"), "Ağrı'da hava güzel");
+    assert_eq!(norm.normalize("Aydında hava güzel"), "Aydın'da hava güzel");
+}
+
+#[test]
+fn fix_round_2_tier1_proper_nouns_protected_from_da_de_clitic_split() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Even if `da`/`de`/`neva` appear in S0 (and even with positive S1("neva","da")),
+    // valid Tier-1 proper nouns must NEVER be clitic-split into `"Neva da"` / `"Berlin de"`.
+    input.unigrams = vec![
+        uni("da", -1.9, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("de", -1.9, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("ki", -2.2, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("mı", -2.3, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("var", -2.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("neva", -6.0, 8, 7, 0, CasingRole::FLAG_ASCII_CLEAN),
+    ];
+    input.bigrams = vec![bi("neva", "da", 1.5), bi("var", "mı", 3.1)];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    let no_apos_opts = NormalizeOptions {
+        restore_apostrophe: false,
+        ..NormalizeOptions::default()
+    };
+
+    // Uninflected Tier-1 proper nouns ending in `da`: NEVER split into `"Neva da"` / `"NEVA DA"`.
+    for word in ["Nevada", "NEVADA"] {
+        let res_def = norm.normalize_detailed(word, NormalizeOptions::default());
+        assert_eq!(res_def.text, word);
+        assert!(
+            res_def.edits.is_empty(),
+            "unexpected edit on {word:?}: {:?}",
+            res_def.edits
+        );
+
+        let res_no_apos = norm.normalize_detailed(word, no_apos_opts);
+        assert_eq!(res_no_apos.text, word);
+        assert!(res_no_apos.edits.is_empty());
+    }
+
+    // Inflected Tier-1 proper nouns ending in `de`: NEVER split into `"Berlin de"` / `"BERLİN DE"`.
+    for word in ["Berlinde", "BERLİNDE"] {
+        let res_def = norm.normalize_detailed(word, NormalizeOptions::default());
+        assert!(
+            !res_def.text.contains(' '),
+            "Tier-1 proper noun {word:?} must never split under default opts, got {:?}",
+            res_def.text
+        );
+        assert!(
+            !res_def.edits.iter().any(|e| e.op == SpanOp::Split),
+            "Tier-1 proper noun {word:?} emitted Split: {:?}",
+            res_def.edits
+        );
+
+        let res_no_apos = norm.normalize_detailed(word, no_apos_opts);
+        assert_eq!(
+            res_no_apos.text, word,
+            "Tier-1 proper noun {word:?} with restore_apostrophe=false must stay intact"
+        );
+        assert!(res_no_apos.edits.is_empty());
+    }
+
+    // Round 1 fused `ki` and question-clitic splits MUST still work!
+    assert_eq!(norm.normalize("DEMEKKİ"), "DEMEK Kİ");
+    assert_eq!(norm.normalize("GELDİKİ"), "GELDİ Kİ");
+    assert_eq!(norm.normalize("varmı"), "var mı");
+}
