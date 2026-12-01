@@ -522,6 +522,7 @@ name = "kokek"
 version = "0.1.0"
 dependencies = [
  "kokek-core",
+ "kokek-norm",
 ]
 
 [[package]]
@@ -571,6 +572,7 @@ name = "kokek-train"
 version = "0.1.0"
 dependencies = [
  "kokek-core",
+ "kokek-norm",
 ]
 
 [[package]]

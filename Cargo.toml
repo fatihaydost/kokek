@@ -31,11 +31,13 @@ include = [
 default = []
 slim = ["kokek-core/slim"]
 ud = ["kokek-core/ud"]
-serde = ["kokek-core/serde"]
+norm = ["dep:kokek-norm"]
+serde = ["kokek-core/serde", "kokek-norm?/serde"]
 rayon = ["kokek-core/rayon"]
 
 [dependencies]
 kokek-core = { version = "0.1.0", path = "crates/kokek-core", default-features = false }
+kokek-norm = { version = "0.1.0", path = "crates/kokek-norm", optional = true }
 
 [[example]]
 name = "hiz"

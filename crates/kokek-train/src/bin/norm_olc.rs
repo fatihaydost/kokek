@@ -7,7 +7,8 @@
 //! - `--dump-tweets-input <out.txt> --gold <data.txt>`
 //! - `--score-preds <preds.txt> --gold <data.txt> [--label <name>] [--json <out.json>]`
 //! - `--eval-kokek-core --gold <data.txt> [--mode flexible|informal] [--dump-preds <out.txt>] [--json <out.json>]`
-//! - `--eval-kokek-norm` (reserved placeholder for Task 5/6 wiring against `kokek-norm`)
+//! - `--eval-kokek-norm --gold <data.txt> [--model <norm.kkn1>] [--task deasciify|normalize|both] [--dump-preds <prefix>] [--label <name>] [--json <out.json>]`
+//! - `--eval-kokek-norm-spell --typos <typos.tsv> [--model <norm.kkn1>] [--mode isolated|context|both] [--dump-preds <prefix>] [--label <name>] [--json <out.json>]`
 //! - `--gen-typos-4000 <out.tsv> [--trmor <path>] [--seed <u64>] [--per-cat <usize>]`
 //! - `--eval-kokek-core-spell --typos <typos.tsv> [--dump-preds <out.tsv>] [--json <out.json>]`
 //! - `--score-spell-preds <preds.tsv> --typos <typos.tsv> [--label <name>] [--json <out.json>]`
@@ -18,10 +19,12 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use kokek_core::lexicon::CompiledLexicon;
 use kokek_core::{AnalysisMode, Analyzer, CacheConfig};
+use kokek_norm::{NormalizationModel, Normalizer};
 
 const DEFAULT_TRMOR_LOCAL: &str = "veri/trmor/trmor2018.train";
 const DEFAULT_TYPO_SEED: u64 = 20_261_124;
@@ -521,7 +524,22 @@ fn tag_count_json(tc: TagCount) -> String {
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ThroughputStats {
+    tokens: usize,
+    wall_ms: f64,
+    tokens_per_sec: f64,
+}
+
 fn tweet_report_to_json(label: &str, report: &TweetReport) -> String {
+    tweet_report_to_json_with_perf(label, report, None)
+}
+
+fn tweet_report_to_json_with_perf(
+    label: &str,
+    report: &TweetReport,
+    perf: Option<ThroughputStats>,
+) -> String {
     let pure_deascii = report
         .pure_tags
         .get("OOV-ill_formed-deascii")
@@ -564,6 +582,11 @@ fn tweet_report_to_json(label: &str, report: &TweetReport) -> String {
         100.0 * report.one_minus_wer_ci()
     );
     let _ = writeln!(out, "  \"matched_sents\": {},", report.matched_sents);
+    if let Some(p) = perf {
+        let _ = writeln!(out, "  \"tokens\": {},", p.tokens);
+        let _ = writeln!(out, "  \"wall_ms\": {:.3},", p.wall_ms);
+        let _ = writeln!(out, "  \"tokens_per_sec\": {:.1},", p.tokens_per_sec);
+    }
     let _ = writeln!(out, "  \"headline\": {{");
     let _ = writeln!(
         out,
@@ -1424,8 +1447,13 @@ Commands:
   --eval-kokek-core --gold <data.txt> [--mode flexible|informal] [--dump-preds <out.txt>] [--json <out.json>]
       Evaluate kokek-core restore_diacritics baseline on #Turki$hTweets.
 
-  --eval-kokek-norm
-      Reserved placeholder for Task 5/6 kokek-norm evaluation wiring.
+  --eval-kokek-norm --gold <data.txt> [--model <norm.kkn1>] [--task deasciify|normalize|both] [--dump-preds <prefix>] [--label <name>] [--json <out.json>]
+      Evaluate kokek-norm Normalizer (deasciify and/or full Semi-Markov normalize) on #Turki$hTweets,
+      reporting locked §5.4 metrics plus wall ms and tok/s throughput.
+
+  --eval-kokek-norm-spell --typos <typos.tsv> [--model <norm.kkn1>] [--mode isolated|context|both] [--dump-preds <prefix>] [--label <name>] [--json <out.json>]
+      Benchmark kokek-norm Normalizer::suggest and/or suggest_in_context (CacheConfig::Disabled)
+      on the locked 4,000-typo TSV, reporting Top-1/Top-5 CI & CS + p50/p95/mean us.
 
   --gen-typos-4000 <out.tsv> [--trmor <trmor2018.train>] [--seed 20261124] [--per-cat 1000]
       Generate deterministic 4,000-typo TrMor2018 <DOC> (b%10==9) benchmark TSV.
@@ -1455,6 +1483,128 @@ fn write_text_file(path: &str, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|e| format!("failed to write {path}: {e}"))
 }
 
+fn load_normalizer<'a>(
+    analyzer: &'a Analyzer,
+    model_path: Option<&str>,
+) -> Result<Normalizer<'a>, String> {
+    match model_path {
+        Some(path) => {
+            let model = NormalizationModel::from_file(path)
+                .map_err(|e| format!("failed to load KKN1 model '{path}': {e}"))?;
+            Ok(Normalizer::with_model(analyzer, Arc::new(model)))
+        }
+        None => Ok(Normalizer::new(analyzer)),
+    }
+}
+
+fn eval_norm_tweet_task(
+    normalizer: &Normalizer<'_>,
+    rows: &[TweetRow],
+    is_normalize: bool,
+    label: &str,
+    dump_path: Option<&str>,
+) -> Result<(TweetReport, ThroughputStats, String), String> {
+    let total_tokens: usize = rows.iter().map(|r| r.pre.split_whitespace().count()).sum();
+    let t0 = Instant::now();
+    let preds: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            if is_normalize {
+                normalizer.normalize(&r.pre)
+            } else {
+                normalizer.deasciify(&r.pre)
+            }
+        })
+        .collect();
+    let elapsed_secs = t0.elapsed().as_secs_f64();
+    let wall_ms = elapsed_secs * 1e3;
+    let tokens_per_sec = (total_tokens as f64) / elapsed_secs.max(1e-9);
+    let perf = ThroughputStats {
+        tokens: total_tokens,
+        wall_ms,
+        tokens_per_sec,
+    };
+
+    if let Some(dp) = dump_path {
+        let mut buf = String::with_capacity(preds.len() * 64);
+        for p in &preds {
+            buf.push_str(p);
+            buf.push('\n');
+        }
+        write_text_file(dp, &buf)?;
+    }
+
+    let report = score_tweets(rows, &preds)?;
+    print_tweet_report(label, &report);
+    println!(
+        "  Throughput : {:10.1} tok/s ({} tokens in {:.2} ms)",
+        perf.tokens_per_sec, perf.tokens, perf.wall_ms
+    );
+    let json = tweet_report_to_json_with_perf(label, &report, Some(perf));
+    Ok((report, perf, json))
+}
+
+fn eval_norm_spell_mode(
+    normalizer: &Normalizer<'_>,
+    queries: &[TypoQuery],
+    use_context: bool,
+    label: &str,
+    dump_path: Option<&str>,
+) -> Result<String, String> {
+    let mut preds_map: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut cat_lats: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut all_lats: Vec<f64> = Vec::with_capacity(queries.len());
+    let mut pred_tsv = String::new();
+    if dump_path.is_some() {
+        pred_tsv.push_str("id\tcandidates\n");
+    }
+
+    let mut ctx_words: Vec<&str> = Vec::with_capacity(3);
+    for q in queries {
+        let t0 = Instant::now();
+        let res = if use_context {
+            ctx_words.clear();
+            if !q.left_ctx.is_empty() {
+                ctx_words.push(q.left_ctx.as_str());
+            }
+            let typo_idx = ctx_words.len();
+            ctx_words.push(q.typo.as_str());
+            if !q.right_ctx.is_empty() {
+                ctx_words.push(q.right_ctx.as_str());
+            }
+            normalizer.suggest_in_context(&ctx_words, typo_idx, 5)
+        } else {
+            normalizer.suggest(&q.typo, 5)
+        };
+        let us = t0.elapsed().as_secs_f64() * 1e6;
+        all_lats.push(us);
+        cat_lats.entry(q.category.clone()).or_default().push(us);
+        let cands: Vec<String> = res.into_iter().map(|s| s.word).collect();
+        if dump_path.is_some() {
+            let _ = writeln!(pred_tsv, "{}\t{}", q.id, cands.join("|"));
+        }
+        preds_map.insert(q.id, cands);
+    }
+
+    if let Some(dp) = dump_path {
+        write_text_file(dp, &pred_tsv)?;
+    }
+
+    let scores = score_spell_predictions(queries, &preds_map);
+    let lat_stats: BTreeMap<String, LatencyStats> = cat_lats
+        .iter()
+        .map(|(k, v)| (k.clone(), compute_latency_stats(v)))
+        .collect();
+    let overall_lat = compute_latency_stats(&all_lats);
+    print_spell_report(label, &scores, Some(&lat_stats), Some(overall_lat));
+    Ok(spell_report_to_json(
+        label,
+        &scores,
+        Some(&lat_stats),
+        Some(overall_lat),
+    ))
+}
+
 fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     if args.len() <= 1 || args.iter().any(|a| a == "-h" || a == "--help") {
         print_usage();
@@ -1465,6 +1615,7 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     let mut score_preds_path: Option<String> = None;
     let mut eval_kokek_core = false;
     let mut eval_kokek_norm = false;
+    let mut eval_kokek_norm_spell = false;
     let mut gen_typos_out: Option<String> = None;
     let mut eval_kokek_core_spell = false;
     let mut score_spell_preds_path: Option<String> = None;
@@ -1472,10 +1623,12 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     let mut gold_path: Option<String> = None;
     let mut typos_path: Option<String> = None;
     let mut trmor_path: Option<String> = None;
+    let mut model_path: Option<String> = None;
+    let mut task_str = "both".to_string();
     let mut json_out: Option<String> = None;
     let mut dump_preds_out: Option<String> = None;
     let mut label: Option<String> = None;
-    let mut mode_str = "flexible".to_string();
+    let mut mode_opt: Option<String> = None;
     let mut seed = DEFAULT_TYPO_SEED;
     let mut per_cat = DEFAULT_PER_CAT;
 
@@ -1488,6 +1641,7 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
             "--score-preds" => score_preds_path = Some(next_arg(args, &mut i, "--score-preds")?),
             "--eval-kokek-core" => eval_kokek_core = true,
             "--eval-kokek-norm" => eval_kokek_norm = true,
+            "--eval-kokek-norm-spell" => eval_kokek_norm_spell = true,
             "--gen-typos-4000" => gen_typos_out = Some(next_arg(args, &mut i, "--gen-typos-4000")?),
             "--eval-kokek-core-spell" => eval_kokek_core_spell = true,
             "--score-spell-preds" => {
@@ -1496,10 +1650,12 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
             "--gold" => gold_path = Some(next_arg(args, &mut i, "--gold")?),
             "--typos" => typos_path = Some(next_arg(args, &mut i, "--typos")?),
             "--trmor" => trmor_path = Some(next_arg(args, &mut i, "--trmor")?),
+            "--model" => model_path = Some(next_arg(args, &mut i, "--model")?),
+            "--task" => task_str = next_arg(args, &mut i, "--task")?,
             "--json" => json_out = Some(next_arg(args, &mut i, "--json")?),
             "--dump-preds" => dump_preds_out = Some(next_arg(args, &mut i, "--dump-preds")?),
             "--label" => label = Some(next_arg(args, &mut i, "--label")?),
-            "--mode" => mode_str = next_arg(args, &mut i, "--mode")?,
+            "--mode" => mode_opt = Some(next_arg(args, &mut i, "--mode")?),
             "--seed" => {
                 let raw = next_arg(args, &mut i, "--seed")?;
                 seed = raw
@@ -1518,11 +1674,159 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     }
 
     if eval_kokek_norm {
-        eprintln!(
-            "norm_olc: --eval-kokek-norm is reserved for Task 5/6 wiring against crates/kokek-norm. \
-             Use --score-preds <preds.txt> --gold <data.txt> or --eval-kokek-core in Task 4."
-        );
-        return Ok(ExitCode::from(2));
+        let gold = gold_path.ok_or("--eval-kokek-norm requires --gold <data.txt>")?;
+        let raw_gold = fs::read_to_string(&gold).map_err(|e| format!("cannot read {gold}: {e}"))?;
+        let rows = parse_turkishtweets_tsv(&raw_gold)?;
+        let analyzer = Analyzer::new();
+        let normalizer = load_normalizer(&analyzer, model_path.as_deref())?;
+        let base_lbl = label.unwrap_or_else(|| match model_path.as_deref() {
+            Some(p) => format!("kokek-norm ({p})"),
+            None => "kokek-norm (embedded)".to_string(),
+        });
+
+        match task_str.to_ascii_lowercase().as_str() {
+            "deasciify" => {
+                let lbl = format!("{base_lbl} [deasciify]");
+                let (_, _, json) = eval_norm_tweet_task(
+                    &normalizer,
+                    &rows,
+                    false,
+                    &lbl,
+                    dump_preds_out.as_deref(),
+                )?;
+                if let Some(jp) = json_out {
+                    write_text_file(&jp, &json)?;
+                }
+            }
+            "normalize" => {
+                let lbl = format!("{base_lbl} [normalize]");
+                let (_, _, json) = eval_norm_tweet_task(
+                    &normalizer,
+                    &rows,
+                    true,
+                    &lbl,
+                    dump_preds_out.as_deref(),
+                )?;
+                if let Some(jp) = json_out {
+                    write_text_file(&jp, &json)?;
+                }
+            }
+            "both" => {
+                let deasc_dump = dump_preds_out
+                    .as_deref()
+                    .map(|p| format!("{p}.deasciify.txt"));
+                let norm_dump = dump_preds_out
+                    .as_deref()
+                    .map(|p| format!("{p}.normalize.txt"));
+                let (_, _, deasc_json) = eval_norm_tweet_task(
+                    &normalizer,
+                    &rows,
+                    false,
+                    &format!("{base_lbl} [deasciify]"),
+                    deasc_dump.as_deref(),
+                )?;
+                let (_, _, norm_json) = eval_norm_tweet_task(
+                    &normalizer,
+                    &rows,
+                    true,
+                    &format!("{base_lbl} [normalize]"),
+                    norm_dump.as_deref(),
+                )?;
+                if let Some(jp) = json_out {
+                    let combined = format!(
+                        "{{\n  \"deasciify\": {},\n  \"normalize\": {}\n}}\n",
+                        deasc_json.trim_end(),
+                        norm_json.trim_end()
+                    );
+                    write_text_file(&jp, &combined)?;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "invalid --task '{other}' (expected deasciify|normalize|both)"
+                ));
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if eval_kokek_norm_spell {
+        let tp = typos_path.ok_or("--eval-kokek-norm-spell requires --typos <typos.tsv>")?;
+        let raw_typos = fs::read_to_string(&tp).map_err(|e| format!("cannot read {tp}: {e}"))?;
+        let queries = parse_typos_tsv(&raw_typos)?;
+        let analyzer = Analyzer::builder()
+            .cache(CacheConfig::Disabled)
+            .build()
+            .map_err(|e| format!("failed to build Analyzer: {e}"))?;
+        let normalizer = load_normalizer(&analyzer, model_path.as_deref())?;
+        let base_lbl = label.unwrap_or_else(|| match model_path.as_deref() {
+            Some(p) => format!("kokek-norm::spell ({p}, CacheConfig::Disabled)"),
+            None => "kokek-norm::spell (embedded, CacheConfig::Disabled)".to_string(),
+        });
+        let spell_mode = mode_opt.unwrap_or_else(|| "both".to_string());
+
+        match spell_mode.to_ascii_lowercase().as_str() {
+            "isolated" => {
+                let json = eval_norm_spell_mode(
+                    &normalizer,
+                    &queries,
+                    false,
+                    &format!("{base_lbl} [isolated]"),
+                    dump_preds_out.as_deref(),
+                )?;
+                if let Some(jp) = json_out {
+                    write_text_file(&jp, &json)?;
+                }
+            }
+            "context" => {
+                let json = eval_norm_spell_mode(
+                    &normalizer,
+                    &queries,
+                    true,
+                    &format!("{base_lbl} [context]"),
+                    dump_preds_out.as_deref(),
+                )?;
+                if let Some(jp) = json_out {
+                    write_text_file(&jp, &json)?;
+                }
+            }
+            "both" => {
+                let iso_dump = dump_preds_out
+                    .as_deref()
+                    .map(|p| format!("{p}.isolated.tsv"));
+                let ctx_dump = dump_preds_out
+                    .as_deref()
+                    .map(|p| format!("{p}.context.tsv"));
+                let iso_json = eval_norm_spell_mode(
+                    &normalizer,
+                    &queries,
+                    false,
+                    &format!("{base_lbl} [isolated]"),
+                    iso_dump.as_deref(),
+                )?;
+                let ctx_json = eval_norm_spell_mode(
+                    &normalizer,
+                    &queries,
+                    true,
+                    &format!("{base_lbl} [context]"),
+                    ctx_dump.as_deref(),
+                )?;
+                if let Some(jp) = json_out {
+                    let combined = format!(
+                        "{{\n  \"isolated\": {},\n  \"context\": {}\n}}\n",
+                        iso_json.trim_end(),
+                        ctx_json.trim_end()
+                    );
+                    write_text_file(&jp, &combined)?;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "invalid --mode '{other}' for --eval-kokek-norm-spell (expected isolated|context|both)"
+                ));
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
     }
 
     if let Some(out_path) = dump_tweets_input {
@@ -1568,6 +1872,7 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
         let gold = gold_path.ok_or("--eval-kokek-core requires --gold <data.txt>")?;
         let raw_gold = fs::read_to_string(&gold).map_err(|e| format!("cannot read {gold}: {e}"))?;
         let rows = parse_turkishtweets_tsv(&raw_gold)?;
+        let mode_str = mode_opt.unwrap_or_else(|| "flexible".to_string());
         let mode = match mode_str.to_ascii_lowercase().as_str() {
             "flexible" | "flex" => AnalysisMode::Flexible,
             "informal" => AnalysisMode::Informal,
@@ -1946,7 +2251,7 @@ mod tests {
     }
 
     #[test]
-    fn error_paths_and_eval_kokek_norm_placeholder() {
+    fn error_paths_and_eval_kokek_norm_arg_validation() {
         assert!(parse_turkishtweets_tsv("RAW\tPRE\tGOLD\tANN\nonly_two\tcols\n").is_err());
         let rows = vec![TweetRow {
             raw: "a".to_string(),
@@ -1955,9 +2260,18 @@ mod tests {
             ann: "IV".to_string(),
         }];
         assert!(score_tweets(&rows, &[]).is_err());
-        let code = run_cli(&["norm_olc".to_string(), "--eval-kokek-norm".to_string()])
-            .expect("placeholder returns ExitCode(2)");
-        assert_eq!(code, ExitCode::from(2));
+        assert!(
+            run_cli(&["norm_olc".to_string(), "--eval-kokek-norm".to_string()]).is_err(),
+            "--eval-kokek-norm without --gold must error"
+        );
+        assert!(
+            run_cli(&[
+                "norm_olc".to_string(),
+                "--eval-kokek-norm-spell".to_string()
+            ])
+            .is_err(),
+            "--eval-kokek-norm-spell without --typos must error"
+        );
         assert!(check_no_forbidden_corpus_tag("veri/IMST-test.conllu").is_err());
         assert!(check_no_forbidden_corpus_tag("veri/İMST-test.conllu").is_err());
         assert!(check_no_forbidden_corpus_tag("TURKİSHTWEETS/data.txt").is_err());

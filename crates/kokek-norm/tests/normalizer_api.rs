@@ -1,0 +1,658 @@
+//! Integration tests for Task 5 (`kokek-norm`):
+//! Semi-Markov `SpanNormalizer`, LM + context-ranked `SpellChecker`, public `Normalizer` facade,
+//! Review Focus #1/#2/#3/#5 invariants, and `kokek_norm::tr` Turkish compatibility aliases.
+
+use std::sync::Arc;
+
+use kokek_compiler::kkn1::{BigramInput, Kkn1BuildInput, UnigramInput, build_kkn1_bytes};
+use kokek_core::Analyzer;
+use kokek_norm::kkn1::{
+    CHAR_SCHEMA_HASH, CHAR_TRANSITION_COUNT, CasingRole, DEASC_SCHEMA_HASH, NORM_SCHEMA_HASH,
+    NormalizationModel,
+};
+use kokek_norm::tr::{
+    AralikDuzenlemesi, AralikIslemi, Normallestirici, NormallestiriciTrExt, NormallestirilmisCumle,
+    NormallestirmeAyarlari, NormallestirmeModeli, SapkaPolitikasi, TurkcelestirmeAyarlari,
+    YazimOnerisi,
+};
+use kokek_norm::{
+    CircumflexPolicy, DeasciifyOptions, NormalizeOptions, NormalizedSentence, Normalizer, SpanEdit,
+    SpanOp, SpellSuggestion,
+};
+
+fn base_kkn1_input() -> Kkn1BuildInput {
+    Kkn1BuildInput {
+        flags: 0,
+        char_schema_hash: CHAR_SCHEMA_HASH,
+        deasc_schema_hash: DEASC_SCHEMA_HASH,
+        norm_schema_hash: NORM_SCHEMA_HASH,
+        uni_logp_min: -12.0,
+        uni_logp_max: 0.0,
+        bi_missing_penalty: -1.5,
+        unigrams: Vec::new(),
+        bigrams: Vec::new(),
+        char_transitions: [0.0; CHAR_TRANSITION_COUNT],
+        char_weights: Vec::new(),
+        foreign_keep: Vec::new(),
+        brands: Vec::new(),
+        deasc_dense: Vec::new(),
+        deasc_sparse: Vec::new(),
+        consonant_skeletons: Vec::new(),
+        splits: Vec::new(),
+        merges: Vec::new(),
+        norm_dense: Vec::new(),
+        norm_sparse: Vec::new(),
+    }
+}
+
+fn compile_model(input: &Kkn1BuildInput) -> Arc<NormalizationModel> {
+    let bytes = match build_kkn1_bytes(input) {
+        Ok(b) => b,
+        Err(err) => panic!("build_kkn1_bytes failed: {err}"),
+    };
+    match NormalizationModel::from_vec(bytes) {
+        Ok(m) => Arc::new(m),
+        Err(err) => panic!("NormalizationModel::from_vec failed: {err}"),
+    }
+}
+
+fn uni(word: &str, logp: f32, lower: u8, title: u8, upper: u8, flags: u16) -> UnigramInput {
+    UnigramInput {
+        word: word.to_owned(),
+        logp,
+        casing_role: CasingRole::new(lower, title, upper, flags).raw(),
+    }
+}
+
+fn bi(prev: &str, curr: &str, lift: f32) -> BigramInput {
+    BigramInput {
+        prev: prev.to_owned(),
+        curr: curr.to_owned(),
+        lift,
+    }
+}
+
+fn rich_test_model() -> Arc<NormalizationModel> {
+    let mut input = base_kkn1_input();
+    input.unigrams = vec![
+        uni("iyi", -2.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("akşamlar", -4.1, 13, 2, 0, 0),
+        uni("ismail", -5.2, 1, 13, 1, CasingRole::FLAG_APOSTROPHE_PROPER),
+        uni(
+            "ümraniye",
+            -5.5,
+            1,
+            13,
+            1,
+            CasingRole::FLAG_APOSTROPHE_PROPER,
+        ),
+        uni("ankara", -4.0, 1, 13, 1, CasingRole::FLAG_APOSTROPHE_PROPER),
+        uni("türkçe", -4.3, 2, 13, 1, 0),
+        uni("ingilizce", -4.6, 2, 13, 1, 0),
+        uni(
+            "almanya",
+            -4.5,
+            1,
+            13,
+            1,
+            CasingRole::FLAG_APOSTROPHE_PROPER,
+        ),
+        uni("evde", -4.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ev", -3.4, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("de", -1.9, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("kaldım", -4.4, 14, 1, 0, 0),
+        uni("tabii", -4.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ki", -2.2, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("kaşır", -6.2, 14, 1, 0, 0),
+        uni("mısın", -3.8, 14, 1, 0, 0),
+        uni("geliyor", -3.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("musun", -4.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("var", -2.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("mı", -2.3, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("her", -2.4, 14, 1, 0, CasingRole::FLAG_STOPWORD),
+        uni("bir", -1.5, 14, 1, 0, CasingRole::FLAG_STOPWORD),
+        uni("şey", -2.6, 14, 1, 0, 0),
+        uni("yardım", -4.1, 14, 1, 0, 0),
+        uni("sever", -4.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yardımsever", -5.0, 14, 1, 0, 0),
+        uni("karşımda", -5.0, 14, 1, 0, 0),
+        uni("karışımda", -9.2, 14, 1, 0, 0),
+        uni("biraz", -3.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("kitap", -3.4, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("katip", -8.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("hitap", -7.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("çok", -2.2, 14, 1, 0, CasingRole::FLAG_STOPWORD),
+        uni("geliyorum", -4.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("kâr", -4.8, 14, 1, 0, 0),
+        uni("kar", -4.6, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("etti", -3.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yağdı", -4.9, 14, 1, 0, 0),
+        uni("barbie", -5.8, 6, 7, 1, CasingRole::FLAG_FOREIGN_KEEP),
+        uni("okudum", -4.3, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("resmi", -4.1, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ettim", -3.7, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("halbuki", -4.9, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+    ];
+    input.bigrams = vec![
+        bi("iyi", "akşamlar", 3.2),
+        bi("tabii", "ki", 3.3),
+        bi("evde", "kaldım", 2.8),
+        bi("kaşır", "mısın", 2.4),
+        bi("geliyor", "musun", 2.9),
+        bi("var", "mı", 3.1),
+        bi("her", "şey", 2.8),
+        bi("bir", "şey", 2.7),
+        bi("kitap", "okudum", 3.1),
+        bi("hitap", "ettim", 3.5),
+        bi("çok", "kâr", 3.2),
+        bi("kâr", "etti", 3.4),
+        bi("kar", "yağdı", 3.2),
+    ];
+    input.foreign_keep = vec!["barbie".to_owned(), "download".to_owned()];
+    input.brands = vec![
+        ("openai".to_owned(), "OpenAI".to_owned()),
+        ("tbmm".to_owned(), "TBMM".to_owned()),
+        ("github".to_owned(), "GitHub".to_owned()),
+    ];
+    input.consonant_skeletons = vec![
+        (
+            "krsmd".to_owned(),
+            vec!["karşımda".to_owned(), "karışımda".to_owned()],
+        ),
+        ("brz".to_owned(), vec!["biraz".to_owned()]),
+    ];
+    input.splits = vec![
+        ("tabiki".to_owned(), "tabii ki".to_owned()),
+        ("herşey".to_owned(), "her şey".to_owned()),
+        ("birşey".to_owned(), "bir şey".to_owned()),
+        // Identity S6 entry (like Task 2 bootstrap fixture) must NEVER emit SpanOp::Split.
+        ("halbuki".to_owned(), "halbuki".to_owned()),
+    ];
+    input.merges = vec![(
+        "yardım".to_owned(),
+        "sever".to_owned(),
+        "yardımsever".to_owned(),
+    )];
+    compile_model(&input)
+}
+
+fn manual_splice(input: &str, edits: &[SpanEdit]) -> String {
+    let mut out = String::with_capacity(input.len() + 32);
+    let mut cursor = 0usize;
+    for e in edits {
+        assert!(
+            input.is_char_boundary(e.source_start),
+            "source_start {} not char boundary",
+            e.source_start
+        );
+        assert!(
+            input.is_char_boundary(e.source_end),
+            "source_end {} not char boundary",
+            e.source_end
+        );
+        assert!(e.source_start < e.source_end, "empty span edit: {e:?}");
+        assert!(
+            cursor <= e.source_start,
+            "edits not strictly ascending/non-overlapping: cursor={cursor}, edit={e:?}"
+        );
+        assert_eq!(
+            &input[e.source_start..e.source_end],
+            e.source.as_str(),
+            "edit.source disagrees with input byte slice"
+        );
+        assert_ne!(
+            e.source, e.target,
+            "identity edit must never be emitted: {e:?}"
+        );
+        out.push_str(&input[cursor..e.source_start]);
+        out.push_str(&e.target);
+        cursor = e.source_end;
+    }
+    out.push_str(&input[cursor..]);
+    out
+}
+
+#[test]
+fn review_focus_1_casing_proper_nouns_brands_and_tdk_no_apostrophe() {
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // Sentence-initial common word stays lowercase; proper noun gets TitleCase.
+    let res = norm.normalize_detailed("iyi aksamlar ismail", NormalizeOptions::default());
+    assert_eq!(res.text, "iyi akşamlar İsmail");
+    assert_eq!(manual_splice("iyi aksamlar ismail", &res.edits), res.text);
+    assert_eq!(res.edits.len(), 2);
+    assert_eq!(res.edits[0].op, SpanOp::Deascii);
+    assert_eq!(res.edits[1].op, SpanOp::ProperCasing);
+
+    // Proper-noun inflection takes apostrophe when not NoQuote / not derivational.
+    let umr = norm.normalize_detailed("umraniyede", NormalizeOptions::default());
+    assert_eq!(umr.text, "Ümraniye'de");
+    assert_eq!(umr.edits.len(), 1);
+    assert_eq!(umr.edits[0].op, SpanOp::Apostrophe);
+    assert_eq!(norm.normalize("ankaradan"), "Ankara'dan");
+
+    // TDK No-Apostrophe Rule: language names (-ca/-ce/-ça/-çe) and derivational suffixes (-lı).
+    assert_eq!(norm.normalize("turkcede"), "Türkçede");
+    assert_eq!(norm.normalize("turkcenin"), "Türkçenin");
+    assert_eq!(norm.normalize("ingilizceden"), "İngilizceden");
+    assert_eq!(norm.normalize("ankarali"), "Ankaralı");
+    assert_eq!(norm.normalize("almanyali"), "Almanyalı");
+
+    // Canonical brands & acronyms via S3, foreign-keep preserved verbatim.
+    let brand_res = norm.normalize_detailed("openai ve tbmm", NormalizeOptions::default());
+    assert_eq!(brand_res.text, "OpenAI ve TBMM");
+    assert_eq!(brand_res.edits[0].op, SpanOp::ProperCasing);
+    assert_eq!(brand_res.edits[1].op, SpanOp::ProperCasing);
+    assert_eq!(norm.normalize("barbie"), "barbie");
+
+    // Option toggle: disabling restore_casing & restore_apostrophe keeps lowercase.
+    let no_case_opts = NormalizeOptions {
+        restore_casing: false,
+        restore_apostrophe: false,
+        ..NormalizeOptions::default()
+    };
+    assert_eq!(norm.normalize_with("openai", no_case_opts), "openai");
+
+    // Circumflex policies through Normalizer::normalize_with: Preserve, Restore, Strip.
+    let restore_opts = NormalizeOptions {
+        circumflex: CircumflexPolicy::Restore,
+        ..NormalizeOptions::default()
+    };
+    let strip_opts = NormalizeOptions {
+        circumflex: CircumflexPolicy::Strip,
+        ..NormalizeOptions::default()
+    };
+    assert_eq!(norm.normalize("kağıt"), "kağıt");
+    assert_eq!(norm.normalize_with("kağıt", restore_opts), "kâğıt");
+    assert_eq!(norm.normalize_with("kagit", restore_opts), "kâğıt");
+    assert_eq!(norm.normalize_with("kâğıt", strip_opts), "kağıt");
+}
+
+#[test]
+fn review_focus_2_semi_markov_splits_merges_and_locative_protection() {
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // 1->2 S6 split.
+    let tabiki = norm.normalize_detailed("tabiki", NormalizeOptions::default());
+    assert_eq!(tabiki.text, "tabii ki");
+    assert_eq!(tabiki.edits.len(), 1);
+    assert_eq!(tabiki.edits[0].op, SpanOp::Split);
+
+    // 1->2 productive question-clitic splits.
+    let kasir = norm.normalize_detailed("kaşırmısın", NormalizeOptions::default());
+    assert_eq!(kasir.text, "kaşır mısın");
+    assert_eq!(kasir.edits.len(), 1);
+    assert_eq!(kasir.edits[0].op, SpanOp::Split);
+    assert_eq!(norm.normalize("geliyormusun"), "geliyor musun");
+    assert_eq!(norm.normalize("varmı"), "var mı");
+
+    // 1->2 colloquial split via informal_rewrites / S6.
+    assert_eq!(norm.normalize("herşey"), "her şey");
+    assert_eq!(norm.normalize("birşey"), "bir şey");
+
+    // 2->1 merge.
+    let merge = norm.normalize_detailed("yardım sever", NormalizeOptions::default());
+    assert_eq!(merge.text, "yardımsever");
+    assert_eq!(merge.edits.len(), 1);
+    assert_eq!(merge.edits[0].op, SpanOp::Merge);
+
+    // Valid locative MUST NOT be split (`edits.is_empty()`).
+    let loc = norm.normalize_detailed("evde kaldım", NormalizeOptions::default());
+    assert_eq!(loc.text, "evde kaldım");
+    assert!(
+        loc.edits.is_empty(),
+        "valid locative must emit zero edits, got: {:?}",
+        loc.edits
+    );
+
+    // Identity S6 entry MUST NOT emit spurious SpanOp::Split.
+    let id_s6 = norm.normalize_detailed("halbuki", NormalizeOptions::default());
+    assert_eq!(id_s6.text, "halbuki");
+    assert!(id_s6.edits.is_empty());
+
+    // Multi-word merges MUST NOT cross protected spans, punctuation, or newlines.
+    assert_eq!(norm.normalize("yardım :D sever"), "yardım :D sever");
+    assert_eq!(norm.normalize("yardım, sever"), "yardım, sever");
+    assert_eq!(norm.normalize("yardım\nsever"), "yardım\nsever");
+}
+
+#[test]
+fn review_focus_3_consonant_skeleton_informal_and_typo_recovery() {
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // S5 vowel-drop consonant skeletons.
+    let krsmd = norm.normalize_detailed("karşmda", NormalizeOptions::default());
+    assert_eq!(krsmd.text, "karşımda");
+    assert_eq!(krsmd.edits.len(), 1);
+    assert_eq!(krsmd.edits[0].op, SpanOp::Shorthand);
+
+    let brz = norm.normalize_detailed("braz", NormalizeOptions::default());
+    assert_eq!(brz.text, "biraz");
+    assert_eq!(brz.edits.len(), 1);
+    assert_eq!(brz.edits[0].op, SpanOp::Shorthand);
+
+    // Informal elongation & spoken verb contraction.
+    let elong = norm.normalize_detailed("çooook", NormalizeOptions::default());
+    assert_eq!(elong.text, "çok");
+    assert_eq!(elong.edits[0].op, SpanOp::Elongation);
+
+    let verb = norm.normalize_detailed("geliyom", NormalizeOptions::default());
+    assert_eq!(verb.text, "geliyorum");
+    assert_eq!(verb.edits[0].op, SpanOp::InformalVerb);
+
+    // OOV typo correction.
+    let typo = norm.normalize_detailed("ktiap okudum", NormalizeOptions::default());
+    assert_eq!(typo.text, "kitap okudum");
+    assert_eq!(typo.edits.len(), 1);
+    assert_eq!(typo.edits[0].op, SpanOp::Typo);
+
+    // Always-on vulgar suppression.
+    assert_ne!(norm.normalize("got"), "göt");
+}
+
+#[test]
+fn review_focus_5_splice_equivalence_invariant_multibyte_mixed_ops() {
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    let samples = [
+        "iyi aksamlar ismail  :D\ntabiki umraniyede yardım sever karşmda #turkce https://a.tr/iyi",
+        "turkcede openai ve tbmm braz kaşırmısın ;p @user",
+        "evde kaldım!  çooook geliyom  ktiap",
+        "   \t\n  ",
+        "",
+    ];
+
+    for input in samples {
+        let res: NormalizedSentence = norm.normalize_detailed(input, NormalizeOptions::default());
+        let spliced = manual_splice(input, &res.edits);
+        assert_eq!(
+            spliced, res.text,
+            "splice-equivalence violated for input: {input:?}\nedits: {:?}",
+            res.edits
+        );
+        assert_eq!(
+            res.edits.is_empty(),
+            res.text == input,
+            "edits.is_empty() must hold iff text is unchanged for input: {input:?}"
+        );
+    }
+
+    // Explicitly verify multi-op sentence produced all expected rewrites + preserved exact whitespace/protected spans.
+    let complex =
+        "iyi aksamlar ismail  :D\ntabiki umraniyede yardım sever karşmda #turkce https://a.tr/iyi";
+    let res = norm.normalize_detailed(complex, NormalizeOptions::default());
+    assert_eq!(
+        res.text,
+        "iyi akşamlar İsmail  :D\ntabii ki Ümraniye'de yardımsever karşımda #turkce https://a.tr/iyi"
+    );
+    let ops: Vec<SpanOp> = res.edits.iter().map(|e| e.op).collect();
+    assert!(ops.contains(&SpanOp::Deascii), "missing Deascii in {ops:?}");
+    assert!(
+        ops.contains(&SpanOp::ProperCasing),
+        "missing ProperCasing in {ops:?}"
+    );
+    assert!(ops.contains(&SpanOp::Split), "missing Split in {ops:?}");
+    assert!(
+        ops.contains(&SpanOp::Apostrophe),
+        "missing Apostrophe in {ops:?}"
+    );
+    assert!(ops.contains(&SpanOp::Merge), "missing Merge in {ops:?}");
+    assert!(
+        ops.contains(&SpanOp::Shorthand),
+        "missing Shorthand in {ops:?}"
+    );
+}
+
+#[test]
+fn spellchecker_check_suggest_context_ranking_and_vulgar_filter() {
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let norm = Normalizer::with_model(&analyzer, model);
+
+    // check_spelling
+    assert!(norm.check_spelling("kitap"));
+    assert!(norm.check_spelling("Ümraniye'de"));
+    assert!(norm.check_spelling("Türkçede"));
+    assert!(norm.check_spelling("barbie"));
+    assert!(!norm.check_spelling("ktiap"));
+    assert!(!norm.check_spelling(""));
+    assert!(!norm.check_spelling("   "));
+
+    // Isolated suggest ranks higher-frequency candidate first (kitap >> katip).
+    let suggs: Vec<SpellSuggestion> = norm.suggest("ktiap", 5);
+    assert!(!suggs.is_empty());
+    assert_eq!(suggs[0].word, "kitap");
+    assert!(suggs.len() <= 5);
+    for pair in suggs.windows(2) {
+        assert!(
+            pair[0].score >= pair[1].score,
+            "suggestions must be sorted by descending score: {suggs:?}"
+        );
+    }
+
+    // S5 consonant-skeleton suggestion for vowel-drop typo.
+    let skel_suggs = norm.suggest("karşmda", 5);
+    assert!(
+        skel_suggs.first().is_some_and(|s| s.word == "karşımda"),
+        "expected 'karşımda' #1 for 'karşmda', got: {skel_suggs:?}"
+    );
+
+    // Context-ranked suggest flips ranking when S1 bigram lift strongly supports another candidate.
+    // "kitap" has much higher unigram than "hitap", but "hitap ettim" has strong S1 lift (+3.5).
+    let ctx_kitap = norm.suggest_in_context(&["kitap", "okudum"], 0, 5);
+    assert_eq!(ctx_kitap[0].word, "kitap");
+
+    let ctx_hitap = norm.suggest_in_context(&["litap", "ettim"], 0, 5);
+    let ctx_kitap_typo = norm.suggest_in_context(&["litap", "okudum"], 0, 5);
+    assert_eq!(
+        ctx_kitap_typo.first().map(|s| s.word.as_str()),
+        Some("kitap"),
+        "expected 'kitap' before 'okudum', got: {ctx_kitap_typo:?}"
+    );
+    assert_eq!(
+        ctx_hitap.first().map(|s| s.word.as_str()),
+        Some("hitap"),
+        "expected 'hitap' before 'ettim' via S1 right-bigram lift, got: {ctx_hitap:?}"
+    );
+    // Real-word ASCII homograph (`aksam+lar`) repaired in context via S0 + S1 ("iyi akşamlar").
+    assert_eq!(
+        norm.suggest_in_context(&["iyi", "aksamlar"], 1, 3)
+            .first()
+            .map(|s| s.word.as_str()),
+        Some("akşamlar")
+    );
+
+    // Always-on Vulgar suppression in suggest & suggest_in_context.
+    for typo in ["got", "bko", "sık"] {
+        let out = norm.suggest(typo, 10);
+        for s in &out {
+            if s.word != typo {
+                assert!(
+                    !matches!(s.word.as_str(), "göt" | "bok" | "sik"),
+                    "vulgar suggestion {:?} leaked for {:?}",
+                    s.word,
+                    typo
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn turkish_aliases_match_english_api() {
+    fn assert_clone_send_sync<T: Clone + Send + Sync>() {}
+    assert_clone_send_sync::<Normalizer<'_>>();
+
+    let analyzer = Analyzer::new();
+    let model = rich_test_model();
+    let en = Normalizer::with_model(&analyzer, Arc::clone(&model));
+    let tr_norm: Normallestirici<'_> = Normallestirici::with_model(&analyzer, model);
+    let _model_ref: &NormallestirmeModeli = tr_norm.model();
+
+    let deasc_opts = DeasciifyOptions {
+        circumflex: CircumflexPolicy::Preserve,
+        ..DeasciifyOptions::default()
+    };
+    let tr_deasc_opts: TurkcelestirmeAyarlari = TurkcelestirmeAyarlari {
+        circumflex: SapkaPolitikasi::Preserve,
+        ..TurkcelestirmeAyarlari::default()
+    };
+    assert_eq!(
+        en.deasciify_with("iyi aksamlar", deasc_opts),
+        tr_norm.turkcelestir_ayarli("iyi aksamlar", tr_deasc_opts)
+    );
+    assert_eq!(
+        en.deasciify("iyi aksamlar"),
+        tr_norm.turkcelestir("iyi aksamlar")
+    );
+
+    let norm_opts = NormalizeOptions::default();
+    let tr_norm_opts: NormallestirmeAyarlari = NormallestirmeAyarlari::default();
+    let en_det = en.normalize_detailed("tabiki evde kaldım", norm_opts);
+    let tr_det: NormallestirilmisCumle =
+        tr_norm.normallestir_detayli("tabiki evde kaldım", tr_norm_opts);
+    assert_eq!(en_det, tr_det);
+    let first_edit: &AralikDuzenlemesi = &tr_det.edits[0];
+    let first_op: AralikIslemi = first_edit.op;
+    assert_eq!(first_op, SpanOp::Split);
+    assert_eq!(
+        en.normalize("tabiki evde kaldım"),
+        tr_norm.normallestir("tabiki evde kaldım")
+    );
+    assert_eq!(
+        en.normalize_with("tabiki", norm_opts),
+        tr_norm.normallestir_ayarli("tabiki", tr_norm_opts)
+    );
+
+    assert_eq!(en.check_spelling("kitap"), tr_norm.yazim_dogru_mu("kitap"));
+    let en_suggs = en.suggest("ktiap", 3);
+    let tr_suggs: Vec<YazimOnerisi> = tr_norm.oner("ktiap", 3);
+    assert_eq!(en_suggs, tr_suggs);
+    assert_eq!(
+        en.suggest_in_context(&["ktiap", "okudum"], 0, 3),
+        tr_norm.baglamda_oner(&["ktiap", "okudum"], 0, 3)
+    );
+}
+
+#[cfg(feature = "embedded-model")]
+#[test]
+fn embedded_normalizer_attaches_and_normalizes_cleanly() {
+    let analyzer = Analyzer::new();
+    let norm = Normalizer::new(&analyzer);
+    let tr_norm = Normallestirici::new(&analyzer);
+
+    assert_eq!(norm.deasciify("iyi aksamlar"), "iyi akşamlar");
+    assert_eq!(norm.normalize("tabiki evde kaldım"), "tabii ki evde kaldım");
+    assert_eq!(norm.normalize("halbuki"), "halbuki");
+    assert!(
+        norm.normalize_detailed("halbuki", NormalizeOptions::default())
+            .edits
+            .is_empty(),
+        "bootstrap S6 identity entry 'halbuki' must emit zero edits"
+    );
+    assert_eq!(
+        tr_norm.normallestir("yardım sever"),
+        norm.normalize("yardım sever")
+    );
+    assert_eq!(norm.normalize("yardım sever"), "yardımsever");
+    assert_eq!(norm.normalize("yardım sever openai"), "yardımsever OpenAI");
+    assert_eq!(
+        norm.normalize("karşmda braz kaşırmısın"),
+        "karşımda biraz kaşır mısın"
+    );
+    assert!(norm.check_spelling("kitap"));
+    assert_eq!(
+        norm.suggest("ktiap", 3).first().map(|s| s.word.as_str()),
+        Some("kitap")
+    );
+    assert_eq!(
+        norm.suggest("gunaydin", 3).first().map(|s| s.word.as_str()),
+        Some("günaydın")
+    );
+}
+
+#[cfg(feature = "train-hooks")]
+#[test]
+fn train_hooks_s7_feature_extractors_and_bootstrap_guard_zero_skew() {
+    use kokek_norm::kkn1::FLAG_BOOTSTRAP;
+    use kokek_norm::span_norm::{
+        NORM_DENSE_DIM, build_sentence_lattice, consonant_skeleton, extract_norm_dense_features,
+        extract_norm_sparse_features,
+    };
+
+    assert_eq!(consonant_skeleton("karşmda"), "krsmd");
+    assert_eq!(consonant_skeleton("karşımda"), "krsmd");
+    assert_eq!(consonant_skeleton("braz"), "brz");
+    assert_eq!(consonant_skeleton("İstanbul"), "istnbl");
+
+    let analyzer = Analyzer::new();
+    let opts = NormalizeOptions::default();
+
+    // Base model with both "ev de" (positive S1 lift) and "evde" valid.
+    let mut base_in = base_kkn1_input();
+    base_in.unigrams = vec![
+        uni("evde", -4.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ev", -3.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("de", -2.0, 15, 0, 0, CasingRole::FLAG_STOPWORD),
+        uni("güzel", -3.5, 14, 1, 0, 0),
+    ];
+    base_in.bigrams = vec![bi("ev", "de", 1.8), bi("de", "güzel", 2.0)];
+    let base_model = compile_model(&base_in);
+
+    // Without trained S7 weights, valid locative "evde" stays intact.
+    let norm_base = Normalizer::with_model(&analyzer, Arc::clone(&base_model));
+    assert_eq!(norm_base.normalize("evde güzel"), "evde güzel");
+
+    // Extract exact lattice + S7 sparse features for the split arc "ev de" at next1="güzel".
+    let lattice = build_sentence_lattice(&analyzer, &base_model, &["evde", "güzel"], &opts);
+    assert_eq!(lattice.len(), 2);
+    let Some(split_arc) = lattice[0].iter().find(|a| a.target == "ev de") else {
+        panic!("competing split arc 'ev de' must exist when S1('ev','de') > 0");
+    };
+    let dense_vec = extract_norm_dense_features(&base_model, "", "", "güzel", split_arc, true);
+    assert_eq!(dense_vec.len(), NORM_DENSE_DIM);
+    assert!(
+        dense_vec[20] > 0.0,
+        "split_valid_src_penalty must be active"
+    );
+
+    let mut sparse_hashes = Vec::new();
+    extract_norm_sparse_features("", "", "güzel", split_arc, &mut sparse_hashes);
+    assert!(!sparse_hashes.is_empty());
+
+    // Build a trained (non-bootstrap) model with NORM_DENSE_DIM weights + sparse boost on split_arc.
+    let mut trained_in = base_in.clone();
+    trained_in.flags = 0;
+    trained_in.norm_dense = vec![0.0; NORM_DENSE_DIM];
+    let mut unique_hashes = sparse_hashes.clone();
+    unique_hashes.sort_unstable();
+    unique_hashes.dedup();
+    trained_in.norm_sparse = unique_hashes.iter().map(|&h| (h, 4.0f32)).collect();
+    let trained_model = compile_model(&trained_in);
+
+    let norm_trained = Normalizer::with_model(&analyzer, trained_model);
+    assert_eq!(
+        norm_trained.normalize("evde güzel"),
+        "ev de güzel",
+        "trained non-bootstrap S7 sparse/dense weights must drive Semi-Markov decoding with zero skew"
+    );
+
+    // Setting FLAG_BOOTSTRAP on the exact same weights must cleanly bypass S7 and fall back to defaults.
+    let mut boot_in = trained_in;
+    boot_in.flags = FLAG_BOOTSTRAP;
+    let boot_model = compile_model(&boot_in);
+    let norm_boot = Normalizer::with_model(&analyzer, boot_model);
+    assert_eq!(
+        norm_boot.normalize("evde güzel"),
+        "evde güzel",
+        "FLAG_BOOTSTRAP must ignore synthetic S7 weights and use calibrated defaults"
+    );
+}

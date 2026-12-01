@@ -9,10 +9,11 @@ publish = false
 [features]
 default = []
 ud = ["kokek-core/ud"]
-train = ["ud", "kokek-core/train-hooks"]
+train = ["ud", "kokek-core/train-hooks", "dep:kokek-norm", "kokek-norm/train-hooks"]
 
 [dependencies]
 kokek-core = { path = "../kokek-core", default-features = false }
+kokek-norm = { path = "../kokek-norm", optional = true }
 
 [[bin]]
 name = "egit"

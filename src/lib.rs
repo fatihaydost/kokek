@@ -6,6 +6,11 @@
 
 pub use kokek_core::*;
 
+/// Turkish text normalization, contextual deasciification, and LM-ranked spellchecking
+/// (re-exported from [`kokek_norm`] behind the opt-in `norm` Cargo feature).
+#[cfg(feature = "norm")]
+pub use kokek_norm as norm;
+
 // Deprecated root-level Turkish compatibility aliases (use `kokek::*` English API or `kokek::tr::*`).
 
 #[deprecated(
@@ -65,3 +70,33 @@ pub use kokek_core::phonology as ses;
 
 #[deprecated(since = "0.3.0", note = "use `kokek::lexicon` or `kokek::tr::sozluk`")]
 pub use kokek_core::lexicon as sozluk;
+
+#[cfg(all(test, feature = "norm"))]
+mod norm_facade_tests {
+    use crate::Analyzer;
+    use crate::norm::tr::{Normallestirici, NormallestiriciTrExt};
+    use crate::norm::{NormalizeOptions, Normalizer, SpanOp};
+
+    #[test]
+    fn root_kokek_norm_reexport_and_tr_aliases_match() {
+        let analyzer = Analyzer::new();
+        let en = Normalizer::new(&analyzer);
+        let tr = Normallestirici::new(&analyzer);
+
+        assert_eq!(en.deasciify("iyi aksamlar"), "iyi akşamlar");
+        assert_eq!(tr.turkcelestir("iyi aksamlar"), "iyi akşamlar");
+
+        let detailed = en.normalize_detailed("tabiki evde kaldım", NormalizeOptions::default());
+        assert_eq!(detailed.text, "tabii ki evde kaldım");
+        assert_eq!(detailed.edits.len(), 1);
+        assert_eq!(detailed.edits[0].op, SpanOp::Split);
+        assert_eq!(tr.normallestir("tabiki evde kaldım"), detailed.text);
+
+        assert!(en.check_spelling("kitap"));
+        assert!(!en.check_spelling("ktiap"));
+        assert_eq!(
+            en.suggest("ktiap", 3).first().map(|s| s.word.as_str()),
+            Some("kitap")
+        );
+    }
+}
