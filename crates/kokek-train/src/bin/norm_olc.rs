@@ -1616,6 +1616,8 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
     let mut eval_kokek_core = false;
     let mut eval_kokek_norm = false;
     let mut eval_kokek_norm_spell = false;
+    let mut eval_trmor_clean = false;
+    let mut bench_cold = false;
     let mut gen_typos_out: Option<String> = None;
     let mut eval_kokek_core_spell = false;
     let mut score_spell_preds_path: Option<String> = None;
@@ -1642,6 +1644,8 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
             "--eval-kokek-core" => eval_kokek_core = true,
             "--eval-kokek-norm" => eval_kokek_norm = true,
             "--eval-kokek-norm-spell" => eval_kokek_norm_spell = true,
+            "--eval-trmor-clean" => eval_trmor_clean = true,
+            "--bench-cold" => bench_cold = true,
             "--gen-typos-4000" => gen_typos_out = Some(next_arg(args, &mut i, "--gen-typos-4000")?),
             "--eval-kokek-core-spell" => eval_kokek_core_spell = true,
             "--score-spell-preds" => {
@@ -1671,6 +1675,149 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
         i += 1;
+    }
+
+    if eval_trmor_clean {
+        let tp = trmor_path.unwrap_or_else(|| DEFAULT_TRMOR_LOCAL.to_string());
+        let raw_trmor = fs::read_to_string(&tp).map_err(|e| format!("cannot read {tp}: {e}"))?;
+        let mut sents: Vec<String> = Vec::new();
+        let mut cur: Vec<String> = Vec::new();
+        let mut doc_count = 0usize;
+        let mut active_doc = 0usize;
+        let flush = |cur: &mut Vec<String>, active_doc: usize, sents: &mut Vec<String>| {
+            if active_doc % 10 == 9 && !cur.is_empty() {
+                sents.push(cur.join(" "));
+            }
+            cur.clear();
+        };
+        for raw_line in raw_trmor.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.starts_with("<CORPUS") || line.starts_with("<DOC") {
+                check_no_forbidden_corpus_tag(line)?;
+                flush(&mut cur, active_doc, &mut sents);
+                if line.starts_with("<DOC") {
+                    active_doc = doc_count;
+                    doc_count += 1;
+                }
+                continue;
+            }
+            if line.starts_with("<S") || line.starts_with("</S>") || line.starts_with("</DOC>") {
+                flush(&mut cur, active_doc, &mut sents);
+                continue;
+            }
+            if line.starts_with('<') || line.trim().is_empty() || active_doc % 10 != 9 {
+                continue;
+            }
+            if let Some(surface) = line.split('\t').next()
+                && !surface.is_empty()
+            {
+                cur.push(surface.to_string());
+            }
+        }
+        flush(&mut cur, active_doc, &mut sents);
+
+        let analyzer = Analyzer::new();
+        let normalizer = load_normalizer(&analyzer, model_path.as_deref())?;
+        let total_tokens: usize = sents.iter().map(|s| s.split_whitespace().count()).sum();
+        let t0 = Instant::now();
+        let preds: Vec<String> = sents.iter().map(|s| normalizer.normalize(s)).collect();
+        let elapsed_secs = t0.elapsed().as_secs_f64();
+        let tps = (total_tokens as f64) / elapsed_secs.max(1e-9);
+
+        let mut tok_ok = 0usize;
+        let mut tok_tot = 0usize;
+        let mut sent_ok = 0usize;
+        for (gold, pred) in sents.iter().zip(preds.iter()) {
+            let g_toks: Vec<&str> = gold.split_whitespace().collect();
+            let p_toks: Vec<&str> = pred.split_whitespace().collect();
+            tok_tot += g_toks.len();
+            if g_toks == p_toks {
+                sent_ok += 1;
+                tok_ok += g_toks.len();
+            } else {
+                let edits = word_levenshtein(&g_toks, &p_toks);
+                tok_ok += g_toks.len().saturating_sub(edits);
+            }
+        }
+        let tok_pct = 100.0 * (tok_ok as f64) / (tok_tot.max(1) as f64);
+        let sent_pct = 100.0 * (sent_ok as f64) / (sents.len().max(1) as f64);
+        println!(
+            "=== TrMor2018 Locked Clean Formal Preservation (b%10==9, N={} sents) ===",
+            sents.len()
+        );
+        println!(
+            "  Token Preservation : {:6.2}% ({}/{})",
+            tok_pct, tok_ok, tok_tot
+        );
+        println!(
+            "  Sent Exact         : {:6.2}% ({}/{})",
+            sent_pct,
+            sent_ok,
+            sents.len()
+        );
+        println!(
+            "  Throughput         : {:10.1} tok/s ({} tokens in {:.2} ms)",
+            tps,
+            total_tokens,
+            elapsed_secs * 1e3
+        );
+        if let Some(jp) = json_out {
+            let json = format!(
+                "{{\n  \"sentences\": {},\n  \"tokens\": {},\n  \"tokens_preserved\": {},\n  \"token_preservation_pct\": {:.4},\n  \"sent_exact\": {},\n  \"sent_exact_pct\": {:.4},\n  \"wall_ms\": {:.3},\n  \"tokens_per_sec\": {:.2}\n}}\n",
+                sents.len(),
+                tok_tot,
+                tok_ok,
+                tok_pct,
+                sent_ok,
+                sent_pct,
+                elapsed_secs * 1e3,
+                tps,
+            );
+            write_text_file(&jp, &json)?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if bench_cold {
+        let gold = gold_path.ok_or("--bench-cold requires --gold <data.txt>")?;
+        let raw_gold = fs::read_to_string(&gold).map_err(|e| format!("cannot read {gold}: {e}"))?;
+        let rows = parse_turkishtweets_tsv(&raw_gold)?;
+        let total_tokens: usize = rows.iter().map(|r| r.pre.split_whitespace().count()).sum();
+
+        let t_ana = Instant::now();
+        let analyzer = Analyzer::new();
+        let ana_ms = t_ana.elapsed().as_secs_f64() * 1e3;
+
+        let t_norm_init = Instant::now();
+        let normalizer = load_normalizer(&analyzer, model_path.as_deref())?;
+        let norm_init_ms = t_norm_init.elapsed().as_secs_f64() * 1e3;
+
+        let t_deasc = Instant::now();
+        let mut deasc_bytes = 0usize;
+        for r in &rows {
+            deasc_bytes += normalizer.deasciify(&r.pre).len();
+        }
+        let deasc_secs = t_deasc.elapsed().as_secs_f64();
+
+        let t_norm = Instant::now();
+        let mut norm_bytes = 0usize;
+        for r in &rows {
+            norm_bytes += normalizer.normalize(&r.pre).len();
+        }
+        let norm_secs = t_norm.elapsed().as_secs_f64();
+
+        println!(
+            "COLD_BENCH analyzer_init_ms={:.3} normalizer_init_ms={:.3} tokens={} deasc_ms={:.2} deasc_tps={:.1} norm_ms={:.2} norm_tps={:.1} sink={}",
+            ana_ms,
+            norm_init_ms,
+            total_tokens,
+            deasc_secs * 1e3,
+            (total_tokens as f64) / deasc_secs.max(1e-9),
+            norm_secs * 1e3,
+            (total_tokens as f64) / norm_secs.max(1e-9),
+            deasc_bytes ^ norm_bytes,
+        );
+        return Ok(ExitCode::SUCCESS);
     }
 
     if eval_kokek_norm {

@@ -728,6 +728,61 @@ struct SurfaceMorphInfo {
     head_pos_tag: u8,
 }
 
+/// Single-pass `Strict` analysis returning `None` when `word` is vulgar-only (avoiding redundant
+/// double `Strict` analyses across `S5`, `S6`, informal rewrites, and OOV typo checks).
+fn inspect_strict_non_vulgar(analyzer: &Analyzer, word: &str) -> Option<SurfaceMorphInfo> {
+    let analyses = analyzer.analyze_with_mode(word, AnalysisMode::Strict);
+    let mut has_vulgar = false;
+    let mut info = SurfaceMorphInfo {
+        min_morphemes: u8::MAX,
+        ..SurfaceMorphInfo::default()
+    };
+    for a in &analyses {
+        if analyzer.is_vulgar_analysis(a) {
+            has_vulgar = true;
+            continue;
+        }
+        info.is_strict_valid = true;
+        let is_common = !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation);
+        let is_proper = a.pos == Pos::ProperNoun;
+        info.has_common_pos |= is_common;
+        info.has_proper_pos |= is_proper;
+        if is_proper && !info.verified_proper {
+            info.verified_proper = analyzer
+                .proper_headword(&a.root)
+                .is_some_and(|h| h.verified);
+        }
+        let mlen = a.morphemes.len().min(u8::MAX as usize) as u8;
+        if mlen < info.min_morphemes || (mlen == info.min_morphemes && is_common) {
+            info.min_morphemes = mlen;
+            info.head_root.clone_from(&a.root);
+            info.head_pos_tag = pos_to_tag(a.pos);
+        }
+    }
+    if has_vulgar && !info.has_common_pos {
+        return None;
+    }
+    Some(info)
+}
+
+#[inline]
+fn is_mixed_case_token(s: &str) -> bool {
+    let mut has_upper = false;
+    let mut has_lower = false;
+    let mut upper_after_first = false;
+    for (idx, c) in s.chars().enumerate() {
+        if c.is_uppercase() {
+            has_upper = true;
+            if idx > 0 {
+                upper_after_first = true;
+            }
+        } else if c.is_lowercase() {
+            has_lower = true;
+        }
+    }
+    has_upper && has_lower && upper_after_first
+}
+
 fn inspect_strict_surface(analyzer: &Analyzer, word: &str) -> SurfaceMorphInfo {
     let analyses = analyzer.analyze_with_mode(word, AnalysisMode::Strict);
     let mut info = SurfaceMorphInfo {
@@ -1028,6 +1083,13 @@ fn add_proper_noun_arcs(
         //    `Dünya`, `Pazar`), ONLY explicit TitleCase (`orig_is_title`) is a proper-noun casing
         //    cue — ALL-CAPS (`DÜNYADA`, `PAZARDA`, `AĞRIDA`) is treated like lowercase.
         let is_tdk_lang = is_tdk_no_quote_proper_root(&a.root);
+        let orig_lower = kucult(orig_surface);
+        let surface_overwhelmingly_lower = model
+            .unigram(&orig_lower)
+            .is_some_and(|(_, role)| role.lower_bucket() > role.title_bucket().saturating_add(3));
+        if has_any_common_pos && surface_overwhelmingly_lower && !orig_is_title && !is_tdk_lang {
+            continue;
+        }
         let s0_favors_title = model.unigram(&a.root).is_some_and(|(_, role)| {
             role.title_bucket() >= role.lower_bucket().saturating_add(3)
                 || role.is_apostrophe_proper()
@@ -1302,7 +1364,11 @@ fn add_clitic_split_arcs(
             let left_raw = &tok_text[..tok_text.len() - suffix_bytes];
             let right_raw = &tok_text[tok_text.len() - suffix_bytes..];
             let right_lo = kucult(right_raw);
-            if let Some(left_surf) = resolve_split_left(analyzer, model, left_raw)
+            let skip_fast = src_blocks_da_de_split
+                && !has_ascii_ambiguous_letter(left_raw)
+                && model.bigram_lift(&kucult(left_raw), &right_lo) <= 0.0;
+            if !skip_fast
+                && let Some(left_surf) = resolve_split_left(analyzer, model, left_raw)
                 && harmonized_da_de(&left_surf) == Some(right_lo.as_str())
                 && (!src_blocks_da_de_split || has_common_pos_surface(analyzer, &left_surf))
             {
@@ -1438,6 +1504,8 @@ fn add_merge_arcs(
 
     // 2. KKL2-verified compound merge (`concat` must be a single non-proper common lexeme whose
     //    root is strictly longer than `l0_best`, preventing false stem+suffix merges like "ev de").
+    //    Check `model.unigram(&concat)` FIRST (O(1) radix lookup) to skip 99%+ of non-compounds
+    //    without paying for two `Strict` morphological analyses on every adjacent word pair.
     let l0_chars = l0_best.chars().count();
     let l1_chars = l1_best.chars().count();
     let is_clitic_or_case = matches!(
@@ -1446,14 +1514,14 @@ fn add_merge_arcs(
     );
     if l0_chars >= 2 && l1_chars >= 2 && !is_clitic_or_case {
         let concat = format!("{l0_best}{l1_best}");
-        if !is_vulgar_only_surface(analyzer, &concat) {
+        if model.unigram(&concat).is_some() {
             let strict = analyzer.analyze_with_mode(&concat, AnalysisMode::Strict);
             let is_true_compound = strict.iter().any(|a| {
                 !analyzer.is_vulgar_analysis(a)
                     && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
                     && a.root.chars().count() > l0_chars
             });
-            if is_true_compound && model.unigram(&concat).is_some() {
+            if is_true_compound {
                 let target = apply_case_like(t0.text, &concat);
                 let info = inspect_strict_surface(analyzer, &target);
                 let mut arc = make_arc(i, i + 2, &src2, target, Some(SpanOp::Merge), info, true);
@@ -1476,7 +1544,8 @@ fn add_merge_arcs(
                 .map_or(l2_raw.as_str(), String::as_str);
             if l0_chars >= 2 && l1_chars >= 2 && !l2_best.is_empty() {
                 let concat3 = format!("{l0_best}{l1_best}{l2_best}");
-                if !is_vulgar_only_surface(analyzer, &concat3) {
+                let uni_ok = model.header().unigram_count == 0 || model.unigram(&concat3).is_some();
+                if uni_ok {
                     let strict3 = analyzer.analyze_with_mode(&concat3, AnalysisMode::Strict);
                     let is_true_compound3 = strict3.iter().any(|a| {
                         !analyzer.is_vulgar_analysis(a)
@@ -1507,7 +1576,7 @@ fn add_merge_arcs(
 
 /// Returns `true` when `ascii_katla(source)` is a subsequence of `ascii_katla(target)` whose
 /// only omitted characters are ASCII vowels (`a, e, i, o, u`), indicating a pure vowel-drop match.
-fn is_pure_vowel_drop(source: &str, target: &str) -> bool {
+pub(crate) fn is_pure_vowel_drop(source: &str, target: &str) -> bool {
     let s = ascii_katla(source);
     let t = ascii_katla(target);
     if t.len() <= s.len() {
@@ -1815,8 +1884,13 @@ fn build_segment_lattice_inner(
             push_or_merge_arc(&mut arcs, arc);
         }
 
-        // Proper-noun casing & apostrophe restoration (both direct Strict and Flexible parses).
-        if opts.restore_casing || opts.restore_apostrophe {
+        // Proper-noun casing & apostrophe restoration (skip redundant `Flexible` re-analysis on
+        // pure common-POS tokens that have zero ProperNoun candidates and aren't eligible for
+        // lowercase acronym expansion).
+        let may_have_proper_or_abbrev = arcs[0].has_proper_pos
+            || non_id_deasc.iter().any(|c| c.has_proper_pos)
+            || (!has_any_common_pos && is_all_lowercase(tok.text));
+        if (opts.restore_casing || opts.restore_apostrophe) && may_have_proper_or_abbrev {
             let proper_analyses = if has_ascii_ambiguous_letter(tok.text) {
                 analyzer.analyze_with_mode(tok.text, AnalysisMode::Flexible)
             } else {
@@ -1843,9 +1917,11 @@ fn build_segment_lattice_inner(
             // ALL-CAPS acronym fallback from S0 (`upper_bucket > title_bucket && upper_bucket > lower_bucket`)
             // or pure `Pos::Abbreviation` when not listed in S3 brands.
             if opts.restore_casing && is_all_lowercase(tok.text) && !any_common_all {
-                let is_pure_abbrev = proper_analyses
-                    .iter()
-                    .any(|a| !analyzer.is_vulgar_analysis(a) && a.pos == Pos::Abbreviation);
+                let is_pure_abbrev = proper_analyses.iter().any(|a| {
+                    !analyzer.is_vulgar_analysis(a)
+                        && a.pos == Pos::Abbreviation
+                        && a.morphemes.is_empty()
+                });
                 let s0_prefers_upper = model.unigram(&tok_lower).is_some_and(|(_, role)| {
                     role.upper_bucket() > role.lower_bucket()
                         && role.upper_bucket() > role.title_bucket()
@@ -2012,11 +2088,14 @@ fn build_segment_lattice_inner(
         }
 
         // `S5` Consonant-Skeleton vowel-drop recovery (`karşmda` → `karşımda`, `braz` → `biraz`).
-        // Gated on `opts.expand_informal && tok_chars >= 3` and NOT already clean common-POS IV.
+        // Gated on `opts.expand_informal && tok_chars >= 3` and NOT already `Strict`-valid (which
+        // protects verified proper nouns like `TÜRK` from mapping to `TEORİK`), nor apostrophe-
+        // inflected or mid-sentence TitleCase proper names (`Tom'un`, `Georgiana`).
         let tok_chars = tok.text.chars().count();
-        let is_clean_common_iv = src_is_strict_valid && arcs[0].has_common_pos;
+        let skip_s5_proper =
+            tok.text.contains(['\'', '’']) || (starts_uppercase(tok.text) && i > 0);
         let mut has_pure_vowel_drop_s5 = false;
-        if opts.expand_informal && tok_chars >= 3 && !is_clean_common_iv {
+        if opts.expand_informal && tok_chars >= 3 && !src_is_strict_valid && !skip_s5_proper {
             let skel = consonant_skeleton_inner(tok.text);
             if skel.len() >= 2 {
                 for cand_lo in model.consonant_skeleton_candidates(&skel) {
@@ -2058,24 +2137,42 @@ fn build_segment_lattice_inner(
             }
         }
 
-        // OOV-gated `analyzer.suggest(tok, 6)` typo recovery (strictly skipped on valid/deasciifiable
-        // or directly split/informal/pure-vowel-drop-S5 words to preserve >= 15k tok/s throughput!).
+        // OOV-gated `analyzer.suggest(tok, 6)` typo recovery (strictly skipped on valid/deasciifiable,
+        // directly split/informal/pure-vowel-drop-S5 words, long concatenated tokens, ALL-CAPS short
+        // acronyms, foreign-letter `q/w/x` words, CamelCase identifiers, or high-frequency `S0`
+        // neologisms/proper nouns to prevent false corruptions and preserve >= 15k tok/s throughput).
         let has_verified_strict = src_is_strict_valid
             && (arcs[0].has_common_pos
                 || (arcs[0].has_proper_pos
                     && (arcs[0].verified_proper || starts_uppercase(tok.text))));
+        let skip_suggest_shape = tok_chars > 18
+            || tok.text.bytes().any(|b| b.is_ascii_digit())
+            || (tok_chars <= 6 && is_all_uppercase(tok.text) && !has_any_turkish_letter(tok.text))
+            || tok_ascii.bytes().any(|b| matches!(b, b'q' | b'w' | b'x'))
+            || is_mixed_case_token(tok.text)
+            || (starts_uppercase(tok.text) && (i > 0 || tok.text.contains(['\'', '’'])))
+            || {
+                let hdr = model.header();
+                let span = (hdr.uni_logp_max - hdr.uni_logp_min).max(1.0);
+                model
+                    .unigram(&tok_lower)
+                    .is_some_and(|(lp, _)| ((lp - hdr.uni_logp_min) / span) >= 0.15)
+            };
         if opts.fix_typos
             && !has_verified_strict
             && !has_any_morph_deasc
             && !has_direct_split_or_informal
             && !has_pure_vowel_drop_s5
+            && !skip_suggest_shape
             && tok_chars >= 3
         {
             for s in analyzer.suggest(tok.text, MAX_TYPO_ARCS) {
-                if s.word == tok.text || is_vulgar_only_surface(analyzer, &s.word) {
+                if s.word == tok.text {
                     continue;
                 }
-                let info = inspect_strict_surface(analyzer, &s.word);
+                let Some(info) = inspect_strict_non_vulgar(analyzer, &s.word) else {
+                    continue;
+                };
                 if !info.is_strict_valid {
                     continue;
                 }
@@ -2308,7 +2405,7 @@ pub(crate) fn compute_norm_dense_features(
             || (arc.has_proper_pos && src_upper && !unverified_fused_clitic));
 
     let proper_casing_bonus = if arc.is_canonical_brand {
-        1.0
+        2.0
     } else if arc.has_proper_pos && tgt_upper && (!arc.has_common_pos || is_tdk_proper_root) {
         if arc.verified_proper || s0_favors_title || is_tdk_proper_root {
             1.0
@@ -2468,20 +2565,15 @@ impl SparseKeyBuf {
     }
 }
 
-/// Core zero-allocation `S7` sparse feature emitter shared verbatim by inference and training.
-pub(crate) fn for_each_norm_sparse_feature(
+/// Emits the 7 left-context-independent `S7` sparse features (hoisted once per lattice arc in
+/// [`decode_segment`] and combined verbatim with [`for_each_norm_sparse_dynamic`] in
+/// [`extract_norm_sparse_features`], guaranteeing zero train/serve skew).
+fn for_each_norm_sparse_static(
     source_lower: &str,
-    prev2_lower: &str,
-    prev1_lower: &str,
     next1_lower: &str,
     arc: &LatticeArc,
     mut emit: impl FnMut(u64),
 ) {
-    let p1 = if prev1_lower.is_empty() {
-        "<s>"
-    } else {
-        prev1_lower
-    };
     let n1 = if next1_lower.is_empty() {
         "</s>"
     } else {
@@ -2506,16 +2598,70 @@ pub(crate) fn for_each_norm_sparse_feature(
     k.push_field(source_lower);
     emit(k.finish());
 
-    // 3. Left word + target first word.
-    let mut k = SparseKeyBuf::new(b"NS:p1t");
-    k.push_field(p1);
-    k.push_field(first_lo);
-    emit(k.finish());
-
     // 4. Target last word + right lookahead word.
     let mut k = SparseKeyBuf::new(b"NS:tn1");
     k.push_field(last_lo);
     k.push_field(n1);
+    emit(k.finish());
+
+    // 8. Root + right lookahead.
+    if !arc.head_root.is_empty() {
+        let mut k = SparseKeyBuf::new(b"NS:rn1");
+        k.push_field(&arc.head_root);
+        k.push_field(n1);
+        emit(k.finish());
+    }
+
+    // 10. POS tag + right lookahead.
+    if arc.head_pos_tag != 0 {
+        let mut k = SparseKeyBuf::new(b"NS:pos_n1");
+        k.push_u8(arc.head_pos_tag);
+        k.push_field(n1);
+        emit(k.finish());
+    }
+
+    // 12. SpanOp + right lookahead.
+    let mut k = SparseKeyBuf::new(b"NS:op_n1");
+    k.push_u8(op_code);
+    k.push_field(n1);
+    emit(k.finish());
+
+    // 13. Internal split pair bias for `1→2`/`1→3` splits.
+    if arc.target_lowers.len() >= 2 {
+        let mut k = SparseKeyBuf::new(b"NS:int");
+        k.push_field(&arc.target_lowers[0]);
+        k.push_field(&arc.target_lowers[1]);
+        emit(k.finish());
+    }
+}
+
+/// Emits the 6 left-context-dependent (`prev2`, `prev1`) `S7` sparse features shared verbatim by
+/// [`decode_segment`] and [`extract_norm_sparse_features`].
+#[inline]
+fn for_each_norm_sparse_dynamic(
+    prev2_lower: &str,
+    prev1_lower: &str,
+    next1_lower: &str,
+    arc: &LatticeArc,
+    mut emit: impl FnMut(u64),
+) {
+    let p1 = if prev1_lower.is_empty() {
+        "<s>"
+    } else {
+        prev1_lower
+    };
+    let n1 = if next1_lower.is_empty() {
+        "</s>"
+    } else {
+        next1_lower
+    };
+    let first_lo = arc.target_lowers.first().map_or("", String::as_str);
+    let op_code = arc.op.map_or(0u8, SpanOp::code);
+
+    // 3. Left word + target first word.
+    let mut k = SparseKeyBuf::new(b"NS:p1t");
+    k.push_field(p1);
+    k.push_field(first_lo);
     emit(k.finish());
 
     // 5. Contextual trigram window (prev1, target_first, next1).
@@ -2533,56 +2679,33 @@ pub(crate) fn for_each_norm_sparse_feature(
         emit(k.finish());
     }
 
-    // 7-8. Root-level left/right contextual generalizations.
+    // 7. Root + left word.
     if !arc.head_root.is_empty() {
         let mut k = SparseKeyBuf::new(b"NS:p1r");
         k.push_field(p1);
         k.push_field(&arc.head_root);
         emit(k.finish());
-
-        let mut k = SparseKeyBuf::new(b"NS:rn1");
-        k.push_field(&arc.head_root);
-        k.push_field(n1);
-        emit(k.finish());
     }
 
-    // 9-10. POS tag with immediate left/right words.
+    // 9. POS tag + left word.
     if arc.head_pos_tag != 0 {
         let mut k = SparseKeyBuf::new(b"NS:pos_p1");
         k.push_field(p1);
         k.push_u8(arc.head_pos_tag);
         emit(k.finish());
-
-        let mut k = SparseKeyBuf::new(b"NS:pos_n1");
-        k.push_u8(arc.head_pos_tag);
-        k.push_field(n1);
-        emit(k.finish());
     }
 
-    // 11-12. SpanOp conditioned on left/right context words.
+    // 11. SpanOp + left word.
     let mut k = SparseKeyBuf::new(b"NS:op_p1");
     k.push_u8(op_code);
     k.push_field(p1);
     emit(k.finish());
-
-    let mut k = SparseKeyBuf::new(b"NS:op_n1");
-    k.push_u8(op_code);
-    k.push_field(n1);
-    emit(k.finish());
-
-    // 13. Internal split pair bias for `1→2`/`1→3` splits.
-    if arc.target_lowers.len() >= 2 {
-        let mut k = SparseKeyBuf::new(b"NS:int");
-        k.push_field(&arc.target_lowers[0]);
-        k.push_field(&arc.target_lowers[1]);
-        emit(k.finish());
-    }
 }
 
 /// Training hook (`train-hooks`): extracts all `S7` sparse contextual feature hashes for scoring
 /// `arc` at `(prev2_lower, prev1_lower, next1_lower)`, appending hashes to `out`.
 ///
-/// Shares the exact same internal emitter as [`normalize_detailed`], guaranteeing zero train/serve
+/// Shares the exact same internal emitters as [`normalize_detailed`], guaranteeing zero train/serve
 /// skew.
 ///
 /// # Context Contract (Zero Train/Serve Skew)
@@ -2601,14 +2724,8 @@ pub fn extract_norm_sparse_features(
     out: &mut Vec<u64>,
 ) {
     let source_lower = kucult(&arc.source);
-    for_each_norm_sparse_feature(
-        &source_lower,
-        prev2_lower,
-        prev1_lower,
-        next1_lower,
-        arc,
-        |h| out.push(h),
-    );
+    for_each_norm_sparse_static(&source_lower, next1_lower, arc, |h| out.push(h));
+    for_each_norm_sparse_dynamic(prev2_lower, prev1_lower, next1_lower, arc, |h| out.push(h));
 }
 
 #[inline]
@@ -2621,46 +2738,6 @@ fn active_norm_weights(model: &NormalizationModel) -> (&[f32], bool) {
     } else {
         (&DEFAULT_NORM_DENSE, false)
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn score_lattice_arc(
-    model: &NormalizationModel,
-    dense_weights: &[f32],
-    use_sparse: bool,
-    source_lower: &str,
-    prev2_lower: &str,
-    prev1_lower: &str,
-    next1_lower: &str,
-    arc: &LatticeArc,
-    sent_has_diacritics: bool,
-) -> f32 {
-    let dense = compute_norm_dense_features(
-        model,
-        prev2_lower,
-        prev1_lower,
-        next1_lower,
-        arc,
-        sent_has_diacritics,
-    );
-    let mut score = 0.0f32;
-    for (w, f) in dense_weights.iter().zip(dense.iter()) {
-        score += w * f;
-    }
-    if use_sparse {
-        for_each_norm_sparse_feature(
-            source_lower,
-            prev2_lower,
-            prev1_lower,
-            next1_lower,
-            arc,
-            |h| {
-                score += model.norm_sparse(h);
-            },
-        );
-    }
-    score
 }
 
 #[derive(Clone)]
@@ -2758,46 +2835,100 @@ fn decode_segment(
         states[pos].truncate(BEAM_WIDTH);
 
         let is_protected = seg_tokens[pos].class == TokenClass::Protected;
-        let cur_beam = states[pos].clone();
+        let (left_states, right_states) = states.split_at_mut(pos + 1);
+        let cur_beam = &left_states[pos];
 
         for (a_idx, arc) in lattice[pos].iter().enumerate() {
             let end_pos = arc.src_end;
             if end_pos <= pos || end_pos > n {
                 continue;
             }
+            let dest_states = &mut right_states[end_pos - (pos + 1)];
+            if is_protected {
+                for (h_idx, hyp) in cur_beam.iter().enumerate() {
+                    let total = hyp.score;
+                    if let Some(existing) = dest_states
+                        .iter_mut()
+                        .find(|e| e.prev1 == hyp.prev1 && e.prev2 == hyp.prev2)
+                    {
+                        if total > existing.score {
+                            existing.score = total;
+                            existing.back_pos = pos;
+                            existing.back_hyp = h_idx;
+                            existing.arc_idx = a_idx;
+                        }
+                    } else {
+                        dest_states.push(SemiHyp {
+                            score: total,
+                            prev2: hyp.prev2.clone(),
+                            prev1: hyp.prev1.clone(),
+                            back_pos: pos,
+                            back_hyp: h_idx,
+                            arc_idx: a_idx,
+                        });
+                    }
+                }
+                continue;
+            }
+
             let next1_lower = next_word_at
                 .get(end_pos)
                 .copied()
                 .flatten()
                 .and_then(|wi| raw_word_lowers.get(wi))
                 .map_or("", String::as_str);
-            let source_lower = if arc.src_end == pos + 1 {
-                raw_word_lowers[pos].clone()
+            let source_lower_owned: String;
+            let source_lower: &str = if arc.src_end == pos + 1 {
+                &raw_word_lowers[pos]
             } else {
-                kucult(&arc.source)
+                source_lower_owned = kucult(&arc.source);
+                &source_lower_owned
             };
 
+            // Hoist all left-context-independent dense (22/24) + sparse (7/13) scores ONCE per arc.
+            let base_dense =
+                compute_norm_dense_features(model, "", "", next1_lower, arc, sent_has_diacritics);
+            let w2 = dense_weights.get(2).copied().unwrap_or(0.0);
+            let w3 = dense_weights.get(3).copied().unwrap_or(0.0);
+            let mut static_score = 0.0f32;
+            for (k, (&w, &f)) in dense_weights.iter().zip(base_dense.iter()).enumerate() {
+                if k != 2 && k != 3 {
+                    static_score += w * f;
+                }
+            }
+            if use_sparse {
+                for_each_norm_sparse_static(source_lower, next1_lower, arc, |h| {
+                    static_score += model.norm_sparse(h);
+                });
+            }
+            let first_lo = arc.target_lowers.first().map_or("", String::as_str);
+
             for (h_idx, hyp) in cur_beam.iter().enumerate() {
-                let (step_score, new_prev2, new_prev1) = if is_protected {
-                    (0.0f32, hyp.prev2.clone(), hyp.prev1.clone())
+                let bi_left = if first_lo.is_empty() {
+                    0.0
                 } else {
-                    let s = score_lattice_arc(
-                        model,
-                        dense_weights,
-                        use_sparse,
-                        &source_lower,
-                        &hyp.prev2,
-                        &hyp.prev1,
-                        next1_lower,
-                        arc,
-                        sent_has_diacritics,
-                    );
-                    let (np2, np1) = advance_context(&hyp.prev1, &arc.target_lowers);
-                    (s, np2, np1)
+                    let prev1_key = if hyp.prev1.is_empty() {
+                        "<s>"
+                    } else {
+                        hyp.prev1.as_str()
+                    };
+                    model.bigram_lift(prev1_key, first_lo)
                 };
+                let bi_prev2 = if hyp.prev2.is_empty() || first_lo.is_empty() {
+                    0.0
+                } else {
+                    model.bigram_lift(&hyp.prev2, first_lo)
+                };
+                let mut step_score = static_score + w2 * bi_left + w3 * bi_prev2;
+                if use_sparse {
+                    for_each_norm_sparse_dynamic(&hyp.prev2, &hyp.prev1, next1_lower, arc, |h| {
+                        step_score += model.norm_sparse(h);
+                    });
+                }
+                let (new_prev2, new_prev1) = advance_context(&hyp.prev1, &arc.target_lowers);
                 let total = hyp.score + step_score;
 
-                if let Some(existing) = states[end_pos]
+                if let Some(existing) = dest_states
                     .iter_mut()
                     .find(|e| e.prev1 == new_prev1 && e.prev2 == new_prev2)
                 {
@@ -2808,7 +2939,7 @@ fn decode_segment(
                         existing.arc_idx = a_idx;
                     }
                 } else {
-                    states[end_pos].push(SemiHyp {
+                    dest_states.push(SemiHyp {
                         score: total,
                         prev2: new_prev2,
                         prev1: new_prev1,

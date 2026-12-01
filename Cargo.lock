@@ -571,6 +571,7 @@ dependencies = [
 name = "kokek-train"
 version = "0.1.0"
 dependencies = [
+ "kokek-compiler",
  "kokek-core",
  "kokek-norm",
 ]

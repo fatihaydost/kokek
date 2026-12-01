@@ -263,6 +263,36 @@ fn count_char_edits(a: &str, b: &str) -> u8 {
 }
 
 #[inline]
+fn fold_circumflex_char(c: char) -> char {
+    match c {
+        'â' => 'a',
+        'Â' => 'A',
+        'î' => 'i',
+        'Î' => 'İ',
+        'û' => 'u',
+        'Û' => 'U',
+        other => other,
+    }
+}
+
+#[inline]
+fn eq_ignoring_circumflex(a: &str, b: &str) -> bool {
+    let mut ia = a.chars().map(fold_circumflex_char);
+    let mut ib = b.chars().map(fold_circumflex_char);
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => {
+                if ca != cb {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+#[inline]
 fn circumflex_differs(a: &str, b: &str) -> bool {
     if !has_circumflex(a) && !has_circumflex(b) {
         return false;
@@ -617,8 +647,8 @@ pub(crate) fn compute_dense_features(
     };
 
     let input_has_tr = has_explicit_turkish_diacritic(surface);
-    let preserves_tr_diacritics = input_has_tr
-        && (cand.is_identity || strip_circumflex(&cand.surface) == strip_circumflex(surface));
+    let preserves_tr_diacritics =
+        input_has_tr && (cand.is_identity || eq_ignoring_circumflex(&cand.surface, surface));
     let input_upper = starts_uppercase(surface);
     let clean_iv_exact = cand.is_identity
         && cand.is_strict_valid
