@@ -69,10 +69,34 @@ const CONTRASTIVE_CIRCUMFLEX_LEMMAS: &[&str] = &[
     "şûra",
 ];
 
-/// ASCII-safe contrastive stems (lacking `c, g, i, o, s, u`) that can still produce a contrastive
-/// circumflex candidate under [`CircumflexPolicy::Preserve`].
-const ASCII_SAFE_CONTRASTIVE_STEMS: &[&str] =
-    &["adem", "adet", "alem", "ama", "hal", "kar", "nar", "yar"];
+/// Complete prefix dispatch table of stripped stems matching every entry in
+/// [`CONTRASTIVE_CIRCUMFLEX_LEMMAS`], including non-ASCII stems (`aşık`, `şahsi`, `şura`,
+/// `tıbbi`, `tesadüfi`) and stems whose uppercase Turkish `'İ'` form lacks ASCII-ambiguous
+/// letters (`MİLLİ`, `DİNİ`, `DAHİ`, `ALİM`, `HAKİM`, `TABİ`, `VARİS`, ...).
+#[inline]
+fn contrastive_stems_for_first(first: char) -> &'static [&'static str] {
+    match first {
+        'a' => &[
+            "aciz", "adem", "adet", "alem", "alim", "ama", "askeri", "aşık",
+        ],
+        'd' => &["dahi", "dini"],
+        'e' => &["edebi"],
+        'f' => &["fiziki"],
+        'h' => &["hakim", "hal", "harbi", "hukuki"],
+        'i' => &["idari", "ilmi", "insani"],
+        'k' => &["kanuni", "kar"],
+        'm' => &["mali", "mecburi", "medeni", "mesleki", "milli"],
+        'n' => &["nar"],
+        'r' => &["resmi"],
+        's' => &["samimi", "siyasi", "suni"],
+        't' => &["tabi", "tahmini", "tarihi", "tesadüfi", "ticari", "tıbbi"],
+        'v' => &["varis"],
+        'y' => &["yar"],
+        'z' => &["zati"],
+        'ş' => &["şahsi", "şura"],
+        _ => &[],
+    }
+}
 
 /// Returns `true` if `c` is a Turkish circumflex vowel (`â`, `î`, `û`, `Â`, `Î`, `Û`).
 #[inline]
@@ -161,33 +185,47 @@ pub fn is_contrastive_circumflex_lemma(dict_form: &str) -> bool {
         .is_ok()
 }
 
-/// Fast O(1) check used by the deasciifier fast-path to determine whether a word without
-/// `{c, g, i, o, s, u}` or circumflexes could still match a contrastive circumflex stem under
-/// [`CircumflexPolicy::Preserve`].
+/// Fast zero-allocation O(1) check used by the deasciifier fast-path to determine whether a word
+/// lacking `{c, g, i, o, s, u}` and circumflexes could still match a contrastive circumflex stem
+/// under [`CircumflexPolicy::Preserve`] (including non-ASCII stems like `"aşık"`/`"AŞIK"` and
+/// uppercase dotted-`'İ'` forms like `"MİLLİ"`, `"DİNİ"`, `"HAKİM"`, `"TABİ"`).
 #[inline]
 pub(crate) fn may_trigger_contrastive_circumflex(word: &str) -> bool {
-    let bytes = word.as_bytes();
-    if bytes.len() < 3 {
-        return false;
-    }
-    let mut prefix = [0u8; 8];
-    let mut len = 0usize;
-    for &b in bytes.iter().take(8) {
-        if !b.is_ascii_alphabetic() {
-            break;
-        }
-        prefix[len] = b.to_ascii_lowercase();
-        len += 1;
-    }
-    if len < 3 {
-        return false;
-    }
-    let Ok(lower_prefix) = std::str::from_utf8(&prefix[..len]) else {
+    let mut chars = word.chars();
+    let Some(first_raw) = chars.next() else {
         return false;
     };
-    ASCII_SAFE_CONTRASTIVE_STEMS
-        .iter()
-        .any(|stem| lower_prefix.starts_with(stem))
+    let first = base_lower_char(first_raw);
+    let stems = contrastive_stems_for_first(first);
+    if stems.is_empty() {
+        return false;
+    }
+
+    let mut buf = [0u8; 32];
+    let mut len = 0usize;
+    let mut char_count = 0usize;
+    let mut tmp = [0u8; 4];
+
+    for ch in std::iter::once(first_raw).chain(chars).take(10) {
+        if !ch.is_alphabetic() {
+            break;
+        }
+        let lc = base_lower_char(ch);
+        let bytes = lc.encode_utf8(&mut tmp).as_bytes();
+        if len + bytes.len() > buf.len() {
+            break;
+        }
+        buf[len..len + bytes.len()].copy_from_slice(bytes);
+        len += bytes.len();
+        char_count += 1;
+    }
+    if char_count < 3 {
+        return false;
+    }
+    let Ok(lower_prefix) = std::str::from_utf8(&buf[..len]) else {
+        return false;
+    };
+    stems.iter().any(|stem| lower_prefix.starts_with(stem))
 }
 
 /// Projects circumflex positions from `dict_form` onto the aligned stem prefix of `rendered`,
@@ -277,6 +315,21 @@ pub fn apply_circumflex_policy(
 mod tests {
     use super::*;
 
+    fn tr_upper(s: &str) -> String {
+        s.chars()
+            .map(|c| match c {
+                'i' => 'İ',
+                'ı' => 'I',
+                'ç' => 'Ç',
+                'ğ' => 'Ğ',
+                'ö' => 'Ö',
+                'ş' => 'Ş',
+                'ü' => 'Ü',
+                other => other.to_ascii_uppercase(),
+            })
+            .collect()
+    }
+
     #[test]
     fn contrastive_table_is_strictly_sorted() {
         for pair in CONTRASTIVE_CIRCUMFLEX_LEMMAS.windows(2) {
@@ -287,5 +340,23 @@ mod tests {
                 pair[1]
             );
         }
+    }
+
+    #[test]
+    fn contrastive_fast_path_covers_all_lemmas_lower_and_turkish_upper() {
+        for &lemma in CONTRASTIVE_CIRCUMFLEX_LEMMAS {
+            let stripped = strip_circumflex(lemma);
+            let upper = tr_upper(&stripped);
+            assert!(
+                may_trigger_contrastive_circumflex(&stripped),
+                "lowercase stripped contrastive lemma '{stripped}' (from '{lemma}') missed"
+            );
+            assert!(
+                may_trigger_contrastive_circumflex(&upper),
+                "uppercase Turkish contrastive lemma '{upper}' (from '{lemma}') missed"
+            );
+        }
+        assert!(!may_trigger_contrastive_circumflex("kalem"));
+        assert!(!may_trigger_contrastive_circumflex("elma"));
     }
 }

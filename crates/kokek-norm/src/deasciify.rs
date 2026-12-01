@@ -9,6 +9,7 @@
 //! - clean-IV protection for already-valid Turkish words, and
 //! - optional `S2` char-harmony OOV recovery when `!opts.known_words_only`.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use kokek_core::phonology::{ascii_katla, kucult};
@@ -32,7 +33,8 @@ use crate::protect::{TokenClass, scan_protected_tokens, splice_tokens};
 /// - `3`: `S1` skip-bigram lift `bigram_lift(prev2, cand_lower)` (`0.0` when `prev2` is empty)
 /// - `4`: `S1` right lookahead bigram lift `bigram_lift(cand_lower, next1)` (`0.0` when `next1` is empty)
 /// - `5`: Candidate equals input surface (`is_identity`)
-/// - `6`: Identity & input already contains explicit Turkish diacritics (`çğıöşüÇĞİÖŞÜ`)
+/// - `6`: Input already contains explicit Turkish diacritics (`çğıöşüÇĞİÖŞÜ`) and candidate
+///   preserves them verbatim (modulo circumflexes)
 /// - `7`: Identity & strict valid non-vulgar Turkish word (common POS, or uppercase proper noun)
 /// - `8`: Identity & strict valid & sentence already contains Turkish diacritics
 /// - `9`: Character diacritic edit distance from input surface (`edit_count as f32`)
@@ -397,28 +399,40 @@ pub(crate) fn generate_deasc_candidates_inner(
             }
         }
         CircumflexPolicy::Restore => {
-            if !has_ambig && !surface.bytes().any(|b| matches!(b, b'a' | b'A')) {
+            if !has_ambig
+                && !surface.bytes().any(|b| matches!(b, b'a' | b'A'))
+                && !surface.contains('İ')
+            {
                 return vec![identity_candidate(surface)];
             }
         }
     }
 
+    // Under `Strip`, remove circumflexes from the working surface up front so neither baseline
+    // identity nor `S2` OOV fallback can ever retain a circumflex.
+    let working: Cow<'_, str> = if opts.circumflex == CircumflexPolicy::Strip && has_circ {
+        Cow::Owned(strip_circumflex(surface))
+    } else {
+        Cow::Borrowed(surface)
+    };
+    let work_surface = working.as_ref();
+
     // Foreign-keep, mixed-case brand, and ASCII acronym guard.
-    if opts.preserve_foreign && is_foreign_or_acronym_protected(analyzer, model, surface) {
-        return vec![identity_candidate(surface)];
+    if opts.preserve_foreign && is_foreign_or_acronym_protected(analyzer, model, work_surface) {
+        return vec![identity_candidate(work_surface)];
     }
 
     let mut cands: Vec<DeascCandidate> = Vec::with_capacity(8);
-    cands.push(identity_candidate(surface));
+    cands.push(identity_candidate(work_surface));
 
-    let analyses = analyzer.analyze_with_mode(surface, AnalysisMode::Flexible);
+    let analyses = analyzer.analyze_with_mode(work_surface, AnalysisMode::Flexible);
     let mut has_exact_vulgar = false;
     let mut has_any_clean_morph = false;
 
     for analysis in &analyses {
-        let rendered = analyzer.render_analysis_surface(surface, analysis);
+        let rendered = analyzer.render_analysis_surface(work_surface, analysis);
         if analyzer.is_vulgar_analysis(analysis) {
-            if rendered == surface {
+            if rendered == work_surface {
                 has_exact_vulgar = true;
             }
             continue;
@@ -441,6 +455,11 @@ pub(crate) fn generate_deasc_candidates_inner(
             existing.is_strict_valid = true;
             existing.has_common_pos |= is_common;
             existing.has_proper_pos |= is_proper;
+            if is_proper && !existing.verified_proper {
+                existing.verified_proper = analyzer
+                    .proper_headword(&analysis.root)
+                    .is_some_and(|info| info.verified);
+            }
             existing.analysis_count = existing.analysis_count.saturating_add(1);
             if morph_len < existing.min_morphemes {
                 existing.min_morphemes = morph_len;
@@ -452,19 +471,28 @@ pub(crate) fn generate_deasc_candidates_inner(
                 && analyzer
                     .proper_headword(&analysis.root)
                     .is_some_and(|info| info.verified);
+            let restore_circ_exact = opts.circumflex == CircumflexPolicy::Restore
+                && has_circumflex(&final_surface)
+                && strip_circumflex(&final_surface) == work_surface;
+            let is_exact_surface = final_surface == work_surface || restore_circ_exact;
             cands.push(DeascCandidate {
                 lower: kucult(&final_surface),
                 root: analysis.root.clone(),
                 pos_tag,
-                is_identity: final_surface == surface,
+                is_identity: is_exact_surface,
                 is_morph_valid: true,
                 is_strict_valid: true,
                 has_common_pos: is_common,
                 has_proper_pos: is_proper,
                 verified_proper,
                 is_oov_harmony: false,
-                has_circumflex_diff: circumflex_differs(surface, &final_surface),
-                edit_count: count_char_edits(surface, &final_surface),
+                has_circumflex_diff: !restore_circ_exact
+                    && circumflex_differs(work_surface, &final_surface),
+                edit_count: if restore_circ_exact {
+                    0
+                } else {
+                    count_char_edits(work_surface, &final_surface)
+                },
                 min_morphemes: morph_len,
                 analysis_count: 1,
                 char_harmony_score: 0.0,
@@ -473,48 +501,12 @@ pub(crate) fn generate_deasc_candidates_inner(
         }
     }
 
-    // Fill `verified_proper` for identity if it was upgraded by a ProperNoun analysis.
-    if let Some(id_cand) = cands.first_mut()
-        && id_cand.has_proper_pos
-        && !id_cand.verified_proper
-        && !id_cand.root.is_empty()
-    {
-        id_cand.verified_proper = analyzer
-            .proper_headword(&id_cand.root)
-            .is_some_and(|info| info.verified);
-    }
-
-    // Under `Strip` policy, remove circumflex from the identity slot if no clean morph replaced it.
-    if opts.circumflex == CircumflexPolicy::Strip && has_circ && !has_any_clean_morph {
-        let stripped = strip_circumflex(surface);
-        if stripped != surface && !cands.iter().any(|c| c.surface == stripped) {
-            cands.push(DeascCandidate {
-                lower: kucult(&stripped),
-                root: String::new(),
-                pos_tag: 0,
-                is_identity: false,
-                is_morph_valid: false,
-                is_strict_valid: false,
-                has_common_pos: false,
-                has_proper_pos: false,
-                verified_proper: false,
-                is_oov_harmony: false,
-                has_circumflex_diff: true,
-                edit_count: count_char_edits(surface, &stripped),
-                min_morphemes: u8::MAX,
-                analysis_count: 0,
-                char_harmony_score: 0.0,
-                surface: stripped,
-            });
-        }
-    }
-
     // OOV `S2` char-harmony fallback: ONLY when lexicon produced 0 non-vulgar candidates,
     // `!opts.known_words_only`, and input is NOT an exact vulgar word without a clean twin.
     if !has_any_clean_morph && !has_exact_vulgar && !opts.known_words_only && has_ambig {
-        let id_s2_score = score_word_harmony(model, surface, surface);
-        for (oov_surf, oov_score) in decode_oov_harmony(model, surface, OOV_TOP_K) {
-            if oov_surf == surface || cands.iter().any(|c| c.surface == oov_surf) {
+        let id_s2_score = score_word_harmony(model, work_surface, work_surface);
+        for (oov_surf, oov_score) in decode_oov_harmony(model, work_surface, OOV_TOP_K) {
+            if oov_surf == work_surface || cands.iter().any(|c| c.surface == oov_surf) {
                 continue;
             }
             // Always-on vulgar guard: never let S2 synthesize a Vulgar-flagged Turkish word.
@@ -534,8 +526,8 @@ pub(crate) fn generate_deasc_candidates_inner(
                 has_proper_pos: false,
                 verified_proper: false,
                 is_oov_harmony: true,
-                has_circumflex_diff: circumflex_differs(surface, &oov_surf),
-                edit_count: count_char_edits(surface, &oov_surf),
+                has_circumflex_diff: circumflex_differs(work_surface, &oov_surf),
+                edit_count: count_char_edits(work_surface, &oov_surf),
                 min_morphemes: u8::MAX,
                 analysis_count: 0,
                 char_harmony_score: rel_margin,
@@ -625,12 +617,20 @@ pub(crate) fn compute_dense_features(
     };
 
     let input_has_tr = has_explicit_turkish_diacritic(surface);
+    let preserves_tr_diacritics = input_has_tr
+        && (cand.is_identity || strip_circumflex(&cand.surface) == strip_circumflex(surface));
     let input_upper = starts_uppercase(surface);
     let clean_iv_exact = cand.is_identity
         && cand.is_strict_valid
         && (cand.has_common_pos || (cand.has_proper_pos && cand.verified_proper && input_upper));
     let proper_match = if cand.has_proper_pos && input_upper {
-        if cand.verified_proper { 1.0 } else { 0.5 }
+        if cand.verified_proper {
+            1.0
+        } else if !cand.has_common_pos {
+            0.5
+        } else {
+            0.0
+        }
     } else {
         0.0
     };
@@ -652,11 +652,7 @@ pub(crate) fn compute_dense_features(
         bi_prev2,
         bi_next1,
         if cand.is_identity { 1.0 } else { 0.0 },
-        if cand.is_identity && input_has_tr {
-            1.0
-        } else {
-            0.0
-        },
+        if preserves_tr_diacritics { 1.0 } else { 0.0 },
         if clean_iv_exact { 1.0 } else { 0.0 },
         if clean_iv_exact && sent_has_diacritics {
             1.0
@@ -679,6 +675,13 @@ pub(crate) fn compute_dense_features(
 
 /// Training hook (`train-hooks`): extracts the exact `DEASC_DENSE_DIM`-element dense feature
 /// vector used by the `S4` deasciifier perceptron.
+///
+/// # Context Contract (Zero Train/Serve Skew)
+/// - `prev2_lower` and `prev1_lower` are the **decoded** candidates' `.lower` forms (`""` at BOS).
+/// - `next1_lower` **must** be the **raw (un-deasciified) input lookahead**
+///   `kokek_core::phonology::kucult(raw_tokens[i + 1])` (or `""` at EOS), **not** the gold or
+///   deasciified next token, matching [`deasciify_sentence`]'s exact inference lookahead on
+///   dense feature `4` (`bi_next1`).
 #[cfg(feature = "train-hooks")]
 pub fn extract_deasc_dense_features(
     model: &NormalizationModel,
@@ -851,6 +854,13 @@ pub(crate) fn for_each_sparse_feature(
 ///
 /// Shares the exact same internal emitter as [`deasciify_sentence`], guaranteeing zero train/serve
 /// skew.
+///
+/// # Context Contract (Zero Train/Serve Skew)
+/// - `prev2_lower` and `prev1_lower` are the **decoded** candidates' `.lower` forms (`""` at BOS).
+/// - `next1_lower` **must** be the **raw (un-deasciified) input lookahead**
+///   `kokek_core::phonology::kucult(raw_tokens[i + 1])` (or `""` at EOS), **not** the gold or
+///   deasciified next token, matching [`deasciify_sentence`]'s exact inference lookahead on
+///   `DS:cn1`, `DS:p1cn1`, `DS:rn1`, and `DS:pos_n1`.
 #[cfg(feature = "train-hooks")]
 pub fn extract_deasc_sparse_features(
     surface: &str,

@@ -38,7 +38,7 @@ pub(crate) fn has_ascii_ambiguous_letter(word: &str) -> bool {
 /// Lowercases a single character for `S2` feature extraction, folding ambiguous uppercase ASCII
 /// `'I'` to canonical `'i'` while preserving explicit Turkish characters (`ç, ğ, ı, ö, ş, ü`).
 #[inline]
-fn feature_lower_char(c: char) -> char {
+const fn feature_lower_char_inner(c: char) -> char {
     match c {
         'a'..='z' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'â' | 'î' | 'û' => c,
         'I' | 'İ' => 'i',
@@ -53,6 +53,18 @@ fn feature_lower_char(c: char) -> char {
         'Û' => 'û',
         other => other,
     }
+}
+
+/// Training hook (`train-hooks`): folds a single input character for `S2` feature extraction,
+/// mapping ambiguous uppercase ASCII `'I'` (and `'İ'`) to canonical `'i'` while preserving
+/// explicit Turkish letters (`ç, ğ, ı, ö, ş, ü, â, î, û`).
+///
+/// Shares the exact same preprocessing rule as [`decode_oov_harmony`], avoiding train/serve skew
+/// against `kokek_core::phonology::kucult` (which maps `'I' -> 'ı'`).
+#[cfg(feature = "train-hooks")]
+#[inline]
+pub const fn feature_lower_char(c: char) -> char {
+    feature_lower_char_inner(c)
 }
 
 /// Returns the Turkish 4-way vowel-harmony class (`0..4`) if `lower_ch` is a vowel, or `None` for
@@ -420,11 +432,20 @@ pub fn extract_char_features(chars: &[char], pos: usize, cand: char, out: &mut V
 /// `char_transition` at or before `first_vowel_pos` prevents false Back-harmony bias on
 /// consonant-initial words whose first syllable carries a front vowel (`göz`, `söz`, `gün`).
 #[inline]
-fn first_vowel_position(lower_chars: &[char]) -> usize {
+fn first_vowel_position_inner(lower_chars: &[char]) -> usize {
     lower_chars
         .iter()
         .position(|&c| vowel_harmony_class(c).is_some())
         .unwrap_or(lower_chars.len())
+}
+
+/// Training hook (`train-hooks`): returns the index of the first vowel in `lower_chars` (or
+/// `lower_chars.len()` if vowelless), matching the exact `pos > first_vowel` transition boundary
+/// used by [`decode_oov_harmony`].
+#[cfg(feature = "train-hooks")]
+#[inline]
+pub fn first_vowel_position(lower_chars: &[char]) -> usize {
+    first_vowel_position_inner(lower_chars)
 }
 
 /// Scores a specific character-aligned `candidate_word` against `ascii_word` under `model`'s `S2`
@@ -439,8 +460,12 @@ pub(crate) fn score_word_harmony(
     if orig_chars.is_empty() || orig_chars.len() != cand_chars.len() {
         return 0.0;
     }
-    let lower_in: Vec<char> = orig_chars.iter().copied().map(feature_lower_char).collect();
-    let first_vowel = first_vowel_position(&lower_in);
+    let lower_in: Vec<char> = orig_chars
+        .iter()
+        .copied()
+        .map(feature_lower_char_inner)
+        .collect();
+    let first_vowel = first_vowel_position_inner(&lower_in);
     let mut total = 0.0f32;
     let mut prev_state = 0usize;
 
@@ -448,7 +473,7 @@ pub(crate) fn score_word_harmony(
         let cand_lower = match cand_surf {
             'I' => 'ı',
             'İ' => 'i',
-            other => feature_lower_char(other),
+            other => feature_lower_char_inner(other),
         };
         let next_state = char_harmony_state_inner(prev_state, cand_lower);
         if pos > first_vowel {
@@ -501,8 +526,12 @@ pub fn decode_oov_harmony(
     if orig_chars.len() > MAX_OOV_WORD_CHARS {
         return vec![(ascii_word.to_owned(), 0.0)];
     }
-    let lower_in: Vec<char> = orig_chars.iter().copied().map(feature_lower_char).collect();
-    let first_vowel = first_vowel_position(&lower_in);
+    let lower_in: Vec<char> = orig_chars
+        .iter()
+        .copied()
+        .map(feature_lower_char_inner)
+        .collect();
+    let first_vowel = first_vowel_position_inner(&lower_in);
     let per_state_beam = top_k.clamp(4, 12);
 
     let mut cur_states: [Vec<CharBeam>; CHAR_HARMONY_STATES] = std::array::from_fn(|_| Vec::new());

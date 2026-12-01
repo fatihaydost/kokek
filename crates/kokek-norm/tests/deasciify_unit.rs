@@ -277,6 +277,108 @@ fn circumflex_policy_preserve_restore_and_strip() {
 }
 
 #[test]
+fn circumflex_uppercase_dotted_i_and_non_ascii_contrastive_stems() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    input.unigrams = vec![
+        uni("millî", -4.0, 0),
+        uni("milli", -5.2, CasingRole::FLAG_ASCII_CLEAN),
+        uni("takım", -3.8, 0),
+        uni("motor", -4.2, CasingRole::FLAG_ASCII_CLEAN),
+        uni("âşık", -4.4, 0),
+        uni("aşık", -5.4, 0),
+        uni("ona", -3.0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("oldu", -2.9, CasingRole::FLAG_ASCII_CLEAN),
+        uni("kemiği", -5.1, 0),
+        uni("medenî", -4.5, 0),
+    ];
+    input.bigrams = vec![
+        bi("millî", "takım", 3.4),
+        bi("milli", "motor", 3.2),
+        bi("âşık", "oldu", 3.4),
+        bi("aşık", "kemiği", 3.4),
+    ];
+    let model = compile_model(&input);
+
+    // Restore: ALL-CAPS dotted-'İ' words (`MİLLİ`, `MEDENİ`) must not be skipped by fast-path.
+    let restore_opts = DeasciifyOptions {
+        circumflex: CircumflexPolicy::Restore,
+        ..DeasciifyOptions::default()
+    };
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "MİLLİ MEDENİ", &restore_opts),
+        "MİLLÎ MEDENÎ"
+    );
+
+    // Preserve: ALL-CAPS dotted-'İ' contrastive (`MİLLİ`) and non-ASCII contrastive (`aşık`/`AŞIK`).
+    let preserve_opts = DeasciifyOptions {
+        circumflex: CircumflexPolicy::Preserve,
+        ..DeasciifyOptions::default()
+    };
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "MİLLİ TAKIM", &preserve_opts),
+        "MİLLÎ TAKIM"
+    );
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "MİLLİ MOTOR", &preserve_opts),
+        "MİLLİ MOTOR"
+    );
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "ona aşık oldu", &preserve_opts),
+        "ona âşık oldu"
+    );
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "ONA AŞIK OLDU", &preserve_opts),
+        "ONA ÂŞIK OLDU"
+    );
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "aşık kemiği", &preserve_opts),
+        "aşık kemiği"
+    );
+}
+
+#[test]
+fn circumflex_strip_removes_circumflex_on_oov_with_ambiguous_ascii() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Synthetic S2 weights pushing 's' -> 'ş' in "a_x" context to verify S2 also runs on stripped form.
+    input.char_weights = vec![
+        (fnv1a_64("CH:lr|ş|ax".as_bytes()), 3.0),
+        (fnv1a_64("CH:b0|ş|s".as_bytes()), 2.0),
+    ];
+    let model = compile_model(&input);
+
+    let strip_oov_opts = DeasciifyOptions {
+        circumflex: CircumflexPolicy::Strip,
+        known_words_only: false,
+        ..DeasciifyOptions::default()
+    };
+    let out_oov = deasciify_text(&analyzer, &model, "kâsxyz", &strip_oov_opts);
+    assert!(
+        !out_oov.contains('â'),
+        "Strip must never retain circumflex on OOV word with ambiguous ASCII: got {out_oov:?}"
+    );
+    assert_eq!(out_oov, "kaşxyz");
+
+    let strip_known_opts = DeasciifyOptions {
+        circumflex: CircumflexPolicy::Strip,
+        known_words_only: true,
+        ..DeasciifyOptions::default()
+    };
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "kâsxyz", &strip_known_opts),
+        "kasxyz"
+    );
+
+    // Even with zero S2 weights and known_words_only == false, Strip still strips 'â'.
+    let empty_model = compile_model(&base_kkn1_input());
+    assert_eq!(
+        deasciify_text(&analyzer, &empty_model, "kâsxyz", &strip_oov_opts),
+        "kasxyz"
+    );
+}
+
+#[test]
 fn foreign_keep_and_clean_iv_guard() {
     let analyzer = Analyzer::new();
     let mut input = base_kkn1_input();
@@ -496,6 +598,49 @@ fn train_hooks_feature_extractors_drive_s2_and_s4_with_zero_skew() {
 
     let out = deasciify_sentence(&analyzer, &s4_model, &["yüksek", "kar", "etti"], &opts);
     assert_eq!(out[1], "kâr");
+}
+
+#[cfg(feature = "train-hooks")]
+#[test]
+fn train_hooks_verified_proper_merge_and_char_harmony_helpers() {
+    use kokek_norm::char_harmony::{feature_lower_char, first_vowel_position};
+    use kokek_norm::deasciify::{extract_deasc_dense_features, generate_deasc_candidates};
+
+    // Important #3: verified ProperNoun (`Güneş`) merging onto common-noun (`güneş`) candidate
+    // preserves `verified_proper == true` and sets dense feature 13 (`F_PROPER_MATCH`) to `1.0`.
+    let analyzer = Analyzer::new();
+    let empty_model = compile_model(&base_kkn1_input());
+    let opts = DeasciifyOptions::default();
+
+    let cands = generate_deasc_candidates(&analyzer, &empty_model, "Gunes", &opts);
+    let gunes = match cands.iter().find(|c| c.surface == "Güneş") {
+        Some(c) => c,
+        None => panic!("expected candidate 'Güneş' for 'Gunes'"),
+    };
+    assert!(gunes.has_common_pos);
+    assert!(gunes.has_proper_pos);
+    assert!(
+        gunes.verified_proper,
+        "verified_proper must remain true when ProperNoun merges onto existing common-noun candidate"
+    );
+    let dense = extract_deasc_dense_features(&empty_model, "Gunes", "", "", "", gunes, false);
+    assert!(
+        (dense[13] - 1.0).abs() < 1e-6,
+        "expected F_PROPER_MATCH == 1.0, got {}",
+        dense[13]
+    );
+
+    // Important #4: exported S2 preprocessing helpers match inference conventions exactly.
+    assert_eq!(feature_lower_char('I'), 'i');
+    assert_eq!(feature_lower_char('İ'), 'i');
+    assert_eq!(feature_lower_char('Ş'), 'ş');
+    assert_eq!(feature_lower_char('Â'), 'â');
+    let panp: Vec<char> = "panpisler".chars().map(feature_lower_char).collect();
+    assert_eq!(first_vowel_position(&panp), 1);
+    let goz: Vec<char> = "GOZ".chars().map(feature_lower_char).collect();
+    assert_eq!(first_vowel_position(&goz), 1);
+    let vowelless: Vec<char> = "tsk".chars().map(feature_lower_char).collect();
+    assert_eq!(first_vowel_position(&vowelless), 3);
 }
 
 #[cfg(feature = "embedded-model")]
