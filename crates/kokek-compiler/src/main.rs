@@ -5,8 +5,10 @@
 //!   kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>] [--prune-threshold <f32>]
 //!   kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--ud-output-dir <dir>] [--manifest-prefix <prefix>] [--ud-manifest-prefix <prefix>] [--verify-accuracy]
 //!   kokek-compiler build-slim [--data-dir <dir>] [--output-dir <dir>] [--prune-threshold <f32>] [--manifest-prefix <prefix>] [--verify-accuracy]
+//!   kokek-compiler build-norm [--bootstrap] [--output <out.kkn1>] [--manifest <NORM.sha256>] [--manifest-prefix <prefix>] [--no-manifest]
 //!   kokek-compiler verify --kkl1 <file.kkl1>
 //!   kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]
+//!   kokek-compiler verify-norm --input <file.kkn1>
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +26,7 @@ use kokek_compiler::kkm1::{
     parse_legacy_bin, prune_entries_by_magnitude, verify_scalar_quant_accuracy,
     verify_upos_quant_accuracy,
 };
+use kokek_compiler::kkn1::{bootstrap_kkn1_input, build_kkn1_bytes, verify_kkn1_bytes};
 
 const EXPECTED_FULL_KKL1_BYTES: usize = 1_828_200;
 const EXPECTED_SLIM_VERIFIED_ROOTS: u32 = 40_815;
@@ -34,14 +37,16 @@ const ACCURACY_FEATURES: usize = 40;
 
 fn usage() {
     eprintln!(
-        "kokek-compiler: offline binary compiler for kokek (KKL1 / KKM1)\n\n\
+        "kokek-compiler: offline binary compiler for kokek (KKL1 / KKM1 / KKN1)\n\n\
          USAGE:\n  \
            kokek-compiler kkl1 --input <zemberek-dir> --output <out.kkl1> [--slim]\n  \
            kokek-compiler kkm1 --kind <analysis|lemma|upos> --input <in.bin> --output <out.kkm1> [--quant <i16|f32>] [--prune-threshold <f32>]\n  \
            kokek-compiler build-all [--data-dir <dir>] [--output-dir <dir>] [--ud-output-dir <dir>] [--manifest-prefix <prefix>] [--ud-manifest-prefix <prefix>] [--verify-accuracy]\n  \
            kokek-compiler build-slim [--data-dir <dir>] [--output-dir <dir>] [--prune-threshold <f32>] [--manifest-prefix <prefix>] [--verify-accuracy]\n  \
+           kokek-compiler build-norm [--bootstrap] [--output <out.kkn1>] [--manifest <NORM.sha256>] [--manifest-prefix <prefix>] [--no-manifest]\n  \
            kokek-compiler verify --kkl1 <file.kkl1>\n  \
-           kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]"
+           kokek-compiler verify --kkm1 <file.kkm1> --kind <analysis|lemma|upos> [--verify-accuracy <legacy.bin>]\n  \
+           kokek-compiler verify-norm --input <file.kkn1>"
     );
 }
 
@@ -705,6 +710,128 @@ fn run() -> Result<(), String> {
             } else {
                 Err("verify requires --kkl1 <file> or --kkm1 <file> --kind <kind>".into())
             }
+        }
+        "build-norm" => {
+            let mut bootstrap = false;
+            let mut output: Option<PathBuf> = None;
+            let mut manifest: Option<PathBuf> = None;
+            let mut manifest_prefix: Option<String> = None;
+            let mut no_manifest = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--bootstrap" => bootstrap = true,
+                    "--output" | "-o" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --output")?;
+                        output = Some(PathBuf::from(val));
+                    }
+                    "--manifest" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --manifest")?;
+                        manifest = Some(PathBuf::from(val));
+                    }
+                    "--manifest-prefix" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --manifest-prefix")?;
+                        manifest_prefix = Some(val.clone());
+                    }
+                    "--no-manifest" => no_manifest = true,
+                    flag => return Err(format!("unknown build-norm flag: {flag}")),
+                }
+                i += 1;
+            }
+            let _ = bootstrap; // Deterministic bootstrap fixture until Task 6 adds trained inputs.
+            let out_path =
+                output.unwrap_or_else(|| PathBuf::from("crates/kokek-norm/data/norm.kkn1"));
+            let out_dir = out_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(out_dir)
+                .map_err(|e| format!("create_dir_all {}: {e}", out_dir.display()))?;
+
+            let input = bootstrap_kkn1_input();
+            let bytes = build_kkn1_bytes(&input).map_err(|e| e.to_string())?;
+            let hdr = verify_kkn1_bytes(&bytes).map_err(|e| e.to_string())?;
+            fs::write(&out_path, &bytes)
+                .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+            let digest = hex_sha256(&sha256(&bytes));
+            println!(
+                "KKN1 OK: {} bytes={} flags=0x{:04x} uni={} bi={} char={} foreign={} brands={} deasc={}+{} skel={}/{} split={} merge={} norm={}+{} crc32=0x{:08x} sha256={}",
+                out_path.display(),
+                bytes.len(),
+                hdr.flags,
+                hdr.unigram_count,
+                hdr.bigram_count,
+                hdr.char_weight_count,
+                hdr.foreign_keep_count,
+                hdr.brand_count,
+                hdr.deasc_dense_count,
+                hdr.deasc_sparse_count,
+                hdr.skeleton_count,
+                hdr.skeleton_target_count,
+                hdr.split_count,
+                hdr.merge_count,
+                hdr.norm_dense_count,
+                hdr.norm_sparse_count,
+                hdr.crc32,
+                digest,
+            );
+            if !no_manifest {
+                let manifest_path = manifest.unwrap_or_else(|| out_dir.join("NORM.sha256"));
+                let prefix = format_manifest_prefix(manifest_prefix.as_deref(), out_dir);
+                let file_name = out_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or("invalid --output file name")?;
+                let body = format!("{digest}  {prefix}{file_name}\n");
+                fs::write(&manifest_path, body.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", manifest_path.display()))?;
+                println!("NORM MANIFEST OK: {}", manifest_path.display());
+            }
+            Ok(())
+        }
+        "verify-norm" => {
+            let mut input: Option<PathBuf> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--input" | "-i" => {
+                        i += 1;
+                        let val = rest.get(i).ok_or("missing value for --input")?;
+                        input = Some(PathBuf::from(val));
+                    }
+                    flag => return Err(format!("unknown verify-norm flag: {flag}")),
+                }
+                i += 1;
+            }
+            let path = input.ok_or("verify-norm requires --input <file.kkn1>")?;
+            let data = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let hdr = verify_kkn1_bytes(&data).map_err(|e| e.to_string())?;
+            let digest = hex_sha256(&sha256(&data));
+            println!(
+                "VERIFY KKN1 OK: {} bytes={} flags=0x{:04x} uni={} bi={} char={} foreign={} brands={} deasc={}+{} skel={}/{} split={} merge={} norm={}+{} crc32=0x{:08x} sha256={}",
+                path.display(),
+                data.len(),
+                hdr.flags,
+                hdr.unigram_count,
+                hdr.bigram_count,
+                hdr.char_weight_count,
+                hdr.foreign_keep_count,
+                hdr.brand_count,
+                hdr.deasc_dense_count,
+                hdr.deasc_sparse_count,
+                hdr.skeleton_count,
+                hdr.skeleton_target_count,
+                hdr.split_count,
+                hdr.merge_count,
+                hdr.norm_dense_count,
+                hdr.norm_sparse_count,
+                hdr.crc32,
+                digest,
+            );
+            Ok(())
         }
         "-h" | "--help" | "help" => {
             usage();

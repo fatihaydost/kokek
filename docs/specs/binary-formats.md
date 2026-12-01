@@ -1,7 +1,7 @@
-# Binary Formats Specification (`KKL2` & `KKM1`)
+# Binary Formats Specification (`KKL2`, `KKM1` & `KKN1`)
 
-> **Status:** v0.4 Architecture Specification (`KKL2` `version = 2` via [ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md), extending [ADR-0002](../adr/0002-versioned-zero-copy-binary-formats.md))  
-> **Scope:** Byte-exact, zero-copy, zero-dependency binary storage formats for `kokek-core` (`crates/kokek-core`), produced offline by `kokek-compiler` (`KKL2`, magic `b"KKL1"`, `version = 2`) and `kokek-train` (`KKM1`).  
+> **Status:** v0.5 Architecture Specification (`KKL2` `version = 2` via [ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md), `KKM1` `version = 1` via [ADR-0002](../adr/0002-versioned-zero-copy-binary-formats.md), and `KKN1` `version = 1` via [ADR-0007](../adr/0007-kkn1-shared-norm-format-and-dual-decoders.md))  
+> **Scope:** Byte-exact, zero-copy, zero-dependency binary storage formats for `kokek-core` (`crates/kokek-core`) and `kokek-norm` (`crates/kokek-norm`), produced offline by `kokek-compiler` (`KKL2`, `KKM1`, `KKN1`) and `kokek-train`.  
 > **Lexicon Source:** Pinned Zemberek-NLP commit `4ff1701951f6c145813da2f24da1a758c1028874` (6 `.dict` files, `67,511` non-empty/non-comment entries across `67,561` lines; `locations-tr.dict` excluded).
 
 ---
@@ -638,22 +638,125 @@ For each feature `f` in `upos_ozellikleri`:
 
 ---
 
-## 5. End-to-End Footprint, RSS & WASM Size Analysis
+## 5. `KKN1` — Versioned Zero-Copy Normalization Model Format (`kokek-norm`)
 
-### 5.1 Native Process RSS & Startup Budget
+`KKN1` (`crates/kokek-norm/data/norm.kkn1`, [ADR-0007](../adr/0007-kkn1-shared-norm-format-and-dual-decoders.md)) packs all eight statistical and lexical normalization tables (`S0..S7`) shared by the character-level deasciifier and span-lattice normalizer into one 8-byte aligned, IEEE CRC-32 checksummed, schema-hashed binary artifact decoded with `#![forbid(unsafe_code)]` and `0` external runtime dependencies.
 
-| Configuration | Legacy `430af6a` | v0.3 (`KKL1` + `KKM1`) | v0.3 Target |
-|---|---:|---:|---:|
-| Default (`--no-default-features` / MIT+Apache-2.0): `lexicon.kkl1` + `secim.kkm1` | `108.4 ms` init + `160.5 ms` `govde()`; `VmHWM` `64.9 -> 124.2 MB` | **`< 0.1 ms`** static (`~2.5 ms` w/ CRC); **`~6–9 MB` RSS** (`3.10 MiB` `.rodata` + `~2.5 MiB` runtime/binary + `~1.5 MiB` thread-local cache) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
-| Full (`--features ud`): adds `lemma.kkm1` + `upos.kkm1` | `+19.9 ms`, `VmHWM` `72.4 -> 130+ MB` | **`< 0.1 ms`** static; **`~9–12 MB` RSS** (`+2.00 MiB` `.rodata`, `0 B` heap) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
+### 5.1 Exact 256-Byte Header Layout (`0..256`, 8-byte aligned)
 
-### 5.2 WASM Binary Size Analysis & `< 2.3 MB raw` Hard Gate (`v0.4+`)
+| Offset | Size | Type | Field | Invariant / Semantics |
+|---:|---:|---|---|---|
+| `0` | 4 | `[u8; 4]` | `magic` | `*b"KKN1"` |
+| `4` | 2 | `u16` | `version` | `1` (`KKN1_VERSION`) |
+| `6` | 2 | `u16` | `flags` | Bit `0` = `FLAG_BOOTSTRAP` (`0x0001`, deterministic bootstrap weights); bits `1..=15` must be `0` |
+| `8` | 4 | `u32` | `crc32` | IEEE 802.3 CRC-32 over `&bytes[0..8]` + `&bytes[12..]` |
+| `12` | 4 | `u32` | `total_bytes` | Exact file byte length (`== bytes.len()`, `>= 256`, multiple of `8`) |
+| `16` | 8 | `u64` | `char_schema_hash` | Must equal `CHAR_SCHEMA_HASH` (else `SchemaMismatch`) |
+| `24` | 8 | `u64` | `deasc_schema_hash` | Must equal `DEASC_SCHEMA_HASH` (else `SchemaMismatch`) |
+| `32` | 8 | `u64` | `norm_schema_hash` | Must equal `NORM_SCHEMA_HASH` (else `SchemaMismatch`) |
+| `40` | 4 | `f32` | `uni_logp_min` | Minimum unigram `log10(P)` mapped to `logp_u8 = 0` (finite) |
+| `44` | 4 | `f32` | `uni_logp_max` | Maximum unigram `log10(P)` mapped to `logp_u8 = 255` (finite, `>= uni_logp_min`) |
+| `48` | 4 | `f32` | `bi_scale` | `S1` bigram `i16` dequantization scale (finite, `> 0.0`) |
+| `52` | 4 | `f32` | `bi_missing_penalty` | Backoff score returned by `bigram_lift()` on miss (finite) |
+| `56` | 4 | `f32` | `char_scale` | `S2` char-harmony sparse `i16` dequantization scale (finite, `> 0.0`) |
+| `60` | 4 | `f32` | `deasc_scale` | `S4` deasciifier sparse `i16` dequantization scale (finite, `> 0.0`) |
+| `64` | 4 | `f32` | `norm_scale` | `S7` normalizer sparse `i16` dequantization scale (finite, `> 0.0`) |
+| `68` | 4 | `u32` | `unigram_count` | Entry count in `S0` |
+| `72` | 4 | `u32` | `bigram_count` | Entry count in `S1` |
+| `76` | 4 | `u32` | `char_weight_count` | Sparse weight count in `S2` |
+| `80` | 4 | `u32` | `foreign_keep_count` | Entry count in `S3` foreign-keep set |
+| `84` | 4 | `u32` | `brand_count` | Entry count in `S3` canonical brand map |
+| `88` | 4 | `u32` | `deasc_dense_count` | Dense `f32` weight count in `S4` |
+| `92` | 4 | `u32` | `deasc_sparse_count` | Sparse `i16` weight count in `S4` |
+| `96` | 4 | `u32` | `skeleton_count` | Distinct skeleton count in `S5` |
+| `100` | 4 | `u32` | `skeleton_target_count` | Total target words across all skeletons in `S5` |
+| `104` | 4 | `u32` | `split_count` | Entry count in `S6` split map |
+| `108` | 4 | `u32` | `merge_count` | Entry count in `S6` merge map |
+| `112` | 4 | `u32` | `norm_dense_count` | Dense `f32` weight count in `S7` |
+| `116` | 4 | `u32` | `norm_sparse_count` | Sparse `i16` weight count in `S7` |
+| `120` | 4 | `u32` | `section_count` | Must equal `8` (`S0..S7` active) |
+| `124` | 36 | `[u8; 36]` | `reserved` | Must be all `0x00` |
+| `160` | 96 | `[(u32, u32); 12]` | `sections` | 12 `(offset, len)` slots: `0..8` active (`offset >= 256`, `offset % 8 == 0`, `len % 8 == 0`, non-overlapping, `offset + len <= total_bytes`); slots `8..12` must be `(0, 0)` |
 
-At baseline `430af6a`, `wasm/kokek_wasm.wasm` (built with `default-features = false`, i.e., NO `lemma`/`upos`) was `3,549,457 B` raw (`2,377,138 B` gzip-9).
+### 5.2 Deterministic Schema Hashes & Key Hashing Primitives
 
-In **v0.4 (`KKL2` + `0.20.1` morphotactics + unified `kokek-core::format` exposed identically on full and slim WASM)**, Fatih approved raising the `tools/wasm.sh` slim hard ceiling from `< 2.2 MB` (`v0.3-arch`, preserved on its frozen branch) to **`< 2,300,000 B` (`< 2.3 MB`) raw** so `secim_slim.kkm1` preserves full `τ = 1.45` accuracy and slim keeps full `formatAnalysis` + `toConllu` API parity:
-- **Full WASM (`wasm/kokek_wasm.wasm`):** `3,748,184 B` raw / `2,215,932 B` gzip-9 (`lexicon.kkl1` `1,828,200 B` + `secim.kkm1` `1,464,208 B` + code).
-- **Slim WASM (`wasm/kokek_wasm_slim.wasm`):** **`2,293,075 B` raw (`< 2,300,000 B` hard gate) / `1,159,356 B` gzip-9** (`lexicon_slim.kkl1` `1,209,400 B` [5 verified Zemberek 2026 dicts = `40,815` roots / `43,319` stems] + `secim_slim.kkm1` `627,856 B` [`τ = 1.45`, `61,581` entries] + shared `kokek-core` + `format` code).
+Three independent 64-bit FNV-1a domain constants guard against feature-extractor drift:
+
+```rust
+pub const CHAR_SCHEMA_HASH: u64 =
+    fnv1a_64(b"kokek:kkn1:char-harmony:v1|states=8|trans=64|hash=fnv1a64|quant=i16");
+pub const DEASC_SCHEMA_HASH: u64 =
+    fnv1a_64(b"kokek:kkn1:deasc-perceptron:v1|hash=fnv1a64|quant=i16+f32dense");
+pub const NORM_SCHEMA_HASH: u64 =
+    fnv1a_64(b"kokek:kkn1:norm-lattice:v1|hash=fnv1a64|quant=i16+f32dense");
+```
+
+All radix and skeleton hash keys finish with the bijective MurmurHash3 64-bit finalizer `mix64`:
+
+```rust
+pub const fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    x ^= x >> 33;
+    x
+}
+```
+
+- **S0 unigram key:** `mix64(fnv1a_64("KNU1\0" || lower_word))`
+- **S1 bigram key:** `mix64(fnv1a_64("KNB1\0" || prev_lower || "\0" || curr_lower))`
+- **S5 skeleton key:** `mix64(fnv1a_64("KNS1\0" || skeleton_ascii))`
+- **S2 / S4 / S7 sparse feature key:** `mix64(feat_hash)`
+
+### 5.3 Shared 2-Level Adaptive `RadixTable` (`S0`, `S1`, `S2`, `S4`, `S7`)
+
+Every hash-indexed table begins on an 8-byte boundary with a 16-byte sub-header, generalizing `KKM1`'s 2-level Radix-16 layout (`§4.5`) across `radix_bits ∈ 0..=16`:
+
+| Offset (rel) | Size | Field | Invariant |
+|---:|---:|---|---|
+| `0` | 4 | `entry_count: u32` (`N`) | Must match header count for this section |
+| `4` | 1 | `radix_bits: u8` (`B`) | `0..=16` (`num_buckets = 1 << B`; auto-chosen by encoder, `16` when `N > 32,768`) |
+| `5` | 1 | `sb_shift: u8` | `6` when `B >= 6`, else `B` (`sb_span = 1 << sb_shift`, `num_sb = num_buckets >> sb_shift`) |
+| `6` | 10 | `reserved: [u8; 10]` | Must be all `0x00` |
+| `16` | `(num_sb + 1) * 4` | `superblocks: [u32]` | Monotonic; `superblocks[0] == 0`, `superblocks[num_sb] == N`; zero-padded to 8 B |
+| `rel_off` | `num_buckets * 2` | `rel_offsets: [u16]` | Monotonic per superblock; `rel_offsets[sb * sb_span] == 0`; zero-padded to 8 B |
+| `entries_off` | `N * 8` | `entries: [u64; N]` | Strictly ascending by `entry & tag_mask` within every bucket |
+
+Bucket lookup selects `b = if B == 0 { 0 } else { (h >> (64 - B)) as usize }` and probes `target_hi = (h << B) & !payload_mask` linearly inside the sorted bucket `[start..end)` with immediate early exit once `entry >= target_hi`. At `B = 16`, this reproduces `KKM1`'s exact `1,024 × 64` superblock table and full 64-bit lossless keys (`16 + 48` bits).
+
+### 5.4 Section-by-Section Layouts (`S0..S7`)
+
+- **`S0` (`SEC_UNIGRAM = 0`) — Unigram LM + `CasingRole`:**
+  - Single `RadixTable` (`payload_mask = 0x00FF_FFFF`, 40-bit tag + 24-bit payload).
+  - Entry bits: `[63..24] = tag40`, `[23..16] = logp_u8`, `[15..0] = CasingRole(u16)`.
+  - Dequantized log-probability: `uni_logp_min + (logp_u8 as f32 / 255.0) * (uni_logp_max - uni_logp_min)`.
+  - `CasingRole(u16)` bitfields: `0..4 = lower_bucket`, `4..8 = title_bucket`, `8..12 = upper_bucket`, `12 = FLAG_FOREIGN_KEEP`, `13 = FLAG_APOSTROPHE_PROPER`, `14 = FLAG_STOPWORD`, `15 = FLAG_ASCII_CLEAN`.
+- **`S1` (`SEC_BIGRAM = 1`) — Pruned Bigram Lift:**
+  - Single `RadixTable` (`payload_mask = 0xFFFF`, 48-bit tag + `kn_lift_i16`).
+  - Hit returns `(q as i16 as f32) * bi_scale`; miss returns `bi_missing_penalty`.
+- **`S2` (`SEC_CHAR_HARMONY = 2`) — Char-Harmony Viterbi:**
+  - `0..256`: `[f32; 64]` row-major `8 × 8` transition matrix (`prev_state * 8 + curr_state`, all finite).
+  - `256..`: `RadixTable` (`payload_mask = 0xFFFF`, `mix64(feat_hash)` → `q_i16 * char_scale`, `0.0` on miss).
+- **`S3` (`SEC_FOREIGN_BRAND = 3`) — Foreign-Keep Set & Canonical Brand Map:**
+  - 24-byte sub-header: `(foreign_count, brand_count, foreign_pool_len, brand_key_pool_len, brand_val_pool_len, reserved=0): [u32; 6]`.
+  - Followed by `foreign_offs: [u32; foreign_count + 1]`, `brand_key_offs: [u32; brand_count + 1]`, `brand_val_offs: [u32; brand_count + 1]`, contiguous valid UTF-8 `foreign_pool`, `brand_key_pool`, `brand_val_pool`, zero-padded to 8 B. Both `foreign_pool` and `brand_key_pool` entries are strictly ascending in UTF-8 byte order for zero-heap `O(log N)` binary search.
+- **`S4` (`SEC_DEASC_PERCEPTRON = 4`) — Deasciifier Perceptron:**
+  - 8-byte sub-header: `(dense_count: u32, reserved: u32 = 0)`.
+  - Followed by `dense: [f32; dense_count]` (all finite), zero-padded to 8 B, then `RadixTable` (`payload_mask = 0xFFFF`, `mix64(feat_hash)` → `q_i16 * deasc_scale`, `0.0` on miss).
+- **`S5` (`SEC_CONSONANT_SKELETON = 5`) — Consonant-Skeleton Index:**
+  - 16-byte sub-header: `(skeleton_count: u32, target_count: u32, pool_len: u32, reserved: u32 = 0)`.
+  - Followed by strictly ascending `keys: [u64; skeleton_count]` (`hash_skeleton(ascii)`), monotonic `target_starts: [u32; skeleton_count + 1]` (`1 <= span <= 4` targets per skeleton), monotonic `target_str_offs: [u32; target_count + 1]`, valid UTF-8 `pool: [u8; pool_len]`, zero-padded to 8 B. Lookup binary-searches `keys` and returns a zero-heap `SkeletonIter<'a>`.
+- **`S6` (`SEC_SPLIT_MERGE = 6`) — Split & Merge Sorted Maps:**
+  - 32-byte sub-header: `(split_count, merge_count, split_key_pool_len, split_val_pool_len, merge_key_pool_len, merge_val_pool_len): [u32; 6]` + `reserved: u64 = 0`.
+  - Followed by `split_key_offs: [u32; split_count + 1]`, `split_val_offs: [u32; split_count + 1]`, `merge_key_offs: [u32; merge_count + 1]`, `merge_val_offs: [u32; merge_count + 1]`, and the four contiguous valid UTF-8 pools, zero-padded to 8 B. `merge_key_pool` stores canonical `"left\0right"` keys (exactly one `0x00` byte each), compared without heap allocation via chained byte iteration.
+- **`S7` (`SEC_NORM_PERCEPTRON = 7`) — Span-Lattice Normalizer Perceptron:**
+  - Identical layout to `S4`: 8-byte sub-header `(dense_count, 0)` + `dense: [f32; dense_count]` + 8 B pad + `RadixTable` (`mix64(feat_hash)` → `q_i16 * norm_scale`).
+
+### 5.5 Embedded Fast-Path vs External Validation Semantics
+
+- **`NormalizationModel::embedded()` (`#[cfg(feature = "embedded-model")]`):** Wraps `include_bytes!("../data/norm.kkn1")` inside `#[repr(C, align(8))] AlignedBytes` with compile-time `const` checks on magic, version, `total_bytes`, and all 3 schema hashes. Release builds attach in `O(1)` (`< 1 ms`); debug builds (`#[cfg(debug_assertions)]`) run the full IEEE CRC-32 and structural walk. With `default-features = false`, zero model bytes are embedded.
+- **`from_static`, `from_vec`, `from_file` (non-`wasm32`):** Always execute full header, schema-hash, section-directory, IEEE CRC-32, and S0..S7 internal validation.
 
 ---
 
@@ -689,16 +792,50 @@ Every `from_bytes` implementation MUST validate all invariants up front so runti
     - For `F32` (`quant_type == 0`) scalar models (`Analysis`/`Lemma`): verify `(entries[i] & 0xFFFF) == 0` and `weights_f32[i].is_finite()` for all `i in 0..entry_count`.
     - For `Upos` (`model_kind == 3`): verify `entries[M] == posting_count`, monotonic `posting_offset <= posting_count`, every `tags[p] < num_tags`, and (when `quant_type == 0`) `weights_f32[p].is_finite()` for all `p in 0..posting_count`.
 
+### `KKN1` (`NormalizationModel::from_static` / `from_vec` / `from_file` & `verify_kkn1_bytes`)
+1. `bytes.len() >= 8` -> else `TruncatedData`.
+2. `bytes[0..4] == *b"KKN1"` -> else `InvalidMagic`.
+3. `version == 1` -> else `UnsupportedVersion { format: "KKN1", found: version, supported: 1 }`.
+4. `bytes.len() >= 256` -> else `TruncatedData`.
+5. `total_bytes`: if `total_bytes as usize > bytes.len()` -> `TruncatedData`; if `total_bytes < 256 || total_bytes % 8 != 0 || total_bytes as usize != bytes.len()` -> `InvalidLayout`.
+6. Verify all three 64-bit schema hashes (`char_schema_hash == CHAR_SCHEMA_HASH`, `deasc_schema_hash == DEASC_SCHEMA_HASH`, `norm_schema_hash == NORM_SCHEMA_HASH`) -> else `SchemaMismatch`.
+7. Verify `(flags & !0x0001) == 0`, finite `uni_logp_min <= uni_logp_max`, finite `bi_missing_penalty`, finite positive `bi_scale`/`char_scale`/`deasc_scale`/`norm_scale`, `section_count == 8`, and `reserved[124..160]` all `0x00` -> else `InvalidLayout`.
+8. For section slots `0..8`: verify `off >= 256`, `off % 8 == 0`, `len % 8 == 0`, non-overlapping ascending `off >= prev_end`, and `off.checked_add(len) <= Some(bytes.len())`; for unused slots `8..12`: verify `(off, len) == (0, 0)` -> else `InvalidLayout`.
+9. Compute IEEE CRC-32 over `&bytes[0..8]` + `&bytes[12..]` and verify `== crc32` -> else `CorruptChecksum`.
+10. Validate all internal invariants of `S0..S7`: every `RadixTable` (`radix_bits <= 16`, `sb_shift == min(radix_bits, 6)`, zero reserved/pad bytes, monotonic superblocks/rel-offsets, strictly ascending bucket tags), finite `[f32; 64]` transitions and dense perceptron vectors, valid UTF-8 pools with char-boundary monotonic offsets and strictly ascending sorted keys (`S3`, `S6`), exactly one `0x00` separator per `S6` merge key, and strictly ascending `S5` keys with `1..=4` targets per skeleton.
+
 ---
 
-## 7. License & Cargo Feature Isolation Matrix
+## 7. End-to-End Footprint, RSS & WASM Size Analysis
 
-| Artifact | Producer Crate | Source Data & License | Runtime Feature Gate in `kokek-core` | Linked in `--no-default-features` / WASM? |
+### 7.1 Native Process RSS & Startup Budget
+
+| Configuration | Legacy `430af6a` | v0.3 (`KKL1` + `KKM1`) | v0.3 Target |
+|---|---:|---:|---:|
+| Default (`--no-default-features` / MIT+Apache-2.0): `lexicon.kkl1` + `secim.kkm1` | `108.4 ms` init + `160.5 ms` `govde()`; `VmHWM` `64.9 -> 124.2 MB` | **`< 0.1 ms`** static (`~2.5 ms` w/ CRC); **`~6–9 MB` RSS** (`3.10 MiB` `.rodata` + `~2.5 MiB` runtime/binary + `~1.5 MiB` thread-local cache) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
+| Full (`--features ud`): adds `lemma.kkm1` + `upos.kkm1` | `+19.9 ms`, `VmHWM` `72.4 -> 130+ MB` | **`< 0.1 ms`** static; **`~9–12 MB` RSS** (`+2.00 MiB` `.rodata`, `0 B` heap) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
+| Optional `kokek-norm` (`norm.kkn1`, bootstrap v0.5) | N/A | **`< 1 ms`** release attach (`19,896 B` bootstrap `.rodata`; `0 B` embedded when `default-features = false`) | `< 1 ms` release attach (**PASS**) |
+
+### 7.2 WASM Binary Size Analysis & `< 2.3 MB raw` Hard Gate (`v0.4+`)
+
+At baseline `430af6a`, `wasm/kokek_wasm.wasm` (built with `default-features = false`, i.e., NO `lemma`/`upos`) was `3,549,457 B` raw (`2,377,138 B` gzip-9).
+
+In **v0.4 (`KKL2` + `0.20.1` morphotactics + unified `kokek-core::format` exposed identically on full and slim WASM)**, Fatih approved raising the `tools/wasm.sh` slim hard ceiling from `< 2.2 MB` (`v0.3-arch`, preserved on its frozen branch) to **`< 2,300,000 B` (`< 2.3 MB`) raw** so `secim_slim.kkm1` preserves full `τ = 1.45` accuracy and slim keeps full `formatAnalysis` + `toConllu` API parity:
+- **Full WASM (`wasm/kokek_wasm.wasm`):** `3,748,184 B` raw / `2,215,932 B` gzip-9 (`lexicon.kkl1` `1,828,200 B` + `secim.kkm1` `1,464,208 B` + code).
+- **Slim WASM (`wasm/kokek_wasm_slim.wasm`):** **`2,293,075 B` raw (`< 2,300,000 B` hard gate) / `1,159,356 B` gzip-9** (`lexicon_slim.kkl1` `1,209,400 B` [5 verified Zemberek 2026 dicts = `40,815` roots / `43,319` stems] + `secim_slim.kkm1` `627,856 B` [`τ = 1.45`, `61,581` entries] + shared `kokek-core` + `format` code).
+- **`kokek-norm` isolation:** `norm.kkn1` lives strictly inside the opt-in `kokek-norm` crate (`default = ["embedded-model"]`, `--no-default-features` embeds `0 B`) and adds `0 B` to `kokek-core` and `wasm/kokek_wasm_slim.wasm`.
+
+---
+
+## 8. License & Cargo Feature Isolation Matrix
+
+| Artifact | Producer Crate | Source Data & License | Runtime Feature Gate | Linked in `kokek-core` `--no-default-features` / WASM-slim? |
 |---|---|---|---|---|
-| `data/lexicon.kkl1` | `crates/kokek-compiler` | `data/zemberek/*.dict` + `noktali-kisaltmalar.txt` (**Apache-2.0**) | Always enabled (`default = []`) | **Yes** (Apache-2.0 compatible with `MIT OR Apache-2.0`) |
-| `data/secim.kkm1` | `crates/kokek-train` | TrMor2018 training split (**MIT**) | Always enabled (`default = []`) | **Yes** (MIT) |
-| `data/lemma.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA strictly excluded) | `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
-| `data/upos.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA strictly excluded) | `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
+| `crates/kokek-core/data/lexicon.kkl1` | `crates/kokek-compiler` | `data/zemberek/*.dict` + `noktali-kisaltmalar.txt` (**Apache-2.0**) | Always enabled in `kokek-core` (`default = []`) | **Yes** (Apache-2.0 compatible with `MIT OR Apache-2.0`) |
+| `crates/kokek-core/data/secim.kkm1` | `crates/kokek-train` | TrMor2018 training split (**MIT**) | Always enabled in `kokek-core` (`default = []`) | **Yes** (MIT) |
+| `crates/kokek-ud-data/data/lemma.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA strictly excluded) | `kokek-core` `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
+| `crates/kokek-ud-data/data/upos.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA strictly excluded) | `kokek-core` `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
+| `crates/kokek-norm/data/norm.kkn1` | `crates/kokek-compiler` (`build-norm`) | Bootstrap fixture (`MIT OR Apache-2.0`; replaced by trained corpus weights in Task 6 with SHA-256 provenance in `NORM.sha256`) | `kokek-norm` `#[cfg(feature = "embedded-model")]` (default on; `0 B` when `default-features = false`) | **No** (separate opt-in `kokek-norm` crate) |
 
 ### Isolation & Reproducibility Guarantees
 1. **Compile-time exclusion:** The `include_bytes!` declarations for `lemma.kkm1` and `upos.kkm1` live exclusively inside `crates/kokek-core/src/ud/mod.rs`, which is conditionally compiled with `#[cfg(feature = "ud")]`. When `ud` is disabled, neither file is read by `rustc`, keeping non-`ud` binaries 100% free of CC BY-SA 4.0 weights.

@@ -1,4 +1,4 @@
-//! Offline compiler for `kokek` zero-copy binary formats (`KKL1` lexicon & `KKM1` models).
+//! Offline compiler for `kokek` zero-copy binary formats (`KKL1` lexicon, `KKM1` models & `KKN1` normalization).
 //!
 //! Implements `docs/specs/binary-formats.md` with zero external runtime dependencies and
 //! `#![forbid(unsafe_code)]`.
@@ -10,6 +10,7 @@ pub mod hash;
 pub mod io_util;
 pub mod kkl1;
 pub mod kkm1;
+pub mod kkn1;
 pub mod prefix;
 
 use std::fmt;

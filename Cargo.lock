@@ -550,6 +550,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kokek-norm"
+version = "0.1.0"
+dependencies = [
+ "kokek-compiler",
+ "kokek-core",
+ "serde",
+]
+
+[[package]]
 name = "kokek-tantivy"
 version = "0.1.0"
 dependencies = [

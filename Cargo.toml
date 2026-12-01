@@ -49,6 +49,7 @@ required-features = ["ud"]
 members = [
     "crates/kokek-core",
     "crates/kokek-ud-data",
+    "crates/kokek-norm",
     "crates/kokek-compiler",
     "crates/kokek-train",
     "crates/kokek-cli",
