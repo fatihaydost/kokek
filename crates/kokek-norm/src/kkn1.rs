@@ -718,10 +718,14 @@ fn validate_string_offsets(
                 detail: "empty entry in string pool",
             });
         }
-        if require_single_nul && s.as_bytes().iter().filter(|&&b| b == 0).count() != 1 {
+        if require_single_nul
+            && (s.as_bytes().iter().filter(|&&b| b == 0).count() != 1
+                || s.starts_with('\0')
+                || s.ends_with('\0'))
+        {
             return Err(KokekError::InvalidLayout {
                 format: "KKN1",
-                detail: "merge key must contain exactly one NUL separator",
+                detail: "merge key must contain exactly one interior NUL separator",
             });
         }
         if require_strictly_sorted {
@@ -770,7 +774,7 @@ fn cmp_pair_key(stored: &[u8], left: &[u8], right: &[u8]) -> Ordering {
 #[derive(Clone)]
 enum ModelBytes {
     Static(&'static [u8]),
-    Owned(Arc<[u8]>),
+    Owned(Arc<Vec<u8>>),
 }
 
 impl ModelBytes {
@@ -778,7 +782,7 @@ impl ModelBytes {
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Static(b) => b,
-            Self::Owned(b) => b,
+            Self::Owned(b) => b.as_slice(),
         }
     }
 }
@@ -858,7 +862,7 @@ impl fmt::Debug for SkeletonIter<'_> {
 ///
 /// Supports both compile-time embedded models (`NormalizationModel::embedded`, gated by the
 /// `embedded-model` Cargo feature) and fully validated external images ([`Self::from_static`],
-/// [`Self::from_vec`], [`Self::from_file`]).
+/// [`Self::from_vec`], `NormalizationModel::from_file`).
 #[derive(Clone)]
 pub struct NormalizationModel {
     bytes: ModelBytes,
@@ -974,7 +978,7 @@ impl NormalizationModel {
     /// Always verifies magic, version, header alignment/bounds, schema hashes, full IEEE CRC-32,
     /// and internal section invariants.
     pub fn from_vec(bytes: Vec<u8>) -> Result<Self> {
-        Self::parse_inner(ModelBytes::Owned(Arc::from(bytes)), true)
+        Self::parse_inner(ModelBytes::Owned(Arc::new(bytes)), true)
     }
 
     /// Reads and fully validates a `KKN1` file from disk.

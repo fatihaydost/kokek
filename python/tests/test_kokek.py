@@ -405,7 +405,7 @@ def test_pep561_tip_bildirimleri():
     spell_sugg_sinif = next(
         d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "SpellSuggestion"
     )
-    assert {"__init__", "word", "kelime", "distance", "mesafe", "score", "__eq__", "__repr__"} <= {
+    assert {"__init__", "word", "kelime", "distance", "mesafe", "score", "puan", "__eq__", "__repr__"} <= {
         d.name for d in spell_sugg_sinif.body if isinstance(d, ast.FunctionDef)
     }
 
@@ -1057,11 +1057,27 @@ def test_v05_normalizer_constructors_and_model_loading(tmp_path: pathlib.Path) -
         else:
             raise AssertionError(f"expected ValueError for corrupt model {bad_file.name}")
 
-    # Direct dataclass construction & equality
+    # Direct dataclass construction & equality (snake_case canonical + PascalCase accepted)
     e1 = SpanEdit(0, 5, "ktiap", "kitap", "typo")
-    e2 = SpanEdit(0, 5, "ktiap", "kitap", "typo")
+    e2 = SpanEdit(0, 5, "ktiap", "kitap", "Typo")
     assert e1 == e2
+    assert e2.op == "typo"
     assert "typo" in repr(e1)
+    for pascal, canonical in [
+        ("Deascii", "deascii"),
+        ("Elongation", "elongation"),
+        ("InformalVerb", "informal_verb"),
+        ("Shorthand", "shorthand"),
+        ("Typo", "typo"),
+        ("Split", "split"),
+        ("Merge", "merge"),
+        ("ProperCasing", "proper_casing"),
+        ("Apostrophe", "apostrophe"),
+    ]:
+        e_pascal = SpanEdit(0, 1, "a", "b", pascal)  # type: ignore[arg-type]
+        e_snake = SpanEdit(0, 1, "a", "b", canonical)  # type: ignore[arg-type]
+        assert e_pascal == e_snake
+        assert e_pascal.op == canonical
     ns = NormalizedSentence("kitap", [e1])
     assert ns.text == "kitap"
     assert ns.edits == [e1]
@@ -1071,7 +1087,7 @@ def test_v05_normalizer_constructors_and_model_loading(tmp_path: pathlib.Path) -
     assert ss == SpellSuggestion("kitap", 0.5, 1.25)
     assert ss.word == ss.kelime == "kitap"
     assert ss.distance == ss.mesafe == 0.5
-    assert ss.score == 1.25
+    assert ss.score == ss.puan == 1.25
     assert "kitap" in repr(ss)
 
     # Invalid SpanEdit op -> ValueError
@@ -1243,7 +1259,10 @@ def test_v05_normalizer_turkish_aliases() -> None:
     assert len(det.edits) == 1 and det.edits[0].op == "split"
     assert tr_norm.yazim_kontrol("kitap") is True
     assert tr_norm.yazim_kontrol("ktiap") is False
-    assert tr_norm.oner("ktiap", 3)[0].kelime == "kitap"
+    tr_suggs = tr_norm.oner(kelime="ktiap", azami=3)
+    assert 1 <= len(tr_suggs) <= 3
+    assert tr_suggs[0].kelime == "kitap"
+    assert tr_suggs[0].puan == tr_suggs[0].score
     assert tr_norm.baglamli_oner(["ktiap", "okudum"], 0, 3)[0].kelime == "kitap"
 
     # Module-level Turkish convenience aliases

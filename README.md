@@ -19,7 +19,7 @@ Hedef: Zemberek 0.17.1 morfotaktiğiyle %100 uyumlu aday üretimi, sızıntısı
 
 Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin sıfır bağımlılıklı, `#![forbid(unsafe_code)]` korumalı aktarımı:
 
-- **Sıfır kopyalı ikili motor (`KKL1` + `KKM1`, `Clone + Send + Sync`):** `kokek-core` çalışma zamanında sıfır dış kasa bağımlılığı taşır ve üretim yolunda `.unwrap()` / `.expect()` kullanmaz. Önceden derlenmiş `data/lexicon.kkl1` ve `i16` nicelemeli `data/*.kkm1` tabloları (eski `f32` `.bin` ağırlıklarına karşı `0,0000` puan sapmayla) sayesinde soğuk `Analyzer::new()` **`0,60–0,63 ms` / `3,48–3,61 MB` VmHWM** (`~174–181×` hızlanma, `~18×` düşük bellek), soğuk türemiş `stem("okuyucular")` **`0,8 µs` / `4,69 MB`**, tam soğuk UD zinciri (`--features ud`) **`1,13–1,33 ms` / `8,72–8,82 MB`** değerlerine iner; ayrıntılar [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md) belgesindedir.
+- **Sıfır kopyalı ikili motor (`KKL1` + `KKM1`, `Clone + Send + Sync`):** `kokek-core` çalışma zamanında sıfır dış kasa bağımlılığı taşır ve üretim yolunda `.unwrap()` / `.expect()` kullanmaz. Önceden derlenmiş `crates/kokek-core/data/lexicon.kkl1` ve `i16` nicelemeli `crates/kokek-{core,ud-data}/data/*.kkm1` tabloları (eski `f32` `.bin` ağırlıklarına karşı `0,0000` puan sapmayla) sayesinde v0.3 taban ölçümünde soğuk `Analyzer::new()` **`0,60–0,63 ms` / `3,48–3,61 MB` VmHWM** (`~174–181×` hızlanma, `~18×` düşük bellek), soğuk türemiş `stem("okuyucular")` **`0,8 µs` / `4,69 MB`**, tam soğuk UD zinciri (`--features ud`) **`1,13–1,33 ms` / `8,72–8,82 MB`** değerlerine iner; ayrıntılar [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md) belgesindedir.
 - **İsim, sıfat, zamir ve fiil morfotaktiği (statik CSR otomat):** çoğul, iyelik, hâl, `-ki`, zamirler (`PronounMask(u64)`), bileşik isim, örtük çoğul, `su`/`akarsu`, çatı, olumsuzluk, yeterlik/tezlik/sürerlik, zaman, kip, kişi ve ek-fiil (`okuyamadım`, `okutturdu`, `evdeydim`, `kitaplarımızdandır`, `değilim`).
 - **Yapım-koruyan gövde (`Analysis::stem`) ve türemiş sözcük türü (`Analysis::derived_pos`):** `stem()` yapım eklerini koruyup yalnız çekim eklerini soyar (`kulaklığım → kulaklık`, `gözlükçüler → gözlükçü`, `okuyucular → okuyucu`, `önemlidir → önemli`), `root` en derin sözlük köküne (`kulak`, `gözlük`, `oku`, `önem`) iner, `derived_pos()` tüm yapım zincirini izleyerek türemiş son türü (`önem+li`: `Noun → Adjective`) hesaplar.
 - **Çift yönlü üretim (`generate`) ve akıllı ek bağlayıcı (`attach`):** Aynı CSR otomatı ve ses uyumu motoruyla kökten biçim üretir (`generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl])` → `"kitaplarımızdan"`, `generate("git", Pos::Verb, &[Prog1, A1sg])` → `"gidiyorum"`). `attach()` ise rakamlara (`1923'te`, `5.'si`), kısaltmalara (`TBMM'ye`, `T.C.'nin`), özel adlara (`Tokat'a`, `İkbal'e`), cins isimlere (`saatte`, `kalbi`, `anasınıfında`) ve sözlük dışı terimlere (`finteği`) TDK kesme kurallarıyla (`ApostrophePolicy`) ek bağlar.
@@ -33,7 +33,7 @@ Zemberek 0.17.1'in isim, sıfat, zamir, fiil ve kapalı sınıf morfotaktiğinin
 - **Bağlamalar ve canlı vitrin:**
   - **Tantivy (`tantivy/`):** İngilizce birincil API (`register`, `register_stem`, `register_two_stage`, `query_parser_flexible`, `TokenizerMode`) ve `kokek_tantivy::tr` Türkçe takma adlarıyla derin kök ve yapım-koruyan gövde indeksleme/sorgulama (`MIT OR Apache-2.0`).
   - **Python (`python/`):** PyO3 (`abi3`, Python ≥ 3.10), GIL bırakan toplu API, PEP 561 `.pyi` tip bildirimleri, v0.3 yöntemleri (`generate`, `attach`, `syllabify`, `split_compound`, `restore_diacritics`, `ud_feats`), Türkçe takma adlar ve tek satırlık **`kokek.compat`** geçiş bağdaştırıcıları (`zeyrek` ve `TurkishStemmer`).
-  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** `wasm-bindgen` kullanmayan yalın C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`, `MIT OR Apache-2.0`; S7 tam uyumlu `wasm-release` derlemesi **`3.604.793` bayt / `gzip -9`: `2.133.984` bayt**, Node.js soğuk `load()` **`9,62 ms`**, ilk `analyzeText()` **`2,45 ms`**, `resetDictionary()` **`0,032 ms`**), [canlı laboratuvar vitrini](https://fatihaydost.github.io/kokek/) (`demo/index.html`).
+  - **WASM ve Tarayıcı (`wasm/`, `demo/`):** `wasm-bindgen` kullanmayan yalın C ABI + sıfır bağımlılıklı ES/TS modülü (`wasm/kokek.js`, `wasm/kokek.d.ts`, `MIT OR Apache-2.0`; v0.5 tam ikili **`3.930.098` B / `gzip -9`: `2.288.426` B**, slim **`2.293.670` B / `gzip -9`: `1.158.555` B**; tarihsel v0.3 S7 tabanı `3.604.793` B / `2.133.984` B gz9, Node.js soğuk `load()` **`9,62 ms`**, ilk `analyzeText()` **`2,45 ms`**, `resetDictionary()` **`0,032 ms`**), [canlı laboratuvar vitrini](https://fatihaydost.github.io/kokek/) (`demo/index.html`).
 
 Ölçüm (kelime başına çözümleme kümesi, Zemberek 0.17.1'e karşı; `tools/altin-veri.sh`):
 
@@ -158,7 +158,7 @@ assert_eq!(ctx[0].word, "akşamlar");
 // Türkçe takma adlar için: `use kokek::norm::tr::{Normallestirici, NormallestiriciTrExt};`
 ```
 
-Gömülü ağırlık olmadan derlemek (`wasm32-unknown-unknown` veya dış model yükleme için) isterseniz `kokek-norm = { version = "0.5", default-features = false }` kullanıp `NormalizationModel::from_file` veya `NormalizationModel::from_vec` ile `Normalizer::with_model` çağırabilirsiniz.
+Gömülü ağırlık olmadan derlemek (`wasm32-unknown-unknown` veya dış model yükleme için) isterseniz `kokek-norm = { version = "0.5", default-features = false }` kullanıp `NormalizationModel::from_file` veya `NormalizationModel::from_vec` ile `Normalizer::with_model` çağırabilirsiniz. *(Kanallar arası `SpanOp` biçimi: Rust `serde`, `kokek-cli` JSON ve `kokek-wasm` JSON çıktıları **PascalCase** — örn. `"Split"`, `"InformalVerb"`, `"ProperCasing"` — üretir; Python `SpanEdit.op` kanonik **`snake_case`** — örn. `"split"`, `"informal_verb"`, `"proper_casing"` — döndürür ve `SpanEdit(...)` kurucusunda her iki biçimi de kabul eder.)*
 
 ### Komut Satırı (`kokek-cli`)
 
@@ -176,22 +176,22 @@ Yalnız morfoloji isteyen kurulumlar `--no-default-features` ile `kokek-norm` ol
 
 ### Doğrulanmış Run 3 (`c3860fe5`) Ölçümleri ve Zemberek `0.20.1` Kıyası
 
-Tüm ölçümler sızıntısız kilitli değerlendirme protokolünde (`Intel Core i5-11400H`, tek çekirdek `taskset -c 5`, hız/başlangıç/RSS için 5 bağımsız soğuk süreç medyanı; `typos_4000` yazım denetiminde `CacheConfig::Disabled`) mühürlü Run 3 `norm.kkn1` (`SHA-256: c3860fe5...`) ve canlı `Zemberek 0.20.1` üzerinde alınmıştır:
+Tüm ölçümler sızıntısız kilitli değerlendirme protokolünde (`Intel Core i5-11400H`, tek çekirdek `taskset -c 5`; `kokek-norm` hız/başlangıç/RSS için 5 bağımsız soğuk süreç medyanı; `typos_4000` yazım denetiminde `CacheConfig::Disabled`) mühürlü Run 3 `norm.kkn1` (`SHA-256: c3860fe5...`) ve canlı `Zemberek 0.20.1` üzerinde alınmıştır. *(`Zemberek 0.20.1` hız ve başlangıç süreleri tek koşuluk `taskset -c 5` JIT-ısınmış `tools/zemberek-norm-olcum.sh` ölçümünden, `664 MiB` RSS ise `2026-11-29` taban ölçümünden gelir.)*
 
 | Ölçüt | `kokek-norm` (Run 3) | `Zemberek 0.20.1` | Not |
 |---|---:|---:|---|
 | Yazım denetimi `typos_4000` (bağlamlı, Top-1 / Top-5 CI) | **`%89,22` / `%95,45`** | `%55,75` / `%62,18` | `+33,47` puan Top-1 (yalıtılmış: `%88,30` / `%95,50`) |
-| Yazım denetimi medyan gecikme (`p50`, önbelleksiz) | **`476,5 µs`** | `181,7 µs` | yalıtılmış: `482,1 µs` |
-| Normalleştirici hızı (taze `Analyzer`, `#Turki$hTweets`) | **`18,5 bin` tok/sn** | `2,5 bin` tok/sn | **`7,4×`** (`18.522` `[17,9k–18,8k]`) |
-| Deasciifier hızı (`#Turki$hTweets`) | **`82,8 bin` tok/sn** | `15,5 bin` tok/sn | **`5,4×`** (`82.784` `[80,5k–86,1k]`) |
+| Yazım denetimi medyan gecikme (`p50`, önbelleksiz) | `476,5 µs` | **`181,7 µs`** | yalıtılmış: `482,1 µs` |
+| Normalleştirici hızı (taze `Analyzer`, `#Turki$hTweets`) | **`18,5 bin` tok/sn** | `2,5 bin` tok/sn | **`7,4×`** (`18.522` `[17,9 bin–18,8 bin]`) |
+| Deasciifier hızı (`#Turki$hTweets`) | **`82,8 bin` tok/sn** | `15,5 bin` tok/sn | **`5,4×`** (`82.784` `[80,5 bin–86,1 bin]`) |
 | Soğuk başlangıç (`Normalizer::new` / `Analyzer` dâhil) | **`0,031 ms`** (`0,628 ms`) | `4.017 ms` | sıfır kopyalı `KKN1` eki |
 | Yerel doruk bellek (Peak RSS) | **`21,16 MiB`** | `664 MiB` | **`31×`** daha düşük bellek |
-| Model boyutu (`norm.kkn1` ham / `gzip -9`) | **`8,17 MB` / `6,87 MB`** | JVM + >50 MB | tek paylaşılan sıfır kopyalı ikili |
-| WASM slim boyutu / yüklü `norm.kkn1` WASM belleği | **`2.293.670 B`** / **`20,25 MiB`** | — | slim `< 2,3 MB` dokunulmadı; WASM `< 40 MiB` |
+| Model boyutu (`norm.kkn1` ham / `gzip -9`) | **`8,17 MB` / `6,87 MB`** | JVM + 17,4 MB norm JAR (27,7 MB tüm JAR / 24,9 MB ham LM) | tek paylaşılan sıfır kopyalı ikili |
+| WASM slim boyutu / yüklü `norm.kkn1` WASM belleği | **`2.293.670 B`** / **`12,44 MiB`** | — | slim `< 2,3 MB` dokunulmadı; WASM `< 40 MiB` |
 | `TrMor2018 <DOC> b%10==9` temiz resmî metin koruma | **`%99,52`** (`40.447/40.644`) | — | `53,3 bin` tok/sn |
 | `#Turki$hTweets` Deasc `Clean-IV` / `Foreign-keep` (CI) | **`%99,49`** CS / **`%95,75`** CI | `%99,28` CS / `%89,96` CI | ikisinde de önde |
 | `#Turki$hTweets` Norm `Clean-IV` (CS) / `Foreign-keep` (CS / CI) | **`%99,36`** / **`%74,19` / `%88,17`** | `%99,29` / `%57,59` / `%87,93` | CS ve CI'da önde |
-| `#Turki$hTweets` Norm Saf Deascii (CS / CI) | **`%93,64` / `%93,68`** | `%95,92` / `%96,61` | tekil Deasciifier'dan `+2,20` puan önde |
+| `#Turki$hTweets` Norm Saf Deascii (CS / CI) | `%93,64` / `%93,68` | **`%95,92` / `%96,61`** | tekil Deasciifier'dan `+2,20` puan önde |
 | `#Turki$hTweets` Deasc Saf Deascii (CS / CI) | `%91,39` / `%91,48` | **`%96,72` / `%96,86`** | sosyal medya farkı (aşağıda) |
 | `#Turki$hTweets` Norm `1 - WER` (CS / CI) | `%87,33` / `%88,85` | **`%91,24` / `%93,09`** | sosyal medya farkı (aşağıda) |
 | `#Turki$hTweets` Norm `Sent Exact` (CS / CI) | `%42,40` / `%47,15` | **`%57,55` / `%65,50`** | sosyal medya farkı (aşağıda) |
@@ -199,7 +199,7 @@ Tüm ölçümler sızıntısız kilitli değerlendirme protokolünde (`Intel Cor
 **Sosyal medya açığı ve bilinen `v0.5.0` sınırları (dürüst raporlama):**
 
 - `kokek-norm`, sıfır veri sızıntısı ilkesiyle yalnız temiz çağdaş Türkçe web metninden (`moganai/turkishfineweb2-cleaned` / `FineWeb-2 tur_Latn`, ODC-By 1.0) ve `TrMor2018` eğitim diliminden eğitildi; `#Turki$hTweets` değerlendirme kümesi eğitime ve ayarlamaya hiç girmedi. Bu nedenle `#Turki$hTweets` üzerindeki tekil Deasciifier Saf Deascii (`%91,39` CS / `%91,48` CI; tam `Normalizer` aynı dilimde `%93,64` CS / `%93,68` CI'a çıkar), Normalizer `1 - WER` (`%87,33` / `%88,85` vs Zemberek `%91,24` / `%93,09`) ve `Sent Exact` (`%42,40` / `%47,15` vs Zemberek `%57,55` / `%65,50`) değerleri, Twitter'a özgü günlük konuşma sözlükleriyle gelen Zemberek `0.20.1`'in gerisindedir. Fark ağırlıklı olarak konuşma/Twitter etiketlerinde toplanır: `accent` (`%57,35` vs `%85,12`), `int` (`%46,86` vs `%79,17`), `unint` (`%31,17` vs `%57,31`), `proper` CS (`%38,78` vs `%59,75`) ve `joint` (`%0,00`).
-- Bilinen `v0.5.0` sınırı: `S3` marka/kısaltma tablosunda yer almayan küçük harfli kısaltmalar `Normalizer`'da aşırı düzeltilebilir (`OOV-well_formed-abbr` `%56,83` CI; örn. `tşk → TSK`, `fbi → FB'i`, `yrd → yerde`). Bu dar kapsamlı sınır `v0.5.1` için kayda alındı.
+- Bilinen `v0.5.0` sınırı: `S3` marka/kısaltma tablosunda yer almayan küçük harfli kısaltmalar `Normalizer`'da aşırı düzeltilebilir (atomik `abbr` **`%56,83` CI**, saf `OOV-well_formed-abbr` **`%68,1` CI**; örn. `tşk → TSK`, `fbi → FB'i`, `yrd → yerde`). Bu dar kapsamlı sınır `v0.5.1` için kayda alındı.
 
 ### `0.5.0` Paket ve Lisans Özeti
 
@@ -211,7 +211,7 @@ Tüm ölçümler sızıntısız kilitli değerlendirme protokolünde (`Intel Cor
 | `kokek` | `0.5.0` | `MIT OR Apache-2.0` | Kök cephe kasası (`default = []`; isteğe bağlı `norm`, `ud`, `slim`, `serde`, `rayon`) |
 | `kokek-cli` | `0.5.0` | `MIT OR Apache-2.0` | `0` dış bağımlılık (`kokek-core` + varsayılan `kokek-norm`), `#![forbid(unsafe_code)]` |
 | `kokek-tantivy` | `0.5.0` | `MIT OR Apache-2.0` | `kokek` + `tantivy 0.27`, `#![forbid(unsafe_code)]` |
-| `kokek-wasm` (npm) | `0.5.0` | `MIT OR Apache-2.0` | `0` JS bağımlılığı; slim `2.293.670 B` (`< 2,3 MB`); tembel yüklü `norm.kkn1` (`20,25 MiB` WASM belleği) |
+| `kokek-wasm` (npm) | `0.5.0` | `MIT OR Apache-2.0` | `0` JS bağımlılığı; slim `2.293.670 B` (`< 2,3 MB`); tembel yüklü `norm.kkn1` (`12,44 MiB` WASM belleği) |
 | `kokek` (Python) | `0.5.0` | `(MIT OR Apache-2.0) AND CC-BY-SA-4.0` | PyO3 `abi3` (Python ≥ 3.10), `ud` + `kokek-norm` dâhil, PEP 561 `.pyi` |
 
 ## Ölçüm
@@ -510,16 +510,16 @@ console.log(a.suggestInContext(["iyi", "aksamlar"], 1, 3));  // -> [{ word: "ak�
 a.unloadNormalizer();
 ```
 
-`kokek-wasm` (`wasm/`, birincil İngilizce API + %100 uyumlu Türkçe takma adlar ve `MiniSearch` / `Orama` / `FlexSearch` kancaları için bkz. [wasm/README.md](wasm/README.md)), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json`, %100 `MIT OR Apache-2.0`) sunar. `v0.5`'te tam WASM ikilisi `norm.kkn1` ağırlıklarını gömmeden tembel yükleme (`loadNormalizer`) desteği ekler (`norm.kkn1` yüklüyken WASM doğrusal belleği **`20,25 MiB`**, `< 40 MiB` sınırının altında); `wasm/kokek_wasm_slim.wasm` ise **`2.293.670` bayt** (`< 2,3 MB`) olarak değişmeden kalır. Canlı vitrindeki **"Normalleştirme"** sekmesi (`demo/index.html`) ilk açılışta `norm.kkn1` indirmez, yalnız sekme seçildiğinde `./norm.kkn1` dosyasını yükleyip Tam Normalleştirme, Deasciifier ve Bağlamsal Yazım kiplerini tarayıcıda çalıştırır.
+`kokek-wasm` (`wasm/`, birincil İngilizce API + %100 uyumlu Türkçe takma adlar ve `MiniSearch` / `Orama` / `FlexSearch` kancaları için bkz. [wasm/README.md](wasm/README.md)), `default-features = false` ile derlenerek UD modellerini dışarıda bırakır ve `wasm-bindgen` kullanmadan düz C ABI ile sıfır bağımlılıklı ES modül sarmalayıcısı (`wasm/kokek.js`, `wasm/kokek.d.ts`, `wasm/package.json`, %100 `MIT OR Apache-2.0`) sunar. `v0.5`'te tam WASM ikilisi `norm.kkn1` ağırlıklarını gömmeden tembel yükleme (`loadNormalizer`) desteği ekler (`norm.kkn1` yüklüyken WASM doğrusal belleği **`12,44 MiB`**, `< 40 MiB` sınırının altında); `wasm/kokek_wasm_slim.wasm` ise **`2.293.670` bayt** (`< 2,3 MB`) olarak değişmeden kalır. Canlı vitrindeki **"Normalleştirme"** sekmesi (`demo/index.html`) ilk açılışta `norm.kkn1` indirmez, yalnız sekme seçildiğinde `./norm.kkn1` dosyasını yükleyip Tam Normalleştirme, Deasciifier ve Bağlamsal Yazım kiplerini tarayıcıda çalıştırır.
 
 ## UPOS
 
-Tam UD 2.18 test bölümlerinde (`49.637` MWT yüzey tokenı) güncel `data/upos.bin` (~1,49 MB, CC BY-SA 4.0) ile hem eşleşen alan-içi `Stanza 1.15.0` paketlerinin (`boun`/`imst`/`kenet`/`penn`) hem de tek paketli `Stanza 1.15.0` (`imst`) kurulumunun karşılaştırması (tam CPU/GPU hız ve Lemma tablosu yukarıdadır):
+Tam UD 2.18 test bölümlerinde (`49.637` MWT yüzey tokenı) `crates/kokek-ud-data/data/upos.kkm1` (eğitim ara dosyası `data/upos.bin` ile `0,0000` puan sapmalı `i16` nicelemeli ağırlık, CC BY-SA 4.0) ile hem eşleşen alan-içi `Stanza 1.15.0` paketlerinin (`boun`/`imst`/`kenet`/`penn`) hem de tek paketli `Stanza 1.15.0` (`imst`) kurulumunun karşılaştırması (tam CPU/GPU hız ve Lemma tablosu yukarıdadır):
 
 | Ölçüt (`49.637` MWT yüzey tokenı) | BOUN | IMST *(kokek için eğitimde yok)* | Kenet | Penn | Ağırlıklı toplam |
 |---|---:|---:|---:|---:|---:|
 | `Stanza 1.15.0` *(eşleşen paket: `boun`/`imst`/`kenet`/`penn`, alan-içi)* | **%93,09** | **%93,15** | **%92,22** | **%94,19** | **%93,01** |
-| **kokek (`data/upos.bin`)** | %89,80 | %90,09 | %91,86 | %93,57 | %91,36 |
+| **kokek (`upos.kkm1`)** | %89,80 | %90,09 | %91,86 | %93,57 | %91,36 |
 | `Stanza 1.15.0` *(`imst` tek paket)* | %86,77 | **%93,15** | %86,62 | %86,49 | %87,91 |
 
 Ortak ilk 300 cümlelik yardımcı örneklemde doğal UD etiketi üreten `kokek` ile yaklaşık tür eşlemeli morfolojik çözümleyicilerin (`deney1_morfoloji.json`, `12.296` token) kıyası (`Stanza 1.15.0` ve `Trankit 1.1` tam `49.637` tokenlık CPU/GPU kıyası yukarıdaki UD 2.18 tablosundadır):

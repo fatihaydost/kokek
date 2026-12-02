@@ -1,0 +1,42 @@
+Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+=======================================================================
+
+SPDX-License-Identifier: CC-BY-SA-4.0
+
+The binary model weights distributed in the `kokek-ud-data` crate
+(`data/lemma.kkm1` and `data/upos.kkm1`) are trained from Universal
+Dependencies Turkish treebanks licensed under Creative Commons
+Attribution-ShareAlike 4.0 International (CC BY-SA 4.0):
+
+- UD_Turkish-BOUN: https://github.com/UniversalDependencies/UD_Turkish-BOUN
+- UD_Turkish-Kenet: https://github.com/UniversalDependencies/UD_Turkish-Kenet
+- UD_Turkish-Penn: https://github.com/UniversalDependencies/UD_Turkish-Penn
+
+(`UD_Turkish-IMST`, which carries a CC BY-NC-SA 3.0 license, is strictly
+excluded from training and from all distributed model artifacts.)
+
+Accordingly, the model weights and package contents of `kokek-ud-data`
+are licensed under the Creative Commons Attribution-ShareAlike 4.0
+International License.
+
+Summary of Terms:
+- You are free to share (copy and redistribute the material in any medium
+  or format) and adapt (remix, transform, and build upon the material for
+  any purpose, even commercially), provided that:
+  1. Attribution — You must give appropriate credit, provide a link to
+     the license, and indicate if changes were made.
+  2. ShareAlike — If you remix, transform, or build upon the material,
+     you must distribute your contributions under the same license as
+     the original.
+  3. No additional restrictions — You may not apply legal terms or
+     technological measures that legally restrict others from doing
+     anything the license permits.
+
+Full Legal Code:
+  https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Human-Readable Summary:
+  https://creativecommons.org/licenses/by-sa/4.0/
+
+See the accompanying `NOTICE` file for full provenance and attribution
+details across all `kokek` components.

@@ -685,10 +685,11 @@ Three independent 64-bit FNV-1a domain constants guard against feature-extractor
 ```rust
 pub const CHAR_SCHEMA_HASH: u64 =
     fnv1a_64(b"kokek:kkn1:char-harmony:v1|states=8|trans=64|hash=fnv1a64|quant=i16");
-pub const DEASC_SCHEMA_HASH: u64 =
-    fnv1a_64(b"kokek:kkn1:deasc-perceptron:v1|hash=fnv1a64|quant=i16+f32dense");
+pub const DEASC_SCHEMA_HASH: u64 = fnv1a_64(
+    b"kokek:kkn1:deasc-perceptron:v2|dim=23|root_uni=1|secim=1|hash=fnv1a64|quant=i16+f32dense",
+);
 pub const NORM_SCHEMA_HASH: u64 =
-    fnv1a_64(b"kokek:kkn1:norm-lattice:v1|hash=fnv1a64|quant=i16+f32dense");
+    fnv1a_64(b"kokek:kkn1:norm-lattice:v2|dim=28|s4_sync=1|hash=fnv1a64|quant=i16+f32dense");
 ```
 
 All radix and skeleton hash keys finish with the bijective MurmurHash3 64-bit finalizer `mix64`:

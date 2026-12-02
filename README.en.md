@@ -32,12 +32,12 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 
 ## Key Highlights & v0.3 Zero-Copy Architecture
 
-- **Zero-copy `KKL1` + `KKM1` binary engine (`0` runtime deps, `#![forbid(unsafe_code)]`, `0` prod `.unwrap()`):** Precompiled `data/lexicon.kkl1` and `i16`-quantized `data/*.kkm1` models (`0.0000 pp` prediction delta vs legacy `f32` `.bin`) drop cold `Analyzer::new()` to **`0.597–0.628 ms` / `3.48–3.61 MB` `VmHWM`** (`~174–181×` faster, `~18×` lower RSS), cold `tokenize::sentences()` to **`8.1 µs`** (`584×` faster), cold derived `stem("okuyucular")` to **`0.8 µs` / `4.69 MB`** (`~200,000×` faster), and full cold UD init (`--features ud`) to **`1.13–1.33 ms` / `8.72–8.82 MB`**, while lifting `examples/hiz` throughput to **`75,632 tok/s`** at **`14.2 MB` RSS** (`5.1×` lower RSS). Full before/after measurements: [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md).
+- **Zero-copy `KKL1` + `KKM1` binary engine (`0` runtime deps, `#![forbid(unsafe_code)]`, `0` prod `.unwrap()`):** Precompiled `crates/kokek-core/data/lexicon.kkl1` and `i16`-quantized `crates/kokek-{core,ud-data}/data/*.kkm1` models (`0.0000 pp` prediction delta vs legacy `f32` `.bin`) drop cold `Analyzer::new()` (v0.3 baseline) to **`0.597–0.628 ms` / `3.48–3.61 MB` `VmHWM`** (`~174–181×` faster, `~18×` lower RSS), cold `tokenize::sentences()` to **`8.1 µs`** (`584×` faster), cold derived `stem("okuyucular")` to **`0.8 µs` / `4.69 MB`** (`~200,000×` faster), and full cold UD init (`--features ud`) to **`1.13–1.33 ms` / `8.72–8.82 MB`**, while lifting `examples/hiz` throughput to **`75,632 tok/s`** at **`14.2 MB` RSS** (`5.1×` lower RSS). Full before/after measurements: [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md).
 - **Zemberek 0.17.1 morphotactic parity on a static CSR automaton:** Exact candidate-set match (`1,293,700 / 1,293,700`, `100.00%`, `1,776,947` TP, `0` extra, `0` missing) across `TrMorphTester` (`163,112` words) and `1.13M+` generated nominal and verbal forms, using a read-only `.rodata` CSR transition table + `PronounMask(u64)`.
 - **Bidirectional `generate()`, smart `attach()`, and linguistic primitives:** The same CSR automaton and phonology engine synthesize surface forms (`generate("kitap", Pos::Noun, &[A3pl, P1pl, Abl])` → `"kitaplarımızdan"`), attach TDK-compliant suffixes to numerals, abbreviations, proper nouns, common words, and OOV terms (`attach("1923", &SuffixSpec::parse("da")?)` → `"1923'te"`, `"TBMM'ye"`, `"saatte"`), split syllables (`syllabify`, `syllabify_strict`), decompose compounds (`split_compound`), restore diacritics (`restore_diacritics`), and emit weight-free UD v2 morphological features (`Analysis::to_ud_feats()` → `UdFeats`, pure `MIT OR Apache-2.0`).
 - **Three indexing granularities:** Deep dictionary roots (`root`: **`78.87`** 3-dataset / `3,132`-query clean micro nDCG@10; Two-Stage **`78.86`**), derivation-preserving stems (`stem`: **`78.89`** micro nDCG@10, **`88.01`** on `TQuAD-2`), and opt-in Universal Dependencies lexicalized lemmas (`disambiguate_lemma`), UPOS tags (`disambiguate_upos`), joint disambiguation (`disambiguate_full`), and derived part-of-speech tracking (`Analysis::derived_pos`, e.g., `önem+li`: `Noun → Adjective`).
 - **Pure `MIT OR Apache-2.0` default (`default = []`):** `kokek` and `kokek-core` ship pure permissive by default (`lexicon.kkl1` + `secim.kkm1` + rule-based `UdFeats`, zero `CC BY-SA 4.0` weights). Opt-in `features = ["ud"]` adds `CC BY-SA 4.0` `lemma.kkm1` & `upos.kkm1`; optional `serde` and `rayon` features are also available.
-- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`wasm-release` S7 full-parity binary: **`3,604,793 B` raw / `2,133,984 B` `gzip -9`**, `-10.2%` wire size; Node.js cold `load()` **`9.62 ms`**, first `analyzeText()` **`2.45 ms`**, O(1) `resetDictionary()` **`0.032 ms`**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)**, or run it locally:
+- **Zero-dependency WASM & Live Search Laboratory (`demo/`):** Compiled directly to `wasm32-unknown-unknown` over a plain C ABI without `wasm-bindgen` (`v0.5` full binary: **`3,930,098 B` raw / `2,288,426 B` `gzip -9`**, slim: **`2,293,670 B` raw / `1,158,555 B` `gzip -9`**; historical `v0.3` S7 baseline: `3,604,793 B` raw / `2,133,984 B` `gzip -9`, Node.js cold `load()` **`9.62 ms`**, first `analyzeText()` **`2.45 ms`**, O(1) `resetDictionary()` **`0.032 ms`**). Try the hosted interactive laboratory at **[https://fatihaydost.github.io/kokek/](https://fatihaydost.github.io/kokek/)**, or run it locally:
 
 ```bash
 ./tools/wasm.sh && python3 -m http.server -d demo 8080
@@ -156,7 +156,7 @@ assert_eq!(ctx[0].word, "akşamlar");
 // Turkish aliases: `use kokek::norm::tr::{Normallestirici, NormallestiriciTrExt};`
 ```
 
-To build without embedded weights (for `wasm32-unknown-unknown` or external model loading), use `kokek-norm = { version = "0.5", default-features = false }` and load `norm.kkn1` via `NormalizationModel::from_file` or `NormalizationModel::from_vec` with `Normalizer::with_model`.
+To build without embedded weights (for `wasm32-unknown-unknown` or external model loading), use `kokek-norm = { version = "0.5", default-features = false }` and load `norm.kkn1` via `NormalizationModel::from_file` or `NormalizationModel::from_vec` with `Normalizer::with_model`. *(Cross-channel `SpanOp` casing: Rust `serde`, `kokek-cli` JSON, and `kokek-wasm` JSON emit **PascalCase** — e.g. `"Split"`, `"InformalVerb"`, `"ProperCasing"` — whereas Python `SpanEdit.op` emits canonical **`snake_case`** — e.g. `"split"`, `"informal_verb"`, `"proper_casing"` — while accepting both in `SpanEdit(...)`.)*
 
 ### 1c. Command-Line Interface (`kokek-cli`)
 
@@ -295,7 +295,7 @@ See [python/README.md](python/README.md) for `bm25s` / `rank-bm25` / `SQLite FTS
 
 ### 4. WebAssembly / JS & TS (`kokek-wasm`)
 
-Zero `wasm-bindgen` and zero JS runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`). In `v0.5`, the full WASM binary adds lazy-loaded `norm.kkn1` support (`0 B` embedded weights; **`20.25 MiB`** WASM linear memory with `norm.kkn1` loaded, well under the `40 MiB` budget), while `wasm/kokek_wasm_slim.wasm` remains untouched at **`2,293,670 B`** (`< 2.3 MB`). In the live demo ([fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)), the **"Normalleştirme"** tab fetches `./norm.kkn1` only on first activation (zero bytes fetched on initial page load) and runs Full Normalization, Deasciifier, and Contextual Spelling directly in the browser:
+Zero `wasm-bindgen` and zero JS runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`). In `v0.5`, the full WASM binary adds lazy-loaded `norm.kkn1` support (`0 B` embedded weights; **`12.44 MiB`** WASM linear memory with `norm.kkn1` loaded, well under the `40 MiB` budget), while `wasm/kokek_wasm_slim.wasm` remains untouched at **`2,293,670 B`** (`< 2.3 MB`). In the live demo ([fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)), the **"Normalleştirme"** tab fetches `./norm.kkn1` only on first activation (zero bytes fetched on initial page load) and runs Full Normalization, Deasciifier, and Contextual Spelling directly in the browser:
 
 ```js
 import { load } from "kokek-wasm"; // or "./wasm/kokek.js" in static browser setups (alias: `yukle`)
@@ -357,22 +357,22 @@ All latency, memory, and throughput measurements were collected on an **11th Gen
 
 ### 0. v0.5 Normalization, Deasciification & Spellchecking (Sealed Run 3 `c3860fe5` vs Live Zemberek `0.20.1`)
 
-Measured under a zero-leakage locked evaluation protocol (`Intel Core i5-11400H`, `taskset -c 5`, 5 independent cold-process medians for speed/startup/RSS, `CacheConfig::Disabled` on `typos_4000`) comparing sealed Run 3 `norm.kkn1` (`SHA-256: c3860fe5...`) side-by-side against live `Zemberek 0.20.1`:
+Measured under a zero-leakage locked evaluation protocol (`Intel Core i5-11400H`, `taskset -c 5`, 5 independent cold-process medians for `kokek-norm` speed/startup/RSS, `CacheConfig::Disabled` on `typos_4000`) comparing sealed Run 3 `norm.kkn1` (`SHA-256: c3860fe5...`) side-by-side against live `Zemberek 0.20.1`. *(`Zemberek 0.20.1` throughput and init times come from a single `taskset -c 5` JIT-warmed run via `tools/zemberek-norm-olcum.sh`, and `664 MiB` RSS comes from the `2026-11-29` baseline.)*
 
 | Metric | `kokek-norm` (Run 3) | `Zemberek 0.20.1` | Notes |
 |---|---:|---:|---|
 | Spellchecker `typos_4000` (ctx, Top-1 / Top-5 CI) | **`89.22%` / `95.45%`** | `55.75%` / `62.18%` | `+33.47 pp` Top-1 lead (isolated: `88.30%` / `95.50%`) |
-| Spellchecker median latency (`p50`, uncached) | **`476.5 µs`** | `181.7 µs` | isolated: `482.1 µs` |
+| Spellchecker median latency (`p50`, uncached) | `476.5 µs` | **`181.7 µs`** | isolated: `482.1 µs` |
 | Normalizer throughput (fresh `Analyzer`, `#Turki$hTweets`) | **`18.5k tok/s`** | `2.5k tok/s` | **`7.4×`** (`18,522` `[17.9k–18.8k]`) |
 | Deasciifier throughput (`#Turki$hTweets`) | **`82.8k tok/s`** | `15.5k tok/s` | **`5.4×`** (`82,784` `[80.5k–86.1k]`) |
 | Cold startup (`Normalizer::new` / w/ `Analyzer`) | **`0.031 ms`** (`0.628 ms`) | `4,017 ms` | zero-copy `KKN1` attach |
 | Native Peak RSS | **`21.16 MiB`** | `664 MiB` | **`31×`** lower memory |
-| Model size (`norm.kkn1` raw / `gzip -9`) | **`8.17 MB` / `6.87 MB`** | JVM + >50 MB | single shared zero-copy artifact |
-| WASM slim size / WASM linear memory w/ `norm.kkn1` | **`2,293,670 B`** / **`20.25 MiB`** | — | slim `< 2.3 MB` untouched; WASM `< 40 MiB` |
+| Model size (`norm.kkn1` raw / `gzip -9`) | **`8.17 MB` / `6.87 MB`** | JVM + 17.4 MB norm JAR (27.7 MB all JARs / 24.9 MB raw LMs) | single shared zero-copy artifact |
+| WASM slim size / WASM linear memory w/ `norm.kkn1` | **`2,293,670 B`** / **`12.44 MiB`** | — | slim `< 2.3 MB` untouched; WASM `< 40 MiB` |
 | `TrMor2018 <DOC> b%10==9` formal preservation | **`99.52%`** (`40,447/40,644`) | — | `53.3k tok/s` |
 | `#Turki$hTweets` Deasc `Clean-IV` / `Foreign-keep` (CI) | **`99.49%`** CS / **`95.75%`** CI | `99.28%` CS / `89.96%` CI | ahead on both |
 | `#Turki$hTweets` Norm `Clean-IV` (CS) / `Foreign-keep` (CS / CI) | **`99.36%`** / **`74.19%` / `88.17%`** | `99.29%` / `57.59%` / `87.93%` | ahead on both CS & CI |
-| `#Turki$hTweets` Norm Pure Deascii (CS / CI) | **`93.64%` / `93.68%`** | `95.92%` / `96.61%` | `+2.20 pp` above standalone Deasciifier |
+| `#Turki$hTweets` Norm Pure Deascii (CS / CI) | `93.64%` / `93.68%` | **`95.92%` / `96.61%`** | `+2.20 pp` above standalone Deasciifier |
 | `#Turki$hTweets` Deasc Pure Deascii (CS / CI) | `91.39%` / `91.48%` | **`96.72%` / `96.86%`** | social-media gap (see below) |
 | `#Turki$hTweets` Norm `1 - WER` (CS / CI) | `87.33%` / `88.85%` | **`91.24%` / `93.09%`** | social-media gap (see below) |
 | `#Turki$hTweets` Norm `Sent Exact` (CS / CI) | `42.40%` / `47.15%` | **`57.55%` / `65.50%`** | social-media gap (see below) |
@@ -380,7 +380,7 @@ Measured under a zero-leakage locked evaluation protocol (`Intel Core i5-11400H`
 **Social-media gap attribution & known `v0.5.0` caveats:**
 
 - `kokek-norm` is trained strictly zero-leakage from clean modern web prose (`moganai/turkishfineweb2-cleaned` / `FineWeb-2 tur_Latn`, ODC-By 1.0) and the `TrMor2018` training split, with zero `#Turki$hTweets` exposure during training or tuning. On `#Turki$hTweets`, standalone Deasciifier Pure Deascii (`91.39% CS / 91.48% CI`, while full `Normalizer` reaches `93.64% CS / 93.68% CI`), Normalizer `1 - WER` (`87.33% CS / 88.85% CI` vs Zemberek `91.24% / 93.09%`), and `Sent Exact` (`42.40% CS / 47.15% CI` vs Zemberek `57.55% / 65.50%`) trail Zemberek `0.20.1`'s Twitter-tuned colloquial lexicons. The gap is concentrated in informal social tags: `accent` (`57.35%` vs `85.12%`), `int` (`46.86%` vs `79.17%`), `unint` (`31.17%` vs `57.31%`), `proper` CS (`38.78%` vs `59.75%`), and `joint` (`0.00%`).
-- Known `v0.5.0` limitation: lowercase abbreviations absent from `S3` can be over-corrected by `Normalizer` (`OOV-well_formed-abbr` `56.83% CI`, e.g., `tşk → TSK`, `fbi → FB'i`, `yrd → yerde`). This narrow edge case is tracked for `v0.5.1`.
+- Known `v0.5.0` limitation: lowercase abbreviations absent from `S3` can be over-corrected by `Normalizer` (atomic `abbr` **`56.83% CI`**, pure `OOV-well_formed-abbr` **`68.1% CI`**; e.g., `tşk → TSK`, `fbi → FB'i`, `yrd → yerde`). This narrow edge case is tracked for `v0.5.1`.
 
 ### 1. Zemberek 0.17.1 Candidate-Set Parity (`tools/altin-veri.sh`)
 
@@ -591,7 +591,7 @@ Vocabulary compression (Heaps' law $V = K \cdot N^\beta$), **5-seed × 5-fold st
 | `kokek` | `0.5.0` | `MIT OR Apache-2.0` | Root facade crate (`default = []`; optional `norm`, `ud`, `slim`, `serde`, `rayon`) |
 | `kokek-cli` | `0.5.0` | `MIT OR Apache-2.0` | `0` external deps (`kokek-core` + default `kokek-norm`), `#![forbid(unsafe_code)]` |
 | `kokek-tantivy` | `0.5.0` | `MIT OR Apache-2.0` | `kokek` + `tantivy 0.27`, `#![forbid(unsafe_code)]` |
-| `kokek-wasm` (npm) | `0.5.0` | `MIT OR Apache-2.0` | `0` JS deps; slim `2,293,670 B` (`< 2.3 MB`); lazy `norm.kkn1` (`20.25 MiB` WASM linear memory) |
+| `kokek-wasm` (npm) | `0.5.0` | `MIT OR Apache-2.0` | `0` JS deps; slim `2,293,670 B` (`< 2.3 MB`); lazy `norm.kkn1` (`12.44 MiB` WASM linear memory) |
 | `kokek` (Python) | `0.5.0` | `(MIT OR Apache-2.0) AND CC-BY-SA-4.0` | PyO3 `abi3` (Python ≥ 3.10), bundles `ud` + `kokek-norm`, PEP 561 `.pyi` |
 
 - **Source code (`crates/`, `src/`, `tantivy/`, `wasm/`, `python/`):** `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).

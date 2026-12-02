@@ -403,6 +403,15 @@ async function readResponseChunks(response, onProgress) {
       : null;
   const parsedTotal = rawTotal ? Number.parseInt(rawTotal, 10) : 0;
   const total = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : null;
+  if (total !== null && total > MAX_NORM_MODEL_BYTES) {
+    if (response.body && typeof response.body.cancel === "function") {
+      await response.body.cancel().catch(() => {});
+    }
+    throw new NormalizerError(
+      `Normalization model exceeds maximum allowed size (${MAX_NORM_MODEL_BYTES} bytes).`,
+      "NORM_LOAD_FAILED"
+    );
+  }
 
   if (onProgress && response.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
@@ -438,7 +447,11 @@ async function readResponseChunks(response, onProgress) {
       if (!completed && typeof reader.cancel === "function") {
         await reader.cancel().catch(() => {});
       }
-      throw err;
+      if (err instanceof NormalizerError) throw err;
+      throw new NormalizerError(
+        `kokek normalization model stream failed: ${err && err.message ? err.message : String(err)}`,
+        "NORM_LOAD_FAILED"
+      );
     } finally {
       if (typeof reader.releaseLock === "function") {
         reader.releaseLock();
@@ -453,7 +466,16 @@ async function readResponseChunks(response, onProgress) {
     return { chunks, totalBytes: loaded };
   }
 
-  const buf = new Uint8Array(await response.arrayBuffer());
+  let buf;
+  try {
+    buf = new Uint8Array(await response.arrayBuffer());
+  } catch (err) {
+    if (err instanceof NormalizerError) throw err;
+    throw new NormalizerError(
+      `kokek normalization model read failed: ${err && err.message ? err.message : String(err)}`,
+      "NORM_LOAD_FAILED"
+    );
+  }
   if (onProgress) {
     onProgress({ loaded: buf.byteLength, total: buf.byteLength });
   }
@@ -463,15 +485,29 @@ async function readResponseChunks(response, onProgress) {
 function loadUrlWithXhr(url, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let oversized = false;
     xhr.open("GET", url instanceof URL ? url.href : String(url), true);
     xhr.responseType = "arraybuffer";
     xhr.onprogress = (ev) => {
-      if (!onProgress) return;
       const loaded = typeof ev.loaded === "number" ? ev.loaded : 0;
       const total = ev.lengthComputable && typeof ev.total === "number" && ev.total > 0 ? ev.total : null;
-      onProgress({ loaded, total });
+      if (loaded > MAX_NORM_MODEL_BYTES || (total !== null && total > MAX_NORM_MODEL_BYTES)) {
+        oversized = true;
+        xhr.abort();
+        reject(
+          new NormalizerError(
+            `Normalization model exceeds maximum allowed size (${MAX_NORM_MODEL_BYTES} bytes).`,
+            "NORM_LOAD_FAILED"
+          )
+        );
+        return;
+      }
+      if (onProgress) {
+        onProgress({ loaded, total });
+      }
     };
     xhr.onload = () => {
+      if (oversized) return;
       if (xhr.status < 200 || xhr.status >= 300) {
         reject(
           new NormalizerError(
@@ -487,15 +523,26 @@ function loadUrlWithXhr(url, onProgress) {
         return;
       }
       const view = new Uint8Array(buf);
+      if (view.byteLength > MAX_NORM_MODEL_BYTES) {
+        reject(
+          new NormalizerError(
+            `Normalization model exceeds maximum allowed size (${MAX_NORM_MODEL_BYTES} bytes).`,
+            "NORM_LOAD_FAILED"
+          )
+        );
+        return;
+      }
       if (onProgress) {
         onProgress({ loaded: view.byteLength, total: view.byteLength });
       }
       resolve({ chunks: [view], totalBytes: view.byteLength });
     };
     xhr.onerror = () => {
+      if (oversized) return;
       reject(new NormalizerError("kokek normalization model network request failed.", "NORM_LOAD_FAILED"));
     };
     xhr.onabort = () => {
+      if (oversized) return;
       reject(new NormalizerError("kokek normalization model download was aborted.", "NORM_LOAD_FAILED"));
     };
     xhr.send();
@@ -506,8 +553,34 @@ async function fetchNormUrl(url, onProgress) {
   if (onProgress && !isNodeEnv() && typeof XMLHttpRequest === "function") {
     return loadUrlWithXhr(url, onProgress);
   }
-  const response = await fetch(url);
+  let response;
+  try {
+    response = await fetch(url);
+  } catch (err) {
+    throw new NormalizerError(
+      `kokek normalization model network request failed: ${err && err.message ? err.message : String(err)}`,
+      "NORM_LOAD_FAILED"
+    );
+  }
   return readResponseChunks(response, onProgress);
+}
+
+async function readLocalNormFile(target, onProgress) {
+  const { readFile } = await import("node:fs/promises");
+  let bytes;
+  try {
+    bytes = await readFile(target);
+  } catch (err) {
+    throw new NormalizerError(
+      `kokek normalization model failed to read (${err && err.message ? err.message : String(err)})`,
+      "NORM_LOAD_FAILED"
+    );
+  }
+  const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (onProgress) {
+    onProgress({ loaded: view.byteLength, total: view.byteLength });
+  }
+  return { chunks: [view], totalBytes: view.byteLength };
 }
 
 async function loadNormModelChunks(source, onProgress) {
@@ -526,7 +599,16 @@ async function loadNormModelChunks(source, onProgress) {
     typeof source === "object" &&
     (typeof source.arrayBuffer === "function" || typeof source.then === "function")
   ) {
-    const resolved = typeof source.then === "function" ? await source : source;
+    let resolved;
+    try {
+      resolved = typeof source.then === "function" ? await source : source;
+    } catch (err) {
+      if (err instanceof NormalizerError) throw err;
+      throw new NormalizerError(
+        `kokek normalization model promise rejected: ${err && err.message ? err.message : String(err)}`,
+        "NORM_LOAD_FAILED"
+      );
+    }
     if (resolved && typeof resolved.arrayBuffer === "function") {
       return readResponseChunks(resolved, onProgress);
     }
@@ -552,7 +634,12 @@ async function loadNormModelChunks(source, onProgress) {
           return { chunks: [view], totalBytes: view.byteLength };
         } catch (err) {
           lastErr = err;
-          if (!err || err.code !== "ENOENT") throw err;
+          if (!err || err.code !== "ENOENT") {
+            throw new NormalizerError(
+              `kokek normalization model failed to read (${err && err.message ? err.message : String(err)})`,
+              "NORM_LOAD_FAILED"
+            );
+          }
         }
       }
       throw new NormalizerError(
@@ -565,27 +652,15 @@ async function loadNormModelChunks(source, onProgress) {
 
   if (source instanceof URL) {
     if (isNodeEnv() && source.protocol === "file:") {
-      const { readFile } = await import("node:fs/promises");
-      const bytes = await readFile(source);
-      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      if (onProgress) {
-        onProgress({ loaded: view.byteLength, total: view.byteLength });
-      }
-      return { chunks: [view], totalBytes: view.byteLength };
+      return readLocalNormFile(source, onProgress);
     }
     return fetchNormUrl(source, onProgress);
   }
 
   if (typeof source === "string") {
     if (isNodeEnv() && !isNetworkUrl(source)) {
-      const { readFile } = await import("node:fs/promises");
       const target = source.startsWith("file://") ? new URL(source) : source;
-      const bytes = await readFile(target);
-      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      if (onProgress) {
-        onProgress({ loaded: view.byteLength, total: view.byteLength });
-      }
-      return { chunks: [view], totalBytes: view.byteLength };
+      return readLocalNormFile(target, onProgress);
     }
     return fetchNormUrl(source, onProgress);
   }
@@ -1276,8 +1351,9 @@ export class Analyzer {
       return [];
     }
     const payload = list.join("\0");
+    const clampedLimit = Math.min(limit, 0xFFFF_FFFF);
     const fn = this.#exports.kokek_norm_spell_suggest_context;
-    const resultPtr = this.#withUtf8((ptr, len) => fn(ptr, len, index, limit), payload) >>> 0;
+    const resultPtr = this.#withUtf8((ptr, len) => fn(ptr, len, index, clampedLimit), payload) >>> 0;
     this.#throwIfLastError();
     const byteLen = this.#resultLen();
     const jsonText = decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));

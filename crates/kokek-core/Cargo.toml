@@ -14,6 +14,9 @@ keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]
 categories = ["text-processing", "algorithms"]
 include = [
     "Cargo.toml",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
     "src/**",
     "data/lexicon.kkl1",
     "data/lexicon_slim.kkl1",

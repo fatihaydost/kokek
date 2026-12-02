@@ -141,7 +141,16 @@ jobs:
 
           VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
 
-          # Boyut sınırları (< 10 MiB crates.io limiti; kokek-norm <= 8.5 MiB)
+          # Kök LICENSE-*/NOTICE dosyaları ile alt kasa / Python kopyalarının bit-eşliğini doğrula
+          for dir in crates/kokek-core crates/kokek-norm crates/kokek-cli tantivy python/licenses; do
+            cmp -s LICENSE-MIT "$dir/LICENSE-MIT"
+            cmp -s LICENSE-APACHE "$dir/LICENSE-APACHE"
+            cmp -s NOTICE "$dir/NOTICE"
+          done
+          cmp -s NOTICE crates/kokek-ud-data/NOTICE
+          cmp -s crates/kokek-ud-data/LICENSE-CC-BY-SA-4.0 python/licenses/LICENSE-CC-BY-SA-4.0
+
+          # Boyut sınırları (< 10 MiB crates.io limiti; kokek-norm <= 8.5 MiB) ve gömülü lisans/NOTICE denetimi
           for p in kokek-ud-data kokek-core kokek-norm kokek kokek-cli kokek-tantivy; do
             crate_file="target/package/${p}-${VER}.crate"
             test -f "$crate_file"
@@ -150,6 +159,14 @@ jobs:
             test "$sz" -lt 10485760
             if [ "$p" = "kokek-norm" ]; then
               test "$sz" -le 8500000
+            fi
+            listing="$(tar -tzf "$crate_file")"
+            grep -qx "${p}-${VER}/NOTICE" <<< "$listing"
+            if [ "$p" = "kokek-ud-data" ]; then
+              grep -qx "${p}-${VER}/LICENSE-CC-BY-SA-4.0" <<< "$listing"
+            else
+              grep -qx "${p}-${VER}/LICENSE-MIT" <<< "$listing"
+              grep -qx "${p}-${VER}/LICENSE-APACHE" <<< "$listing"
             fi
           done
 
@@ -222,6 +239,7 @@ jobs:
           cargo check -p kokek-core --no-default-features --target wasm32-unknown-unknown
           cargo check -p kokek-core --no-default-features --features slim --target wasm32-unknown-unknown
           cargo check -p kokek-norm --no-default-features --target wasm32-unknown-unknown
+          RUSTDOCFLAGS="-D warnings" cargo doc -p kokek-norm --no-default-features --target wasm32-unknown-unknown --no-deps
 
       - name: WASM ikilisini ve paket dosyalarını derle (slim < 2,3 MB kapısı dahil)
         run: |

@@ -13,6 +13,9 @@ publish = true
 include = [
     "Cargo.toml",
     "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
     "src/**",
 ]
 

@@ -773,3 +773,45 @@ fn rejects_overflowing_unigram_logp_span() {
         Err(CompilerError::InvalidLayout { format: "KKN1", .. })
     ));
 }
+
+#[test]
+fn rejects_s6_merge_key_with_empty_side() {
+    let mut input = Kkn1BuildInput::default();
+    input.merges.push(("ab".into(), "cd".into(), "abcd".into()));
+    let valid = match build_kkn1_bytes(&input) {
+        Ok(b) => b,
+        Err(err) => panic!("build failed: {err}"),
+    };
+    let hdr = match verify_kkn1_bytes(&valid) {
+        Ok(h) => h,
+        Err(err) => panic!("verify failed: {err}"),
+    };
+    let s6_off = hdr.sections[6].0 as usize;
+    // 32-byte sub-header + 4 (split_key_offs) + 4 (split_val_offs) + 8 (merge_key_offs) + 8 (merge_val_offs)
+    let merge_key_pool_off = s6_off + 32 + 4 + 4 + 8 + 8;
+    assert_eq!(
+        &valid[merge_key_pool_off..merge_key_pool_off + 5],
+        b"ab\0cd"
+    );
+
+    for (label, bad_key) in [("leading NUL", b"\0abcd"), ("trailing NUL", b"abcd\0")] {
+        let mut forged = valid.clone();
+        forged[merge_key_pool_off..merge_key_pool_off + 5].copy_from_slice(bad_key);
+        recompute_crc32(&mut forged);
+
+        assert!(
+            matches!(
+                NormalizationModel::from_vec(forged.clone()),
+                Err(KokekError::InvalidLayout { format: "KKN1", .. })
+            ),
+            "{label}: NormalizationModel::from_vec must reject empty merge-key side"
+        );
+        assert!(
+            matches!(
+                verify_kkn1_bytes(&forged),
+                Err(CompilerError::InvalidLayout { format: "KKN1", .. })
+            ),
+            "{label}: verify_kkn1_bytes must reject empty merge-key side"
+        );
+    }
+}

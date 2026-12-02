@@ -121,7 +121,7 @@ A single non-identity normalization change (`target != source`) anchored to an e
 _Avoid_: Diff item, patch hunk, token change, `degisiklik`
 
 **SpanOp**:
-The nine-variant edit classification carried by every `SpanEdit`: `Deascii`, `Elongation`, `InformalVerb`, `Shorthand`, `Typo`, `Split`, `Merge`, `ProperCasing`, and `Apostrophe`.
+The nine-variant edit classification carried by every `SpanEdit`: `Deascii`, `Elongation`, `InformalVerb`, `Shorthand`, `Typo`, `Split`, `Merge`, `ProperCasing`, and `Apostrophe`. Cross-channel wire/API casing convention (`0.5.0` contract): Rust `serde`, `kokek-cli` JSON, and `kokek-wasm` JSON serialize **PascalCase** (`"Deascii"`, `"InformalVerb"`, `"ProperCasing"`, ...), whereas Python `SpanEdit.op` emits canonical **`snake_case`** (`"deascii"`, `"informal_verb"`, `"proper_casing"`, ...) and `SpanEdit(...)` accepts both `snake_case` and PascalCase inputs.
 _Avoid_: Edit type, rewrite tag, change kind, `duzenleme_turu`
 
 **SpellSuggestion**:

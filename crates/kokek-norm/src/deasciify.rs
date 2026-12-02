@@ -63,7 +63,7 @@ const DEFAULT_DEASC_DENSE: [f32; DEASC_DENSE_DIM] = [
     0.25,  // 3: S1 skip-bigram lift (prev2)
     0.25,  // 4: S1 right bigram lookahead (next1)
     0.15,  // 5: is_identity
-    2.5,   // 6: identity with explicit Turkish diacritics in input
+    2.5,   // 6: strict candidate preserves explicit Turkish diacritics in input
     0.75,  // 7: clean-IV strict identity guard
     0.45,  // 8: sentence-has-diacritics clean identity guard
     -0.12, // 9: diacritic edit count
@@ -912,7 +912,7 @@ pub fn generate_deasc_candidates(
     generate_deasc_candidates_inner(analyzer, model, surface, opts)
 }
 
-/// Core dense feature extractor (`DEASC_DENSE_DIM = 20`) shared verbatim by inference and training.
+/// Core dense feature extractor (`DEASC_DENSE_DIM = 23`) shared verbatim by inference and training.
 pub(crate) fn compute_dense_features(
     model: &NormalizationModel,
     surface: &str,
@@ -1039,7 +1039,7 @@ pub(crate) fn compute_dense_features(
 /// # Context Contract (Zero Train/Serve Skew)
 /// - `prev2_lower` and `prev1_lower` are the **decoded** candidates' `.lower` forms (`""` at BOS).
 /// - `next1_lower` **must** be the **raw (un-deasciified) input lookahead**
-///   `kokek_core::phonology::kucult(raw_tokens[i + 1])` (or `""` at EOS), **not** the gold or
+///   `lm_lower_token(raw_tokens[i + 1])` (or `""` at EOS), **not** the gold or
 ///   deasciified next token, matching [`deasciify_sentence`]'s exact inference lookahead on
 ///   dense feature `4` (`bi_next1`).
 #[cfg(feature = "train-hooks")]
@@ -1218,7 +1218,7 @@ pub(crate) fn for_each_sparse_feature(
 /// # Context Contract (Zero Train/Serve Skew)
 /// - `prev2_lower` and `prev1_lower` are the **decoded** candidates' `.lower` forms (`""` at BOS).
 /// - `next1_lower` **must** be the **raw (un-deasciified) input lookahead**
-///   `kokek_core::phonology::kucult(raw_tokens[i + 1])` (or `""` at EOS), **not** the gold or
+///   `lm_lower_token(raw_tokens[i + 1])` (or `""` at EOS), **not** the gold or
 ///   deasciified next token, matching [`deasciify_sentence`]'s exact inference lookahead on
 ///   `DS:cn1`, `DS:p1cn1`, `DS:rn1`, and `DS:pos_n1`.
 #[cfg(feature = "train-hooks")]

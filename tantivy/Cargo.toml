@@ -9,7 +9,15 @@ homepage = "https://fatihaydost.github.io/kokek/"
 readme = "README.md"
 keywords = ["tantivy", "turkish", "search", "stemmer", "tokenizer"]
 categories = ["text-processing"]
-include = ["src/**", "examples/**", "README.md", "Cargo.toml"]
+include = [
+    "src/**",
+    "examples/**",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "Cargo.toml",
+]
 
 [dependencies]
 kokek = { version = "0.5.0", path = "..", default-features = false }

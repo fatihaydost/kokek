@@ -70,17 +70,17 @@ const fn span_op_str(op: CoreSpanOp) -> &'static str {
 
 fn parse_span_op(op: &str) -> PyResult<CoreSpanOp> {
     match op {
-        "deascii" => Ok(CoreSpanOp::Deascii),
-        "elongation" => Ok(CoreSpanOp::Elongation),
-        "informal_verb" => Ok(CoreSpanOp::InformalVerb),
-        "shorthand" => Ok(CoreSpanOp::Shorthand),
-        "typo" => Ok(CoreSpanOp::Typo),
-        "split" => Ok(CoreSpanOp::Split),
-        "merge" => Ok(CoreSpanOp::Merge),
-        "proper_casing" => Ok(CoreSpanOp::ProperCasing),
-        "apostrophe" => Ok(CoreSpanOp::Apostrophe),
+        "deascii" | "Deascii" => Ok(CoreSpanOp::Deascii),
+        "elongation" | "Elongation" => Ok(CoreSpanOp::Elongation),
+        "informal_verb" | "InformalVerb" => Ok(CoreSpanOp::InformalVerb),
+        "shorthand" | "Shorthand" => Ok(CoreSpanOp::Shorthand),
+        "typo" | "Typo" => Ok(CoreSpanOp::Typo),
+        "split" | "Split" => Ok(CoreSpanOp::Split),
+        "merge" | "Merge" => Ok(CoreSpanOp::Merge),
+        "proper_casing" | "ProperCasing" => Ok(CoreSpanOp::ProperCasing),
+        "apostrophe" | "Apostrophe" => Ok(CoreSpanOp::Apostrophe),
         other => Err(PyValueError::new_err(format!(
-            "invalid span op {other:?}: expected 'deascii', 'elongation', 'informal_verb', 'shorthand', 'typo', 'split', 'merge', 'proper_casing', or 'apostrophe'"
+            "invalid span op {other:?}: expected 'deascii', 'elongation', 'informal_verb', 'shorthand', 'typo', 'split', 'merge', 'proper_casing', or 'apostrophe' (PascalCase variants also accepted)"
         ))),
     }
 }
@@ -1385,6 +1385,7 @@ py_tr_methods! {
         getters {
             kelime: &str = |s| &s.word;
             mesafe: f32 = |s| s.distance;
+            puan: f32 = |s| s.score;
         }
         methods {
             #[new]
@@ -1477,15 +1478,15 @@ impl Normalizer {
     ) -> PyResult<Self> {
         let shared_analyzer = analyzer.map(|a| Arc::clone(&a.0));
         py.detach(|| -> PyResult<Self> {
-            let analyzer = match shared_analyzer {
-                Some(a) => a,
-                None => Arc::new(RwLock::new(CoreAnalyzer::new())),
-            };
             let model = match model_path {
                 Some(path) => Some(Arc::new(
                     NormalizationModel::from_file(&path).map_err(to_py_err)?,
                 )),
                 None => None,
+            };
+            let analyzer = match shared_analyzer {
+                Some(a) => a,
+                None => Arc::new(RwLock::new(CoreAnalyzer::new())),
             };
             Ok(Self { analyzer, model })
         })
@@ -1683,14 +1684,9 @@ impl Normalizer {
         })
     }
 
-    #[pyo3(signature = (word, max_results = 5))]
-    fn oner(
-        &self,
-        py: Python<'_>,
-        word: &str,
-        max_results: usize,
-    ) -> PyResult<Vec<SpellSuggestion>> {
-        self.suggest(py, word, max_results)
+    #[pyo3(signature = (kelime, azami = 5))]
+    fn oner(&self, py: Python<'_>, kelime: &str, azami: usize) -> PyResult<Vec<SpellSuggestion>> {
+        self.suggest(py, kelime, azami)
     }
 
     #[pyo3(signature = (words, index, max_results = 5))]

@@ -314,6 +314,25 @@ pub(crate) fn text_analysis_json(analyzer: &Analyzer, text: &str, mode: Analysis
 
 #[cfg(feature = "norm-engine")]
 #[inline(never)]
+fn push_u64(out: &mut String, mut n: u64) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    for &b in &buf[i..] {
+        out.push(b as char);
+    }
+}
+
+#[cfg(feature = "norm-engine")]
+#[inline(never)]
 fn push_signed_f32(out: &mut String, raw: f32) {
     if !raw.is_finite() || raw == 0.0 {
         out.push('0');
@@ -336,9 +355,9 @@ fn push_signed_f32(out: &mut String, raw: f32) {
     if neg {
         out.push('-');
     }
-    let int_part = (scaled / 10_000) as usize;
+    let int_part = scaled / 10_000;
     let mut frac = (scaled % 10_000) as u32;
-    push_usize(out, int_part);
+    push_u64(out, int_part);
     if frac == 0 {
         return;
     }
@@ -417,4 +436,25 @@ pub(crate) fn spell_suggestions_json(suggestions: &[SpellSuggestion]) -> String 
     }
     out.push(']');
     out
+}
+
+#[cfg(all(test, feature = "norm-engine"))]
+mod tests {
+    use super::push_signed_f32;
+
+    #[test]
+    fn push_signed_f32_handles_large_values_without_32bit_truncation() {
+        let mut out = String::new();
+        push_signed_f32(&mut out, 5_000_000_000.0_f32);
+        assert_eq!(out, "5000000000");
+        out.clear();
+        push_signed_f32(&mut out, -5_000_000_000.0_f32);
+        assert_eq!(out, "-5000000000");
+        out.clear();
+        push_signed_f32(&mut out, 1e15_f32);
+        assert_eq!(out, "1000000000000");
+        out.clear();
+        push_signed_f32(&mut out, f32::NAN);
+        assert_eq!(out, "0");
+    }
 }

@@ -2984,7 +2984,7 @@ fn op_prior_cost(arc: &LatticeArc) -> f32 {
     }
 }
 
-/// Core dense feature extractor (`NORM_DENSE_DIM = 24`) shared verbatim by inference and training.
+/// Core dense feature extractor (`NORM_DENSE_DIM = 28`) shared verbatim by inference and training.
 pub(crate) fn compute_norm_dense_features(
     model: &NormalizationModel,
     prev2_lower: &str,
@@ -3203,7 +3203,7 @@ pub(crate) fn compute_norm_dense_features(
 ///   `[w1, w2]`, `(prev2_lower, prev1_lower)` advances to `(w1, w2)`; after a `1→1` or `2→1` arc
 ///   `[w1]`, it advances to `(old_prev1, w1)`.
 /// - `next1_lower` **must** be the **raw (un-normalized) input lookahead**
-///   `kokek_core::phonology::kucult(next_word_token)` immediately following `arc.src_end` (or `""`
+///   `lm_lower_token(next_word_token)` immediately following `arc.src_end` (or `""`
 ///   at EOS), **not** the gold or normalized next token, matching [`normalize_detailed`]'s exact
 ///   inference lookahead on dense feature `4` (`bi_right`).
 #[cfg(feature = "train-hooks")]
@@ -3415,7 +3415,7 @@ fn for_each_norm_sparse_dynamic(
 /// - `prev2_lower` and `prev1_lower` are the **last two decoded target words' `.lower` forms** from
 ///   the preceding Semi-Markov beam hypothesis (`""` at BOS).
 /// - `next1_lower` **must** be the **raw (un-normalized) input lookahead**
-///   `kokek_core::phonology::kucult(next_word_token)` immediately following `arc.src_end` (or `""`
+///   `lm_lower_token(next_word_token)` immediately following `arc.src_end` (or `""`
 ///   at EOS), **not** the gold or normalized next token, matching [`normalize_detailed`]'s exact
 ///   inference lookahead on `NS:tn1`, `NS:p1tn1`, `NS:rn1`, `NS:pos_n1`, and `NS:op_n1`.
 #[cfg(feature = "train-hooks")]
@@ -3601,7 +3601,7 @@ fn decode_segment(
                 &source_lower_owned
             };
 
-            // Hoist all left-context-independent dense (22/24) + sparse (7/13) scores ONCE per arc.
+            // Hoist all left-context-independent dense (26/28) + sparse (7/13) scores ONCE per arc.
             let base_dense =
                 compute_norm_dense_features(model, "", "", next1_lower, arc, sent_has_diacritics);
             let w2 = dense_weights.get(2).copied().unwrap_or(0.0);

@@ -12,6 +12,8 @@ categories = ["text-processing", "algorithms"]
 include = [
     "Cargo.toml",
     "README.md",
+    "LICENSE-CC-BY-SA-4.0",
+    "NOTICE",
     "src/**",
     "data/lemma.kkm1",
     "data/upos.kkm1",

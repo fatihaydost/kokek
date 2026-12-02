@@ -46,6 +46,7 @@ pub struct Suggestion {
 /// Search budget and early-exit controls for [`Analyzer::suggest_with_budget`] and
 /// [`Analyzer::suggest_bounded`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SuggestBudget {
     /// Maximum weighted Damerau-Levenshtein edit distance (clamped to `0.25..=2.0`).
     pub max_cost: f32,

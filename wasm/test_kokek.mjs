@@ -970,6 +970,31 @@ test("[full + slim] norm-engine tembel yükleme, slim/yüksüz hata koruması, 5
   splicedParts.push(inputBytes.subarray(cursor).toString("utf8"));
   assert.equal(splicedParts.join(""), normDetail.text, "SpanEdit eklemesi çıktı metni birebir üretmeli");
 
+  // 3b-ii. 2→1 birleştirme (yardim sever -> yardımsever) UTF-8 bayt ofseti doğrulaması
+  const mergeInput = "Çok yardim sever bir insan.";
+  const mergeDetail = full.normalizeDetailed(mergeInput);
+  assert.equal(mergeDetail.text, "Çok yardımsever bir insan.");
+  const mergeEdit = mergeDetail.edits.find((e) => e.op === "Merge");
+  assert.ok(mergeEdit, `Merge düzenlemesi beklenir: ${JSON.stringify(mergeDetail)}`);
+  assert.equal(mergeEdit.source, "yardim sever");
+  assert.equal(mergeEdit.target, "yardımsever");
+  const mergeBytes = Buffer.from(mergeInput, "utf8");
+  assert.equal(
+    mergeBytes.subarray(mergeEdit.sourceStart, mergeEdit.sourceEnd).toString("utf8"),
+    mergeEdit.source
+  );
+  {
+    let mCursor = 0;
+    const mParts = [];
+    for (const edit of mergeDetail.edits) {
+      mParts.push(mergeBytes.subarray(mCursor, edit.sourceStart).toString("utf8"));
+      mParts.push(edit.target);
+      mCursor = edit.sourceEnd;
+    }
+    mParts.push(mergeBytes.subarray(mCursor).toString("utf8"));
+    assert.equal(mParts.join(""), mergeDetail.text);
+  }
+
   // Temiz formal cümlede edits boş olmalı
   const cleanDetail = full.normalizeDetailed("Kitaplarımızdan birini okuduk.");
   assert.equal(cleanDetail.text, "Kitaplarımızdan birini okuduk.");
@@ -998,18 +1023,39 @@ test("[full + slim] norm-engine tembel yükleme, slim/yüksüz hata koruması, 5
   assert.equal(ctxSugs[0].puan, ctxSugs[0].score);
   assert.deepEqual(full.suggestInContext(["kitap"], 5, 5), []);
   assert.deepEqual(full.suggestInContext(["ktiap"], 0, 0), []);
+  // maxResults > 2^32-1 i32 taşma koruması (0'a sarılmamalı)
+  const clampedCtxSugs = full.suggestInContext(["yeni", "ktiap", "aldım"], 1, 2 ** 32);
+  assert.ok(clampedCtxSugs.length >= 1 && clampedCtxSugs[0].word === "kitap");
   assert.throws(() => full.suggestInContext(["ktiap"], -1, 5), RangeError);
   assert.throws(() => full.suggestInContext(["ktiap"], 0, -1), RangeError);
   assert.throws(() => full.suggestInContext(["bad\0word"], 0, 5), RangeError);
 
-  // 4. Bozuk CRC yüklemesi hata fırlatır ve önceki geçerli modeli bozmaz.
+  // 4. Bozuk CRC, kırpık, aşırı boyutlu, kayıp dosya ve ağ hataları NormalizerError("NORM_LOAD_FAILED") fırlatır
+  //    ve önceki geçerli modeli bozmaz.
+  const assertLoadFailed = (err) => {
+    assert.ok(err instanceof NormalizerError, `NormalizerError beklenir, gelen: ${err}`);
+    assert.equal(err.code, "NORM_LOAD_FAILED");
+    return true;
+  };
   const modelBytes = fs.readFileSync(normModelYolu);
   const corrupt = new Uint8Array(modelBytes);
   corrupt[corrupt.length - 1] ^= 0xff;
-  await assert.rejects(() => full.loadNormalizer(corrupt), (err) => {
-    assert.ok(err instanceof Error);
-    return true;
-  });
+  await assert.rejects(() => full.loadNormalizer(corrupt), assertLoadFailed);
+  await assert.rejects(() => full.loadNormalizer(modelBytes.subarray(0, 64)), assertLoadFailed);
+  await assert.rejects(() => full.loadNormalizer(new Uint8Array(16 * 1024 * 1024 + 1)), assertLoadFailed);
+  await assert.rejects(
+    () => full.loadNormalizer(path.join(os.tmpdir(), "kokek-nonexistent-norm-model-v05.kkn1")),
+    assertLoadFailed
+  );
+  // Kapalı yerel port -> fetch() ağ hatası NormalizerError("NORM_LOAD_FAILED") olarak sarılır
+  const kapaliSunucu = http.createServer();
+  await new Promise((resolve) => kapaliSunucu.listen(0, "127.0.0.1", resolve));
+  const kapaliPort = kapaliSunucu.address().port;
+  await new Promise((resolve) => kapaliSunucu.close(resolve));
+  await assert.rejects(
+    () => full.loadNormalizer(`http://127.0.0.1:${kapaliPort}/norm.kkn1`),
+    assertLoadFailed
+  );
   assert.equal(full.isNormalizerLoaded(), true);
   assert.equal(full.checkSpelling("kitap"), true);
 

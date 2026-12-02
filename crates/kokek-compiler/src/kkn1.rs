@@ -1251,10 +1251,14 @@ fn validate_string_offsets(
                 detail: "empty entry in string pool",
             });
         }
-        if require_single_nul && s.as_bytes().iter().filter(|&&b| b == 0).count() != 1 {
+        if require_single_nul
+            && (s.as_bytes().iter().filter(|&&b| b == 0).count() != 1
+                || s.starts_with('\0')
+                || s.ends_with('\0'))
+        {
             return Err(CompilerError::InvalidLayout {
                 format: "KKN1",
-                detail: "merge key must contain exactly one NUL separator",
+                detail: "merge key must contain exactly one interior NUL separator",
             });
         }
         if require_strictly_sorted {

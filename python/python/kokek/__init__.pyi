@@ -18,6 +18,17 @@ SpanOp: TypeAlias = Literal[
     "proper_casing",
     "apostrophe",
 ]
+SpanOpPascal: TypeAlias = Literal[
+    "Deascii",
+    "Elongation",
+    "InformalVerb",
+    "Shorthand",
+    "Typo",
+    "Split",
+    "Merge",
+    "ProperCasing",
+    "Apostrophe",
+]
 MorphStyle: TypeAlias = Literal[
     "zemberek",
     "oflazer",
@@ -551,7 +562,7 @@ class SpanEdit:
         source_end: int,
         source: str,
         target: str,
-        op: SpanOp,
+        op: SpanOp | SpanOpPascal,
     ) -> None: ...
     @property
     def source_start(self) -> int:
@@ -598,6 +609,8 @@ class SpellSuggestion:
     def mesafe(self) -> float: ...
     @property
     def score(self) -> float: ...
+    @property
+    def puan(self) -> float: ...
     def __eq__(self, other: object) -> bool: ...
     def __repr__(self) -> str: ...
 
@@ -679,7 +692,7 @@ class Normalizer:
     def yazim_kontrol(self, word: str) -> bool: ...
 
     def suggest(self, word: str, max_results: int = 5) -> list[SpellSuggestion]: ...
-    def oner(self, word: str, max_results: int = 5) -> list[SpellSuggestion]: ...
+    def oner(self, kelime: str, azami: int = 5) -> list[SpellSuggestion]: ...
 
     def suggest_in_context(
         self,

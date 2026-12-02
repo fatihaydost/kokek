@@ -3161,7 +3161,7 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
         if (normGirdi) normGirdi.value = ornek.metin;
         normSeciliYazimIndeks = -1;
         normKipAyarla(ornek.kip || "normalize", false);
-        void normModeliTembeleYukle().then(() => normYenile());
+        void normModeliTembeleYukle();
       });
       normOrneklerKutu.append(btn);
     }
@@ -3550,7 +3550,7 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
     for (const dugme of normKipSecici.querySelectorAll("[data-norm-kip]")) {
       dugme.addEventListener("click", () => {
         normKipAyarla(dugme.dataset.normKip || "normalize", false);
-        void normModeliTembeleYukle().then(() => normYenile());
+        void normModeliTembeleYukle();
       });
     }
   }

@@ -51,7 +51,7 @@ At the same time, workspace red lines remain strict:
 
 5. **Reproducible Compilation & Provenance (`kokek-compiler` + `NORM.sha256`):**
    - `kokek-compiler` exposes `build_kkn1_bytes` / `verify_kkn1_bytes` plus CLI subcommands `build-norm` and `verify-norm`, sorting all inputs deterministically so repeated builds are bit-identical regardless of input order.
-   - Phase 2 ships an initial deterministic bootstrap fixture (`crates/kokek-norm/data/norm.kkn1`, `FLAG_BOOTSTRAP = 1`, `19,896 B`, checksummed in `crates/kokek-norm/data/NORM.sha256`) so all downstream crates and tests compile and verify end-to-end immediately; Task 6 replaces the file with corpus-trained weights (`FLAG_BOOTSTRAP = 0`) and updates `NORM.sha256` with full dataset/license provenance.
+   - Phase 2 initially shipped a deterministic bootstrap fixture (`crates/kokek-norm/data/norm.kkn1`, `FLAG_BOOTSTRAP = 1`, `19,896 B`, checksummed in `crates/kokek-norm/data/NORM.sha256`) so all downstream crates and tests compiled and verified end-to-end immediately; **Status (sealed Run 3):** this bootstrap image has since been superseded by the corpus-trained Run 3 artifact (`8,172,936 B` raw / `6,869,288 B` `gzip -9`, `FLAG_BOOTSTRAP = 0`, CRC-32 `0x2bc18118`, SHA-256 `c3860fe5...`) recorded in `crates/kokek-norm/data/NORM.sha256` with full dataset/license provenance.
 
 ## Considered Options
 
@@ -62,6 +62,6 @@ At the same time, workspace red lines remain strict:
 
 ## Consequences
 
-- `kokek-norm` depends **only** on `kokek-core` (`0` external runtime crates), passes `#![forbid(unsafe_code)]`, and compiles cleanly for `wasm32-unknown-unknown` both with `embedded-model` (`19,896 B` bootstrap) and `--no-default-features` (`0 B` embedded).
+- `kokek-norm` depends **only** on `kokek-core` (`0` external runtime crates), passes `#![forbid(unsafe_code)]`, and compiles cleanly for `wasm32-unknown-unknown` both with `embedded-model` (initially `19,896 B` bootstrap; now sealed Run 3 `8,172,936 B` raw / `6,869,288 B` `gzip -9`, `FLAG_BOOTSTRAP = 0`) and `--no-default-features` (`0 B` embedded).
 - Feature-extractor changes in Tasks 3 or 5 require bumping `CHAR_SCHEMA_HASH`, `DEASC_SCHEMA_HASH`, or `NORM_SCHEMA_HASH` and recompiling `norm.kkn1`, turning silent model/feature drift into an immediate `Err(KokekError::SchemaMismatch)`.
 - Full byte-exact offsets, probe algorithms, and defensive validation rules are specified in [binary-formats.md](../specs/binary-formats.md) §5 and §6.

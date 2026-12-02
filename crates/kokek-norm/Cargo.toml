@@ -12,6 +12,9 @@ categories = ["text-processing", "algorithms"]
 include = [
     "Cargo.toml",
     "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
     "src/**",
     "data/norm.kkn1",
     "data/NORM.sha256",
