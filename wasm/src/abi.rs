@@ -27,9 +27,15 @@ pub const ERR_INPUT_TOO_LONG: u32 = 2;
 pub const ERR_INVALID_UTF8: u32 = 3;
 /// Error code: morphological engine returned a typed `KokekError` or invalid argument error.
 pub const ERR_ANALYZER: u32 = 4;
+/// Error code: normalization model (`norm.kkn1`) is not currently loaded.
+#[cfg(feature = "norm-engine")]
+pub const ERR_NORM_NOT_LOADED: u32 = 5;
 
 /// Maximum accepted single-call UTF-8 input buffer length (4 MiB).
 pub const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum accepted binary `KKN1` normalization model byte length (16 MiB).
+#[cfg(feature = "norm-engine")]
+pub const MAX_NORM_MODEL_BYTES: usize = 16 * 1024 * 1024;
 
 /// Structured ABI boundary validation error returned by [`read_input`] and [`read_utf8_input`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -543,6 +549,232 @@ pub unsafe extern "C" fn kokek_format_analysis(ptr: usize, len: usize) -> usize 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kokek_to_conllu(ptr: usize, len: usize) -> usize {
     (unsafe { dispatch_utf8_result(ptr as *const u8, len, b"", service::to_conllu) }) as usize
+}
+
+// ============================================================================
+// Opt-in lazy-loaded normalization C ABI exports (`--features norm-engine`)
+// ============================================================================
+
+#[cfg(feature = "norm-engine")]
+const NORM_NOT_LOADED_MSG: &str = "normalization model is not loaded; call loadNormalizer() first";
+
+#[cfg(feature = "norm-engine")]
+#[inline]
+fn set_norm_service_error(err: service::NormServiceError) {
+    match err {
+        service::NormServiceError::NotLoaded => set_error(ERR_NORM_NOT_LOADED, NORM_NOT_LOADED_MSG),
+        service::NormServiceError::Engine(msg) => set_error(ERR_ANALYZER, &msg),
+    }
+}
+
+/// Allocates a zero-initialized exact-length buffer (`1..=MAX_NORM_MODEL_BYTES`) for direct host
+/// write of a `KKN1` normalization image.
+///
+/// Ownership transfers to [`kokek_norm_load_owned`], or must be released via
+/// [`kokek_norm_free_alloc`] if loading is aborted prior to transfer. Returns null and sets
+/// `kokek_last_error_*` when `len == 0` or `len > MAX_NORM_MODEL_BYTES`.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kokek_norm_alloc(len: usize) -> *mut u8 {
+    clear_error();
+    if len == 0 {
+        set_error(ERR_ANALYZER, "norm model buffer length must be non-zero");
+        return std::ptr::null_mut();
+    }
+    if len > MAX_NORM_MODEL_BYTES {
+        set_error(
+            ERR_INPUT_TOO_LONG,
+            "norm model length exceeds maximum allowed size (16 MiB)",
+        );
+        return std::ptr::null_mut();
+    }
+    let boxed: Box<[u8]> = vec![0u8; len].into_boxed_slice();
+    Box::into_raw(boxed) as *mut u8
+}
+
+/// Releases an unconsumed buffer previously returned by [`kokek_norm_alloc`] on abort paths.
+///
+/// # Safety
+/// When `ptr` is non-null and `1 <= len <= MAX_NORM_MODEL_BYTES`, `(ptr, len)` must have been
+/// returned by `kokek_norm_alloc(len)` and not already freed or transferred to
+/// `kokek_norm_load_owned`.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_norm_free_alloc(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() && len > 0 && len <= MAX_NORM_MODEL_BYTES {
+        let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
+        // SAFETY: Caller guarantees `(ptr, len)` was created by `kokek_norm_alloc(len)` via
+        // `Box::<[u8]>::into_raw` and has not been reclaimed or freed.
+        drop(unsafe { Box::from_raw(slice_ptr) });
+    }
+}
+
+/// Reclaims direct ownership of a `KKN1` image buffer allocated via [`kokek_norm_alloc`], runs
+/// full magic/version/layout/schema/CRC-32 validation, and installs the model with zero extra
+/// copy at the ABI boundary.
+///
+/// Returns `0` on success or a negative error code on failure (always freeing `ptr` once
+/// reclaimed, preserving any previously loaded valid model on validation failure, and populating
+/// `kokek_last_error_*`).
+///
+/// # Safety
+/// When `ptr` is non-null and `1 <= len <= MAX_NORM_MODEL_BYTES`, `(ptr, len)` must have been
+/// returned by `kokek_norm_alloc(len)` and not already freed or transferred.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_norm_load_owned(ptr: *mut u8, len: usize) -> i32 {
+    clear_error();
+    if len == 0 {
+        set_error(ERR_ANALYZER, "norm model buffer length must be non-zero");
+        return -(ERR_ANALYZER as i32);
+    }
+    if ptr.is_null() {
+        set_abi_error(WasmAbiError::NullPointer);
+        return -(ERR_NULL_POINTER as i32);
+    }
+    if len > MAX_NORM_MODEL_BYTES {
+        set_error(
+            ERR_INPUT_TOO_LONG,
+            "norm model length exceeds maximum allowed size (16 MiB)",
+        );
+        return -(ERR_INPUT_TOO_LONG as i32);
+    }
+    let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
+    // SAFETY: `ptr` is non-null, `1 <= len <= MAX_NORM_MODEL_BYTES`, and caller guarantees
+    // `(ptr, len)` came from `kokek_norm_alloc(len)` via `Box::<[u8]>::into_raw`.
+    let buf: Vec<u8> = unsafe { Box::from_raw(slice_ptr) }.into_vec();
+    match service::norm_load_owned(buf) {
+        Ok(()) => 0,
+        Err(msg) => {
+            set_error(ERR_ANALYZER, &msg);
+            -(ERR_ANALYZER as i32)
+        }
+    }
+}
+
+/// Unloads and drops the currently loaded `KKN1` normalization model (idempotent no-op if unloaded).
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kokek_norm_unload() {
+    clear_error();
+    service::norm_unload();
+}
+
+/// Returns `1` if a validated `KKN1` normalization model is loaded, or `0` otherwise.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub extern "C" fn kokek_norm_is_loaded() -> u32 {
+    u32::from(service::norm_is_loaded())
+}
+
+/// Restores missing Turkish diacritics using the lazily loaded `KKN1` model -> raw UTF-8 text.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_norm_deasciify(ptr: *const u8, len: usize, flags: u32) -> *const u8 {
+    clear_error();
+    match unsafe { read_utf8_input(ptr, len) } {
+        Ok(input) => match service::norm_deasciify(input, flags) {
+            Ok(out) => write_output(out.into_bytes()),
+            Err(err) => {
+                set_norm_service_error(err);
+                write_output(Vec::new())
+            }
+        },
+        Err(err) => {
+            set_abi_error(err);
+            write_output(Vec::new())
+        }
+    }
+}
+
+/// Normalizes Turkish text using the lazily loaded `KKN1` model -> raw UTF-8 text or canonical
+/// JSON `{ "text": "...", "edits": [...] }` when `flags & (1 << 8) != 0`.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_norm_normalize(ptr: *const u8, len: usize, flags: u32) -> *const u8 {
+    clear_error();
+    let detailed = (flags & service::NORM_FLAG_DETAILED_JSON) != 0;
+    let fallback: &'static [u8] = if detailed {
+        b"{\"text\":\"\",\"edits\":[]}"
+    } else {
+        b""
+    };
+    match unsafe { read_utf8_input(ptr, len) } {
+        Ok(input) => match service::norm_normalize(input, flags) {
+            Ok(out) => write_output(out.into_bytes()),
+            Err(err) => {
+                set_norm_service_error(err);
+                write_output(fallback.to_vec())
+            }
+        },
+        Err(err) => {
+            set_abi_error(err);
+            write_output(fallback.to_vec())
+        }
+    }
+}
+
+/// Checks whether a UTF-8 word is orthographically valid (`1` valid, `0` invalid, `< 0` error).
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_norm_check_spelling(ptr: *const u8, len: usize) -> i32 {
+    clear_error();
+    match unsafe { read_utf8_input(ptr, len) } {
+        Ok(word) => match service::norm_check_spelling(word) {
+            Ok(valid) => i32::from(valid),
+            Err(err) => {
+                let code = match &err {
+                    service::NormServiceError::NotLoaded => ERR_NORM_NOT_LOADED,
+                    service::NormServiceError::Engine(_) => ERR_ANALYZER,
+                };
+                set_norm_service_error(err);
+                -(code as i32)
+            }
+        },
+        Err(err) => {
+            let code = err.code();
+            set_abi_error(err);
+            -(code as i32)
+        }
+    }
+}
+
+/// Returns LM + context-ranked spelling suggestions as JSON `SpellSuggestion[]` for a
+/// NUL-delimited UTF-8 word array targeting `words[index]`.
+///
+/// # Safety
+/// When `len > 0`, `ptr..ptr + len` must be valid readable UTF-8 memory.
+#[cfg(feature = "norm-engine")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kokek_norm_spell_suggest_context(
+    ptr: *const u8,
+    len: usize,
+    index: usize,
+    max_results: usize,
+) -> *const u8 {
+    clear_error();
+    match unsafe { read_utf8_input(ptr, len) } {
+        Ok(payload) => match service::norm_spell_suggest_context(payload, index, max_results) {
+            Ok(out) => write_output(out.into_bytes()),
+            Err(err) => {
+                set_norm_service_error(err);
+                write_output(b"[]".to_vec())
+            }
+        },
+        Err(err) => {
+            set_abi_error(err);
+            write_output(b"[]".to_vec())
+        }
+    }
 }
 
 // ============================================================================
@@ -1256,5 +1488,215 @@ mod tests {
         assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
         clear_error();
         assert_eq!(last_error_code(), ERR_NONE);
+    }
+
+    #[cfg(feature = "norm-engine")]
+    fn build_minimal_valid_kkn1() -> Vec<u8> {
+        use kokek_norm::{CHAR_SCHEMA_HASH, DEASC_SCHEMA_HASH, KKN1_HEADER_LEN, NORM_SCHEMA_HASH};
+
+        const SEC_LENS: [usize; 8] = [32, 32, 288, 40, 40, 24, 48, 40];
+        let payload_len: usize = SEC_LENS.iter().sum();
+        let total_len = KKN1_HEADER_LEN + payload_len;
+        let mut buf = vec![0u8; total_len];
+
+        buf[0..4].copy_from_slice(b"KKN1");
+        buf[4..6].copy_from_slice(&1u16.to_le_bytes());
+        buf[6..8].copy_from_slice(&1u16.to_le_bytes()); // FLAG_BOOTSTRAP
+        buf[12..16].copy_from_slice(&(total_len as u32).to_le_bytes());
+        buf[16..24].copy_from_slice(&CHAR_SCHEMA_HASH.to_le_bytes());
+        buf[24..32].copy_from_slice(&DEASC_SCHEMA_HASH.to_le_bytes());
+        buf[32..40].copy_from_slice(&NORM_SCHEMA_HASH.to_le_bytes());
+        buf[40..44].copy_from_slice(&(-12.0f32).to_le_bytes());
+        buf[44..48].copy_from_slice(&0.0f32.to_le_bytes());
+        buf[48..52].copy_from_slice(&1.0f32.to_le_bytes()); // bi_scale
+        buf[52..56].copy_from_slice(&(-1.5f32).to_le_bytes()); // bi_missing_penalty
+        buf[56..60].copy_from_slice(&1.0f32.to_le_bytes()); // char_scale
+        buf[60..64].copy_from_slice(&1.0f32.to_le_bytes()); // deasc_scale
+        buf[64..68].copy_from_slice(&1.0f32.to_le_bytes()); // norm_scale
+        buf[120..124].copy_from_slice(&8u32.to_le_bytes()); // section_count
+
+        let mut off = KKN1_HEADER_LEN;
+        for (i, &len) in SEC_LENS.iter().enumerate() {
+            let slot = 160 + i * 8;
+            buf[slot..slot + 4].copy_from_slice(&(off as u32).to_le_bytes());
+            buf[slot + 4..slot + 8].copy_from_slice(&(len as u32).to_le_bytes());
+            off += len;
+        }
+
+        // Compute IEEE CRC-32 over buf[0..8] || buf[12..]
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in buf[0..8].iter().chain(buf[12..].iter()) {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        crc = !crc;
+        buf[8..12].copy_from_slice(&crc.to_le_bytes());
+        buf
+    }
+
+    #[cfg(feature = "norm-engine")]
+    #[test]
+    fn norm_alloc_limits_and_abort_free_are_sound() {
+        let _guard = lock_unpoisoned(&ABI_LOCK);
+
+        // Existing `alloc_bytes` must still reject > MAX_INPUT_BYTES (4 MiB).
+        assert!(alloc_bytes(MAX_INPUT_BYTES + 1).is_null());
+        assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
+
+        // `kokek_norm_alloc` rejects 0 and MAX_NORM_MODEL_BYTES + 1 (16 MiB + 1).
+        assert!(kokek_norm_alloc(0).is_null());
+        assert_ne!(last_error_code(), ERR_NONE);
+        assert!(kokek_norm_alloc(MAX_NORM_MODEL_BYTES + 1).is_null());
+        assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
+
+        // Safe abort path: allocate + free without loading -> zero leaks.
+        let p = kokek_norm_alloc(64);
+        assert!(!p.is_null());
+        assert_eq!(last_error_code(), ERR_NONE);
+        unsafe {
+            std::ptr::write_bytes(p, 0xAB, 64);
+            kokek_norm_free_alloc(p, 64);
+            // Null / zero free are harmless no-ops.
+            kokek_norm_free_alloc(std::ptr::null_mut(), 64);
+            kokek_norm_free_alloc(std::ptr::null_mut(), 0);
+        }
+        clear_error();
+    }
+
+    #[cfg(feature = "norm-engine")]
+    #[test]
+    fn norm_owned_load_corrupt_crc_lifecycle_and_reload() {
+        let _guard = lock_unpoisoned(&ABI_LOCK);
+        kokek_norm_unload();
+        assert_eq!(kokek_norm_is_loaded(), 0);
+
+        // Calling operations while unloaded reports ERR_NORM_NOT_LOADED cleanly.
+        let empty: [u8; 0] = [];
+        let p_deasc = unsafe { kokek_norm_deasciify(empty.as_ptr(), 0, 0) };
+        assert_eq!(last_error_code(), ERR_NORM_NOT_LOADED);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_deasc, result_len()), b"");
+        }
+        let p_norm = unsafe { kokek_norm_normalize(empty.as_ptr(), 0, 0) };
+        assert_eq!(last_error_code(), ERR_NORM_NOT_LOADED);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_norm, result_len()), b"");
+        }
+        assert!(unsafe { kokek_norm_check_spelling(empty.as_ptr(), 0) } < 0);
+        assert_eq!(last_error_code(), ERR_NORM_NOT_LOADED);
+        let p_sug = unsafe { kokek_norm_spell_suggest_context(empty.as_ptr(), 0, 0, 5) };
+        assert_eq!(last_error_code(), ERR_NORM_NOT_LOADED);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_sug, result_len()), b"[]");
+        }
+
+        // Null / zero / oversized arguments to `kokek_norm_load_owned` fail cleanly without UB.
+        assert!(unsafe { kokek_norm_load_owned(std::ptr::null_mut(), 16) } < 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert!(unsafe { kokek_norm_load_owned(std::ptr::null_mut(), 0) } < 0);
+        assert_ne!(last_error_code(), ERR_NONE);
+        let mut dummy = 0u8;
+        assert!(unsafe { kokek_norm_load_owned(&raw mut dummy, MAX_NORM_MODEL_BYTES + 1) } < 0);
+        assert_eq!(last_error_code(), ERR_INPUT_TOO_LONG);
+
+        // Corrupted CRC buffer is reclaimed & dropped cleanly (zero leaks!) and model stays unloaded.
+        let valid = build_minimal_valid_kkn1();
+        let mut corrupt = valid.clone();
+        let last_idx = corrupt.len() - 1;
+        corrupt[last_idx] ^= 0xFF;
+        let bad_ptr = kokek_norm_alloc(corrupt.len());
+        assert!(!bad_ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(corrupt.as_ptr(), bad_ptr, corrupt.len());
+            assert!(kokek_norm_load_owned(bad_ptr, corrupt.len()) < 0);
+        }
+        assert_eq!(last_error_code(), ERR_ANALYZER);
+        assert!(last_error_len() > 0);
+        assert_eq!(kokek_norm_is_loaded(), 0);
+
+        // Valid load -> operations -> corrupted reload preserves valid model -> unload -> reload.
+        let ok_ptr = kokek_norm_alloc(valid.len());
+        assert!(!ok_ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(valid.as_ptr(), ok_ptr, valid.len());
+            assert_eq!(kokek_norm_load_owned(ok_ptr, valid.len()), 0);
+        }
+        assert_eq!(last_error_code(), ERR_NONE);
+        assert_eq!(kokek_norm_is_loaded(), 1);
+
+        // Corrupted reload MUST NOT clobber previously loaded valid model and must not leak!
+        let bad_ptr2 = kokek_norm_alloc(corrupt.len());
+        assert!(!bad_ptr2.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(corrupt.as_ptr(), bad_ptr2, corrupt.len());
+            assert!(kokek_norm_load_owned(bad_ptr2, corrupt.len()) < 0);
+        }
+        assert_eq!(last_error_code(), ERR_ANALYZER);
+        assert_eq!(kokek_norm_is_loaded(), 1);
+
+        // Valid loaded calls on empty/fast-path inputs exercise full ABI paths under Miri.
+        let p_d = unsafe { kokek_norm_deasciify(empty.as_ptr(), 0, 0) };
+        assert_eq!(last_error_code(), ERR_NONE);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_d, result_len()), b"");
+        }
+
+        let p_n = unsafe { kokek_norm_normalize(empty.as_ptr(), 0, 0) };
+        assert_eq!(last_error_code(), ERR_NONE);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_n, result_len()), b"");
+        }
+
+        let p_nd = unsafe { kokek_norm_normalize(empty.as_ptr(), 0, 1 << 8) };
+        assert_eq!(last_error_code(), ERR_NONE);
+        unsafe {
+            assert_eq!(
+                std::slice::from_raw_parts(p_nd, result_len()),
+                b"{\"text\":\"\",\"edits\":[]}"
+            );
+        }
+
+        assert_eq!(unsafe { kokek_norm_check_spelling(empty.as_ptr(), 0) }, 0);
+        assert_eq!(last_error_code(), ERR_NONE);
+
+        let p_sc = unsafe { kokek_norm_spell_suggest_context(empty.as_ptr(), 0, 0, 5) };
+        assert_eq!(last_error_code(), ERR_NONE);
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(p_sc, result_len()), b"[]");
+        }
+
+        // Invalid flags & null-pointer boundaries while loaded.
+        let _ = unsafe { kokek_norm_deasciify(empty.as_ptr(), 0, 0xFFFF) };
+        assert_eq!(last_error_code(), ERR_ANALYZER);
+        let _ = unsafe { kokek_norm_normalize(empty.as_ptr(), 0, 0xFFFF) };
+        assert_eq!(last_error_code(), ERR_ANALYZER);
+        let _ = unsafe { kokek_norm_deasciify(std::ptr::null(), 4, 0) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        let _ = unsafe { kokek_norm_normalize(std::ptr::null(), 4, 0) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert!(unsafe { kokek_norm_check_spelling(std::ptr::null(), 4) } < 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        let _ = unsafe { kokek_norm_spell_suggest_context(std::ptr::null(), 4, 0, 5) };
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        // Unload -> verify unloaded -> reload cleanly -> unload (zero leaks at exit).
+        kokek_norm_unload();
+        assert_eq!(kokek_norm_is_loaded(), 0);
+        let reload_ptr = kokek_norm_alloc(valid.len());
+        assert!(!reload_ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(valid.as_ptr(), reload_ptr, valid.len());
+            assert_eq!(kokek_norm_load_owned(reload_ptr, valid.len()), 0);
+        }
+        assert_eq!(kokek_norm_is_loaded(), 1);
+        kokek_norm_unload();
+        assert_eq!(kokek_norm_is_loaded(), 0);
+        clear_error();
     }
 }

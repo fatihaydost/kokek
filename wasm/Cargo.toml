@@ -12,6 +12,8 @@ crate-type = ["cdylib"]
 [features]
 default = []
 slim = ["kokek/slim"]
+norm-engine = ["dep:kokek-norm"]
 
 [dependencies]
 kokek = { path = "..", default-features = false }
+kokek-norm = { path = "../crates/kokek-norm", default-features = false, optional = true }

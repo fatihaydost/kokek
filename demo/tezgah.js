@@ -57,6 +57,46 @@ export const ORNEKLER = [
   }
 ];
 
+export const SPAN_OP_ETIKET = Object.freeze({
+  Deascii: "deascii",
+  Elongation: "uzatma",
+  InformalVerb: "konuşma",
+  Shorthand: "kısaltma",
+  Typo: "yazım",
+  Split: "bölme",
+  Merge: "birleştirme",
+  ProperCasing: "özel ad",
+  Apostrophe: "kesme"
+});
+
+export const NORM_ORNEKLER = [
+  {
+    etiket: "Sosyal medya + özel ad",
+    kip: "normalize",
+    metin: "iyi aksamlar ismail bugun umraniyede cok guzel kahve ictim ama yarin geliyom tabiki :)"
+  },
+  {
+    etiket: "Konuşma & kısaltma",
+    kip: "normalize",
+    metin: "slm arkadaslar cokkk guzel olmus braz gec kaldim simdi gidiyom hersey harika #kokek"
+  },
+  {
+    etiket: "ASCII diyakritik",
+    kip: "deasciify",
+    metin: "Ogrencilerimiz sirketin yeni urun fiyatlari listesini inceledi, kitabini isikta okudu."
+  },
+  {
+    etiket: "Yazım & bağlam",
+    kip: "spell",
+    metin: "Bugun kutuphaneden yeni bir ktiap aldim ve aksam eve gidip okudum."
+  },
+  {
+    etiket: "Marka, birleştirme & URL",
+    kip: "normalize",
+    metin: "openai ve tbmm aciklamasi hakkinda yardim sever arkadaslar https://kokek.dev paylasti"
+  }
+];
+
 export const EK_AD = {
   A1sg: "1. tekil kişi", A2sg: "2. tekil kişi", A3sg: "3. tekil",
   A1pl: "1. çoğul kişi", A2pl: "2. çoğul kişi", A3pl: "çoğul (-lAr)",
@@ -1538,6 +1578,10 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
   const kopyaBildirim = $("#kopya-bildirim");
 
   let cozumleyici = null;
+  let wasmHazirCoz = null;
+  const wasmHazirSoz = new Promise((coz) => {
+    wasmHazirCoz = coz;
+  });
   let indekslenenBelgeler = [];
   let aramaKokekKipi = "kok";
   let indeksBirimi = "kok";
@@ -2110,6 +2154,10 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
 
   function cumleyiTezgahtaAc(metin, esnek = false, belgeNo = "", hedefBirim = "") {
     if (!girdi) return;
+    const morfolojiSekme = $("#tezgah-sekme-morfoloji");
+    if (morfolojiSekme && morfolojiSekme.getAttribute("aria-selected") !== "true") {
+      morfolojiSekme.click();
+    }
     girdi.value = metin;
     if (belgeNo) {
       girdi.dataset.sonAktarilanBelge = belgeNo;
@@ -2628,7 +2676,7 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
       return null;
     };
 
-    const sekmeEtkinlestir = (hedefSekme, odakla = false) => {
+    const sekmeEtkinlestir = (hedefSekme, odakla = false, kullaniciEtkilesimi = false) => {
       const liste = sekmeler();
       for (const s of liste) {
         const seciliMi = s === hedefSekme;
@@ -2648,15 +2696,18 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
       if (odakla && typeof hedefSekme.focus === "function") {
         hedefSekme.focus();
       }
+      if (kullaniciEtkilesimi && typeof CustomEvent === "function") {
+        hedefSekme.dispatchEvent(new CustomEvent("kokek-sekme-acildi", { bubbles: true }));
+      }
     };
 
     const ilkSecili = sekmeler().find((s) => s.getAttribute("aria-selected") === "true") || sekmeler()[0];
     if (ilkSecili) {
-      sekmeEtkinlestir(ilkSecili, false);
+      sekmeEtkinlestir(ilkSecili, false, false);
     }
 
     for (const sekme of sekmeler()) {
-      sekme.addEventListener("click", () => sekmeEtkinlestir(sekme, false));
+      sekme.addEventListener("click", () => sekmeEtkinlestir(sekme, false, true));
     }
 
     sekmeListesi.addEventListener("keydown", (olay) => {
@@ -2678,7 +2729,7 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
 
       if (yeniIndeks !== -1) {
         olay.preventDefault();
-        sekmeEtkinlestir(liste[yeniIndeks], true);
+        sekmeEtkinlestir(liste[yeniIndeks], true, true);
       }
     });
   }
@@ -3062,11 +3113,484 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
     });
   }
 
+  /* ==================== BİLEŞEN 6: TEMBEL YÜKLÜ NORMALLEŞTİRME SEKMESİ (v0.5) ==================== */
+  const normSekme = $("#tezgah-sekme-norm");
+  const normModelDurum = $("#norm-model-durum");
+  const normSure = $("#norm-sure");
+  const normYuklemeKutu = $("#norm-yukleme-kutu");
+  const normYuklemeMetin = $("#norm-yukleme-metin");
+  const normTekrarDene = $("#norm-tekrar-dene");
+  const normIlerlemeCubuk = $("#norm-ilerleme-cubuk");
+  const normIlerlemeDolgu = $("#norm-ilerleme-dolgu");
+  const normKipSecici = $("#norm-kip-secici");
+  const normSapkaKutu = $("#norm-sapka-kutu");
+  const normSapkaSec = $("#norm-sapka");
+  const normOrneklerKutu = $("#norm-ornekler");
+  const normGirdi = $("#norm-girdi");
+  const normOzet = $("#norm-ozet");
+  const normTezgahaAktar = $("#norm-tezgaha-aktar");
+  const normTemizle = $("#norm-temizle");
+  const normMetinGorunumu = $("#norm-metin-gorunumu");
+  const normSonucEtiket = $("#norm-sonuc-etiket");
+  const normDegisimSayac = $("#norm-degisim-sayac");
+  const normSonucMetin = $("#norm-sonuc-metin");
+  const normFarkEtiket = $("#norm-fark-etiket");
+  const normFarkListesi = $("#norm-fark-listesi");
+  const normYazimGorunumu = $("#norm-yazim-gorunumu");
+  const normYazimOzet = $("#norm-yazim-ozet");
+  const normYazimTaslari = $("#norm-yazim-taslari");
+  const normOneriBaslik = $("#norm-oneri-baslik");
+  const normOneriListesi = $("#norm-oneri-listesi");
+
+  const normEncoder = new TextEncoder();
+  const normDecoder = new TextDecoder();
+  let normKip = "normalize";
+  let normSapka = normSapkaSec ? normSapkaSec.value : "preserve";
+  let normYuklemeSoz = null;
+  let normSonCikti = "";
+  let normSeciliYazimIndeks = -1;
+
+  if (normOrneklerKutu) {
+    for (const ornek of NORM_ORNEKLER) {
+      const btn = oge("button", "ornek-dugme", ornek.etiket);
+      btn.type = "button";
+      btn.dataset.normOrnek = ornek.metin;
+      btn.dataset.normOrnekKip = ornek.kip || "normalize";
+      btn.setAttribute("aria-pressed", "false");
+      btn.addEventListener("click", () => {
+        if (normGirdi) normGirdi.value = ornek.metin;
+        normSeciliYazimIndeks = -1;
+        normKipAyarla(ornek.kip || "normalize", false);
+        void normModeliTembeleYukle().then(() => normYenile());
+      });
+      normOrneklerKutu.append(btn);
+    }
+  }
+
+  function normFarkCipiOlustur(op, kaynak, hedef, bas, son) {
+    const cip = oge("span", "norm-fark-cip");
+    cip.dataset.op = op;
+    const etiket = SPAN_OP_ETIKET[op] || op;
+    const rozet = oge("span", "norm-op-rozet", etiket);
+    const kEl = oge("code", "norm-fark-kaynak", kaynak);
+    const okEl = oge("span", "norm-fark-ok", "→");
+    okEl.setAttribute("aria-hidden", "true");
+    const hEl = oge("code", "norm-fark-hedef", hedef);
+    cip.append(rozet, kEl, okEl, hEl);
+    if (Number.isInteger(bas) && Number.isInteger(son)) {
+      cip.title = `${etiket} (UTF-8 bayt ${bas}..${son})`;
+    }
+    return cip;
+  }
+
+  function normKipAyarla(yeniKip, yenile = true) {
+    normKip = yeniKip === "deasciify" || yeniKip === "spell" ? yeniKip : "normalize";
+    if (normKipSecici) {
+      for (const dugme of normKipSecici.querySelectorAll("[data-norm-kip]")) {
+        const aktifMi = dugme.dataset.normKip === normKip;
+        dugme.classList.toggle("aktif", aktifMi);
+        dugme.setAttribute("aria-pressed", aktifMi ? "true" : "false");
+      }
+    }
+    if (normSapkaKutu) {
+      normSapkaKutu.hidden = normKip === "spell";
+    }
+    if (normMetinGorunumu) {
+      normMetinGorunumu.hidden = normKip === "spell";
+    }
+    if (normYazimGorunumu) {
+      normYazimGorunumu.hidden = normKip !== "spell";
+    }
+    if (yenile) {
+      normYenile();
+    }
+  }
+
+  function normYenile() {
+    if (!cozumleyici || !cozumleyici.isNormalizerLoaded() || !normGirdi) return;
+    const ham = normGirdi.value;
+
+    if (normOrneklerKutu) {
+      for (const dugme of normOrneklerKutu.querySelectorAll("[data-norm-ornek]")) {
+        const aktifMi = dugme.dataset.normOrnek === ham.trim();
+        dugme.classList.toggle("aktif", aktifMi);
+        dugme.setAttribute("aria-pressed", aktifMi ? "true" : "false");
+      }
+    }
+
+    if (!ham.trim()) {
+      normSonCikti = "";
+      if (normSure) rozetMetniGuncelle(normSure, "Süre", "Hazır");
+      if (normOzet) normOzet.textContent = "Denemek için yukarıya bir cümle yazın veya hazır örnek seçin.";
+      if (normSonucMetin) normSonucMetin.textContent = "Henüz metin girilmedi.";
+      if (normDegisimSayac) normDegisimSayac.textContent = "0 düzenleme";
+      if (normFarkListesi) normFarkListesi.replaceChildren(oge("span", "terim-bos", "Henüz düzenleme yok."));
+      if (normYazimTaslari) normYazimTaslari.replaceChildren(oge("span", "terim-bos", "Denetlenecek sözcük yok."));
+      if (normOneriListesi) normOneriListesi.replaceChildren(oge("span", "terim-bos", "Sözcük seçilmedi."));
+      return;
+    }
+
+    if (normKip === "normalize") {
+      const t0 = simdiMs();
+      const sonuc = cozumleyici.normalizeDetailed(ham, { circumflex: normSapka });
+      const sureMs = simdiMs() - t0;
+      normSonCikti = sonuc.text;
+
+      if (normSure) rozetMetniGuncelle(normSure, "Süre", sureBicimle(sureMs));
+      if (normSonucEtiket) normSonucEtiket.textContent = "Normalleştirilmiş metin";
+      if (normFarkEtiket) normFarkEtiket.textContent = "Aralık düzenlemeleri (SpanEdit)";
+      const sayi = sonuc.edits.length;
+      if (normDegisimSayac) normDegisimSayac.textContent = `${sayi} düzenleme`;
+      if (normOzet) {
+        normOzet.textContent =
+          sayi > 0
+            ? `Tam normalleştirme: ${sayi} aralık düzenlemesi uygulandı.`
+            : "Metin zaten temiz (değişiklik gerekmedi).";
+      }
+
+      if (normSonucMetin) {
+        if (sayi === 0) {
+          normSonucMetin.textContent = sonuc.text;
+        } else {
+          const hamBayt = normEncoder.encode(ham);
+          const dugumler = [];
+          let imlec = 0;
+          for (const edit of sonuc.edits) {
+            if (edit.sourceStart > imlec) {
+              dugumler.push(
+                kokBelge.createTextNode(normDecoder.decode(hamBayt.subarray(imlec, edit.sourceStart)))
+              );
+            }
+            const mark = oge("mark", "norm-degisen", edit.target);
+            mark.dataset.op = edit.op;
+            mark.title = `${SPAN_OP_ETIKET[edit.op] || edit.op}: ${edit.source} → ${edit.target}`;
+            dugumler.push(mark);
+            imlec = edit.sourceEnd;
+          }
+          if (imlec < hamBayt.length) {
+            dugumler.push(kokBelge.createTextNode(normDecoder.decode(hamBayt.subarray(imlec))));
+          }
+          normSonucMetin.replaceChildren(...dugumler);
+        }
+      }
+
+      if (normFarkListesi) {
+        if (sayi === 0) {
+          normFarkListesi.replaceChildren(oge("span", "terim-bos", "Değişiklik gerekmedi (kimlik geçişi)."));
+        } else {
+          normFarkListesi.replaceChildren(
+            ...sonuc.edits.map((e) =>
+              normFarkCipiOlustur(e.op, e.source, e.target, e.sourceStart, e.sourceEnd)
+            )
+          );
+        }
+      }
+      return;
+    }
+
+    if (normKip === "deasciify") {
+      const t0 = simdiMs();
+      const onarilan = cozumleyici.deasciify(ham, { circumflex: normSapka });
+      const sureMs = simdiMs() - t0;
+      normSonCikti = onarilan;
+
+      const hamParcalar = ham.split(/(\s+)/);
+      const yeniParcalar = onarilan.split(/(\s+)/);
+      const dugumler = [];
+      const farklar = [];
+      const maxLen = Math.max(hamParcalar.length, yeniParcalar.length);
+      for (let i = 0; i < maxLen; i++) {
+        const eski = hamParcalar[i] ?? "";
+        const yeni = yeniParcalar[i] ?? "";
+        if (yeni.trim().length > 0 && eski !== yeni) {
+          const mark = oge("mark", "norm-degisen", yeni);
+          mark.dataset.op = "Deascii";
+          mark.title = `deascii: ${eski} → ${yeni}`;
+          dugumler.push(mark);
+          farklar.push({ kaynak: eski, hedef: yeni });
+        } else if (yeni) {
+          dugumler.push(kokBelge.createTextNode(yeni));
+        }
+      }
+
+      if (normSure) rozetMetniGuncelle(normSure, "Süre", sureBicimle(sureMs));
+      if (normSonucEtiket) normSonucEtiket.textContent = "Diyakritik onarılmış metin (Deasciifier)";
+      if (normFarkEtiket) normFarkEtiket.textContent = "Diyakritik farkları";
+      if (normDegisimSayac) normDegisimSayac.textContent = `${farklar.length} sözcük`;
+      if (normOzet) {
+        normOzet.textContent =
+          farklar.length > 0
+            ? `Bağlamsal Deasciifier: ${farklar.length} sözcükte Türkçe harf onarıldı.`
+            : "Değişiklik gerekmedi (metin zaten Türkçe harfli).";
+      }
+      if (normSonucMetin) {
+        normSonucMetin.replaceChildren(...dugumler);
+      }
+      if (normFarkListesi) {
+        if (farklar.length === 0) {
+          normFarkListesi.replaceChildren(oge("span", "terim-bos", "Değişiklik gerekmedi."));
+        } else {
+          normFarkListesi.replaceChildren(
+            ...farklar.map((f) => normFarkCipiOlustur("Deascii", f.kaynak, f.hedef, null, null))
+          );
+        }
+      }
+      return;
+    }
+
+    // Bağlamsal Yazım (spell) kipi
+    const t0 = simdiMs();
+    const eslesmeler = [];
+    const kelimeDeseni = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
+    let m;
+    while ((m = kelimeDeseni.exec(ham)) !== null) {
+      const sozcuk = m[0];
+      eslesmeler.push({
+        sozcuk,
+        bas: m.index,
+        son: m.index + sozcuk.length,
+        dogru: cozumleyici.checkSpelling(sozcuk)
+      });
+    }
+    const kelimeler = eslesmeler.map((e) => e.sozcuk);
+
+    if (eslesmeler.length === 0) {
+      if (normSure) rozetMetniGuncelle(normSure, "Süre", sureBicimle(simdiMs() - t0));
+      if (normYazimTaslari) normYazimTaslari.replaceChildren(oge("span", "terim-bos", "Denetlenecek sözcük yok."));
+      if (normOneriListesi) normOneriListesi.replaceChildren(oge("span", "terim-bos", "Öneri yok."));
+      return;
+    }
+
+    if (normSeciliYazimIndeks < 0 || normSeciliYazimIndeks >= eslesmeler.length) {
+      const ilkHatali = eslesmeler.findIndex((e) => !e.dogru);
+      normSeciliYazimIndeks = ilkHatali !== -1 ? ilkHatali : 0;
+    }
+
+    const secili = eslesmeler[normSeciliYazimIndeks];
+    const oneriler = cozumleyici.suggestInContext(kelimeler, normSeciliYazimIndeks, 6);
+    const sureMs = simdiMs() - t0;
+    normSonCikti = ham;
+
+    const hataliSayi = eslesmeler.filter((e) => !e.dogru).length;
+    if (normSure) rozetMetniGuncelle(normSure, "Süre", sureBicimle(sureMs));
+    if (normOzet) {
+      normOzet.textContent =
+        hataliSayi > 0
+          ? `Bağlamsal yazım denetimi: ${eslesmeler.length} sözcükte ${hataliSayi} yazım uyarısı.`
+          : `Bağlamsal yazım denetimi: ${eslesmeler.length} sözcüğün tamamı geçerli.`;
+    }
+    if (normYazimOzet) {
+      normYazimOzet.textContent = `${hataliSayi} uyarı · seçili: "${secili.sozcuk}"`;
+    }
+
+    if (normYazimTaslari) {
+      const taslar = eslesmeler.map((kayit, idx) => {
+        const tas = oge("button", `norm-yazim-tasi ${kayit.dogru ? "gecerli" : "gecersiz"}`);
+        tas.type = "button";
+        tas.dataset.yazimIndeks = String(idx);
+        if (idx === normSeciliYazimIndeks) tas.classList.add("secili");
+        tas.setAttribute("aria-pressed", idx === normSeciliYazimIndeks ? "true" : "false");
+        tas.append(
+          oge("span", "yuzey-metin", kayit.sozcuk),
+          oge("span", "norm-yazim-durum", kayit.dogru ? "geçerli" : "yazım uyarısı")
+        );
+        tas.addEventListener("click", () => {
+          normSeciliYazimIndeks = idx;
+          normYenile();
+        });
+        return tas;
+      });
+      normYazimTaslari.replaceChildren(...taslar);
+    }
+
+    if (normOneriBaslik) {
+      normOneriBaslik.textContent = `"${secili.sozcuk}" için bağlamsal öneriler`;
+    }
+    if (normOneriListesi) {
+      if (oneriler.length === 0) {
+        normOneriListesi.replaceChildren(
+          oge("span", "terim-bos", `"${secili.sozcuk}" için bağlamsal aday bulunamadı.`)
+        );
+      } else {
+        const dugmeler = oneriler.map((o) => {
+          const btn = oge("button", "norm-oneri-dugme");
+          btn.type = "button";
+          const puanStr = Number.isFinite(o.score)
+            ? o.score.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : "0,00";
+          const mesafeStr = Number.isFinite(o.distance)
+            ? o.distance.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+            : "0,00";
+          btn.append(
+            oge("code", "norm-oneri-kelime", o.word),
+            oge("span", "norm-oneri-meta", `mesafe ${mesafeStr} · puan ${puanStr}`)
+          );
+          btn.title = `"${secili.sozcuk}" yerine "${o.word}" uygula`;
+          btn.addEventListener("click", () => {
+            if (!normGirdi) return;
+            normGirdi.value = ham.slice(0, secili.bas) + o.word + ham.slice(secili.son);
+            normYenile();
+          });
+          return btn;
+        });
+        normOneriListesi.replaceChildren(...dugmeler);
+      }
+    }
+  }
+
+  async function normModeliTembeleYukle() {
+    const hazirCozumleyici = await wasmHazirSoz;
+    if (!hazirCozumleyici) {
+      if (normYuklemeKutu) {
+        normYuklemeKutu.hidden = false;
+        normYuklemeKutu.dataset.durum = "hata";
+      }
+      if (normYuklemeMetin) {
+        normYuklemeMetin.textContent = "WASM çekirdeği yüklenemediği için normalleştirme başlatılamadı.";
+      }
+      return false;
+    }
+    if (hazirCozumleyici.isNormalizerLoaded()) {
+      if (normYuklemeKutu) normYuklemeKutu.hidden = true;
+      normYenile();
+      return true;
+    }
+    if (normYuklemeSoz) {
+      return normYuklemeSoz;
+    }
+
+    normYuklemeSoz = (async () => {
+      const t0 = simdiMs();
+      let sonYuklenenBayt = 0;
+      if (kokBelge.documentElement) {
+        kokBelge.documentElement.dataset.normDurum = "yukleniyor";
+      }
+      if (normYuklemeKutu) {
+        normYuklemeKutu.hidden = false;
+        delete normYuklemeKutu.dataset.durum;
+      }
+      if (normTekrarDene) normTekrarDene.hidden = true;
+      if (normIlerlemeDolgu) normIlerlemeDolgu.style.width = "4%";
+      if (normIlerlemeCubuk) normIlerlemeCubuk.setAttribute("aria-valuenow", "0");
+      if (normYuklemeMetin) normYuklemeMetin.textContent = "./norm.kkn1 modeli indiriliyor…";
+      if (normModelDurum) normModelDurum.textContent = "İndiriliyor…";
+
+      try {
+        const normUrl = new URL("./norm.kkn1", import.meta.url);
+        await hazirCozumleyici.loadNormalizer(normUrl, {
+          onProgress: ({ loaded, total }) => {
+            sonYuklenenBayt = loaded;
+            if (total && total > 0) {
+              const yuzde = Math.min(100, Math.round((loaded / total) * 100));
+              if (normIlerlemeDolgu) normIlerlemeDolgu.style.width = `${yuzde}%`;
+              if (normIlerlemeCubuk) normIlerlemeCubuk.setAttribute("aria-valuenow", String(yuzde));
+              if (normYuklemeMetin) {
+                normYuklemeMetin.textContent = `./norm.kkn1 indiriliyor… ${baytBicimle(loaded)} / ${baytBicimle(total)} (%${yuzde})`;
+              }
+            } else {
+              const tahminiYuzde = Math.min(92, Math.max(8, Math.round((loaded / 8_200_000) * 100)));
+              if (normIlerlemeDolgu) normIlerlemeDolgu.style.width = `${tahminiYuzde}%`;
+              if (normIlerlemeCubuk) normIlerlemeCubuk.removeAttribute("aria-valuenow");
+              if (normYuklemeMetin) {
+                normYuklemeMetin.textContent = `./norm.kkn1 indiriliyor… ${baytBicimle(loaded)}`;
+              }
+            }
+          }
+        });
+
+        const yuklemeMs = Math.max(1, Math.round(simdiMs() - t0));
+        if (normIlerlemeDolgu) normIlerlemeDolgu.style.width = "100%";
+        if (normIlerlemeCubuk) normIlerlemeCubuk.setAttribute("aria-valuenow", "100");
+        if (normYuklemeKutu) normYuklemeKutu.hidden = true;
+        if (normModelDurum) {
+          normModelDurum.textContent =
+            sonYuklenenBayt > 0
+              ? `KKN1 hazır · ${baytBicimle(sonYuklenenBayt)} (${yuklemeMs} ms)`
+              : `KKN1 hazır (${yuklemeMs} ms)`;
+        }
+        if (kokBelge.documentElement) {
+          kokBelge.documentElement.dataset.normDurum = "hazir";
+        }
+        normYenile();
+        return true;
+      } catch (hata) {
+        normYuklemeSoz = null;
+        if (kokBelge.documentElement) {
+          kokBelge.documentElement.dataset.normDurum = "hata";
+        }
+        if (normYuklemeKutu) {
+          normYuklemeKutu.hidden = false;
+          normYuklemeKutu.dataset.durum = "hata";
+        }
+        if (normYuklemeMetin) {
+          normYuklemeMetin.textContent = `./norm.kkn1 yüklenemedi (${hata.message}).`;
+        }
+        if (normTekrarDene) normTekrarDene.hidden = false;
+        if (normModelDurum) normModelDurum.textContent = "Yüklenemedi";
+        return false;
+      }
+    })();
+
+    return normYuklemeSoz;
+  }
+
+  if (normSekme) {
+    normSekme.addEventListener("kokek-sekme-acildi", () => {
+      void normModeliTembeleYukle();
+    });
+  }
+
+  if (normTekrarDene) {
+    normTekrarDene.addEventListener("click", () => {
+      void normModeliTembeleYukle();
+    });
+  }
+
+  if (normKipSecici) {
+    for (const dugme of normKipSecici.querySelectorAll("[data-norm-kip]")) {
+      dugme.addEventListener("click", () => {
+        normKipAyarla(dugme.dataset.normKip || "normalize", false);
+        void normModeliTembeleYukle().then(() => normYenile());
+      });
+    }
+  }
+
+  if (normSapkaSec) {
+    normSapkaSec.addEventListener("change", () => {
+      normSapka = normSapkaSec.value || "preserve";
+      normYenile();
+    });
+  }
+
+  if (normGirdi) {
+    normGirdi.addEventListener("input", () => {
+      normSeciliYazimIndeks = -1;
+      normYenile();
+    });
+  }
+
+  if (normTemizle && normGirdi) {
+    normTemizle.addEventListener("click", () => {
+      normGirdi.value = "";
+      normSeciliYazimIndeks = -1;
+      normYenile();
+      normGirdi.focus();
+    });
+  }
+
+  if (normTezgahaAktar) {
+    normTezgahaAktar.addEventListener("click", () => {
+      const hedef = normSonCikti || (normGirdi ? normGirdi.value : "");
+      if (hedef.trim()) cumleyiTezgahtaAc(hedef, false);
+    });
+  }
+
   /* ==================== WASM YÜKLEME VE İLK ÇALIŞTIRMA ==================== */
   try {
     const yuklenen = await wasmYukle();
     cozumleyici = yuklenen.cozumleyici;
     yuklemeMsYuvarlak = yuklenen.yuklemeMs;
+    wasmHazirCoz(cozumleyici);
 
     if (kokBelge.documentElement) {
       kokBelge.documentElement.dataset.wasmDurum = "hazir";
@@ -3083,6 +3607,7 @@ export async function baslatTezgah(kokBelge = typeof document !== "undefined" ? 
     v03AraclariYenile();
     return { cozumleyici, yuklemeMs: yuklemeMsYuvarlak };
   } catch (hata) {
+    wasmHazirCoz(null);
     if (kokBelge.documentElement) {
       kokBelge.documentElement.dataset.wasmDurum = "hata";
     }

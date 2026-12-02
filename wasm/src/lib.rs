@@ -34,6 +34,12 @@ pub use abi::{
     last_error_ptr, metin, metin_esnek, read_input, read_utf8_input, result_len, set_error,
     sonuc_uzunluk, sozluk_ekle, sozluk_sifirla, write_output,
 };
+#[cfg(feature = "norm-engine")]
+pub use abi::{
+    ERR_NORM_NOT_LOADED, MAX_NORM_MODEL_BYTES, kokek_norm_alloc, kokek_norm_check_spelling,
+    kokek_norm_deasciify, kokek_norm_free_alloc, kokek_norm_is_loaded, kokek_norm_load_owned,
+    kokek_norm_normalize, kokek_norm_spell_suggest_context, kokek_norm_unload,
+};
 
 #[cfg(test)]
 mod tests {
@@ -492,5 +498,89 @@ mod tests {
         assert_eq!(service::to_conllu("\0copula-and-ki\0strict").unwrap(), "");
         assert!(service::to_conllu("Evdeki.\0bogus\0strict").is_err());
         assert!(service::to_conllu("Evdeki.\0none\0bogus").is_err());
+    }
+
+    #[cfg(feature = "norm-engine")]
+    #[test]
+    fn norm_engine_json_sanitization_and_real_model_roundtrip() {
+        use kokek_norm::{NormalizedSentence, SpanEdit, SpanOp, SpellSuggestion};
+
+        let _guard = lock_unpoisoned(&TEST_LOCK);
+
+        // Signed score & finite float sanitization in `spell_suggestions_json`.
+        let suggs = crate::json::spell_suggestions_json(&[
+            SpellSuggestion {
+                word: "kitap".to_string(),
+                distance: 0.8,
+                score: -2.3456,
+            },
+            SpellSuggestion {
+                word: "defter".to_string(),
+                distance: f32::NAN,
+                score: f32::NEG_INFINITY,
+            },
+            SpellSuggestion {
+                word: "kalem".to_string(),
+                distance: -0.0,
+                score: -0.0,
+            },
+            SpellSuggestion {
+                word: "gözlük".to_string(),
+                distance: 0.25,
+                score: 4.5,
+            },
+        ]);
+        assert_eq!(
+            suggs,
+            "[{\"word\":\"kitap\",\"distance\":0.8,\"score\":-2.3456},{\"word\":\"defter\",\"distance\":0,\"score\":0},{\"word\":\"kalem\",\"distance\":0,\"score\":0},{\"word\":\"gözlük\",\"distance\":0.25,\"score\":4.5}]"
+        );
+
+        let sent = NormalizedSentence {
+            text: "iyi akşamlar".to_string(),
+            edits: vec![SpanEdit {
+                source_start: 4,
+                source_end: 12,
+                source: "aksamlar".to_string(),
+                target: "akşamlar".to_string(),
+                op: SpanOp::Deascii,
+            }],
+        };
+        assert_eq!(
+            crate::json::normalized_sentence_json(&sent),
+            "{\"text\":\"iyi akşamlar\",\"edits\":[{\"sourceStart\":4,\"sourceEnd\":12,\"source\":\"aksamlar\",\"target\":\"akşamlar\",\"op\":\"Deascii\"}]}"
+        );
+
+        // Load real `crates/kokek-norm/data/norm.kkn1` and verify all 5 service entry points.
+        let model_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/kokek-norm/data/norm.kkn1");
+        let bytes = std::fs::read(&model_path).expect("norm.kkn1 must exist");
+        service::norm_unload();
+        assert!(!service::norm_is_loaded());
+        assert_eq!(
+            service::norm_deasciify("iyi aksamlar", 0),
+            Err(service::NormServiceError::NotLoaded)
+        );
+
+        service::norm_load_owned(bytes).expect("valid norm.kkn1 loads");
+        assert!(service::norm_is_loaded());
+
+        assert_eq!(
+            service::norm_deasciify("Ogrencilerimiz isikta okudu.", 0).unwrap(),
+            "Öğrencilerimiz ışıkta okudu."
+        );
+        let norm_json = service::norm_normalize(
+            "iyi aksamlar ismail bugun geliyom tabiki",
+            service::NORM_FLAG_DETAILED_JSON,
+        )
+        .unwrap();
+        assert!(norm_json.starts_with("{\"text\":"), "{norm_json}");
+        assert!(norm_json.contains("\"edits\":["), "{norm_json}");
+        assert!(service::norm_check_spelling("kitap").unwrap());
+        assert!(!service::norm_check_spelling("ktiap").unwrap());
+        let ctx_json = service::norm_spell_suggest_context("yeni\0ktiap\0aldım", 1, 5).unwrap();
+        assert!(ctx_json.contains("\"word\":\"kitap\""), "{ctx_json}");
+
+        service::norm_unload();
+        assert!(!service::norm_is_loaded());
     }
 }

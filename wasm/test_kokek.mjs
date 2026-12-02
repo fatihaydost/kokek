@@ -6,10 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import Cozumleyici, { Analyzer, load, yukle } from "./kokek.js";
+import Cozumleyici, { Analyzer, NormalizerError, load, yukle } from "./kokek.js";
 
 const fullWasmYolu = new URL("./kokek_wasm.wasm", import.meta.url);
 const slimWasmYolu = new URL("./kokek_wasm_slim.wasm", import.meta.url);
+const normModelYolu = new URL("./norm.kkn1", import.meta.url);
 
 const profiller = [
   { ad: "full", yol: fullWasmYolu, varsayilanDene: true, minKok: 67465, tamKok: null, maxBayt: null },
@@ -870,6 +871,222 @@ for (const profil of profiller) {
   });
 }
 
+test("[full + slim] norm-engine tembel yükleme, slim/yüksüz hata koruması, 5 yöntem, UTF-8 bayt ofsetleri ve < 40 MiB bellek", async () => {
+  // 1. Slim profilde normalleştirici yoktur: isNormalizerLoaded() === false, tüm çağrılar tipli Error fırlatır.
+  const slim = await Analyzer.load(slimWasmYolu);
+  assert.equal(slim.isNormalizerLoaded(), false);
+  await assert.rejects(() => slim.loadNormalizer(normModelYolu), (err) => {
+    assert.ok(err instanceof Error);
+    assert.ok(err instanceof NormalizerError);
+    assert.equal(err.code, "NORM_UNAVAILABLE");
+    return true;
+  });
+  for (const call of [
+    () => slim.deasciify("iyi aksamlar"),
+    () => slim.normalize("iyi aksamlar"),
+    () => slim.normalizeDetailed("iyi aksamlar"),
+    () => slim.checkSpelling("kitap"),
+    () => slim.suggestInContext(["yeni", "ktiap"], 1),
+  ]) {
+    assert.throws(call, (err) => {
+      assert.ok(err instanceof Error);
+      assert.ok(err instanceof NormalizerError);
+      assert.equal(err.code, "NORM_UNAVAILABLE");
+      return true;
+    });
+  }
+  // Mevcut kokek-core yöntemleri slim'de dokunulmamış biçimde çalışır.
+  assert.equal(slim.restoreDiacritics("Ogrencilerimiz isikta okudu."), "Öğrencilerimiz ışıkta okudu.");
+  assert.equal(slim.turkcelestir("Ogrencilerimiz isikta okudu."), "Öğrencilerimiz ışıkta okudu.");
+  assert.equal(slim.suggest("ktiap")[0].word, "kitap");
+
+  // 2. Full profilde model yüklenmeden önce tüm norm yöntemleri tipli Error (NORM_NOT_LOADED) fırlatır.
+  const full = await Analyzer.load(fullWasmYolu);
+  assert.equal(full.isNormalizerLoaded(), false);
+  for (const call of [
+    () => full.deasciify("iyi aksamlar"),
+    () => full.normalize("iyi aksamlar"),
+    () => full.normalizeDetailed("iyi aksamlar"),
+    () => full.checkSpelling("kitap"),
+    () => full.suggestInContext(["yeni", "ktiap"], 1),
+  ]) {
+    assert.throws(call, (err) => {
+      assert.ok(err instanceof Error);
+      assert.ok(err instanceof NormalizerError);
+      assert.equal(err.code, "NORM_NOT_LOADED");
+      return true;
+    });
+  }
+  // Mevcut kokek-core yöntemleri model yüklenmeden de çalışır.
+  assert.equal(full.restoreDiacritics("Ogrencilerimiz isikta okudu."), "Öğrencilerimiz ışıkta okudu.");
+  assert.equal(full.suggest("ktiap")[0].word, "kitap");
+
+  // 3. Varsayılan yoldan tembel yükleme (./norm.kkn1)
+  await full.loadNormalizer();
+  assert.equal(full.isNormalizerLoaded(), true);
+
+  // 3a. deasciify
+  assert.equal(
+    full.deasciify("Ogrencilerimiz sirketin e-postasina kisa yanit yazdi."),
+    "Öğrencilerimiz şirketin e-postasına kısa yanıt yazdı."
+  );
+  assert.equal(full.deasciify("ruzgar", { circumflex: "preserve" }), "rüzgar");
+  assert.equal(full.deasciify("ruzgar", { circumflex: "restore" }), "rüzgâr");
+  assert.equal(full.deasciify("kâğıt", { circumflex: "strip" }), "kağıt");
+  assert.equal(full.deasciify("kagit", { knownWordsOnly: true, preserveForeign: true }), "kağıt");
+  assert.throws(() => full.deasciify("test", { circumflex: "bogus" }), RangeError);
+
+  // 3b. normalize + normalizeDetailed + UTF-8 bayt ofsetleri (çok baytlı Türkçe harflerle!)
+  const noisy = "şekerli çooook güzel bir kahve ictim ismail bugun umraniyede geliyom tabiki :) https://kokek.dev #nlp";
+  const normPlain = full.normalize(noisy);
+  const normDetail = full.normalizeDetailed(noisy);
+  assert.equal(normDetail.text, normPlain);
+  assert.equal(normDetail.metin, normPlain);
+  assert.equal(normDetail.duzenlemeler, normDetail.edits);
+  assert.ok(normDetail.edits.length >= 3, `en az 3 düzenleme beklenir: ${JSON.stringify(normDetail)}`);
+  assert.ok(normDetail.text.includes(":)"), `emotikon korunmalı: ${normDetail.text}`);
+  assert.ok(normDetail.text.includes("https://kokek.dev"), `URL korunmalı: ${normDetail.text}`);
+  assert.ok(normDetail.text.includes("#nlp"), `hashtag korunmalı: ${normDetail.text}`);
+
+  const inputBytes = Buffer.from(noisy, "utf8");
+  let cursor = 0;
+  const splicedParts = [];
+  for (const edit of normDetail.edits) {
+    assert.ok(Number.isInteger(edit.sourceStart) && Number.isInteger(edit.sourceEnd));
+    assert.ok(edit.sourceStart >= cursor, `ofsetler artan ve örtüşmesiz olmalı: ${JSON.stringify(edit)}`);
+    assert.ok(edit.sourceEnd > edit.sourceStart && edit.sourceEnd <= inputBytes.length);
+    const slicedUtf8 = inputBytes.subarray(edit.sourceStart, edit.sourceEnd).toString("utf8");
+    assert.equal(slicedUtf8, edit.source, `UTF-8 bayt ofseti eşleşmeli: ${JSON.stringify(edit)}`);
+    assert.notEqual(edit.target, edit.source);
+    assert.equal(edit.kaynakBas, edit.sourceStart);
+    assert.equal(edit.kaynakSon, edit.sourceEnd);
+    assert.equal(edit.kaynak, edit.source);
+    assert.equal(edit.hedef, edit.target);
+    assert.equal(edit.islem, edit.op);
+    splicedParts.push(inputBytes.subarray(cursor, edit.sourceStart).toString("utf8"));
+    splicedParts.push(edit.target);
+    cursor = edit.sourceEnd;
+  }
+  splicedParts.push(inputBytes.subarray(cursor).toString("utf8"));
+  assert.equal(splicedParts.join(""), normDetail.text, "SpanEdit eklemesi çıktı metni birebir üretmeli");
+
+  // Temiz formal cümlede edits boş olmalı
+  const cleanDetail = full.normalizeDetailed("Kitaplarımızdan birini okuduk.");
+  assert.equal(cleanDetail.text, "Kitaplarımızdan birini okuduk.");
+  assert.deepEqual(cleanDetail.edits, []);
+
+  // NormalizeOptions bayrakları
+  const noCasing = full.normalize("iyi aksamlar ismail", { restoreCasing: false, restoreApostrophe: false });
+  assert.ok(noCasing.includes("ismail"), `restoreCasing=false 'ismail'i korumalı: ${noCasing}`);
+
+  // 3c. checkSpelling
+  assert.equal(full.checkSpelling("kitap"), true);
+  assert.equal(full.checkSpelling("kitaplarımızdan"), true);
+  assert.equal(full.checkSpelling("2026"), true);
+  assert.equal(full.checkSpelling("ktiap"), false);
+  assert.equal(full.checkSpelling("qwrtzxyzplm"), false);
+  assert.equal(full.checkSpelling(""), false);
+
+  // 3d. suggestInContext
+  const ctxSugs = full.suggestInContext(["yeni", "ktiap", "aldım"], 1, 5);
+  assert.ok(ctxSugs.length >= 1 && ctxSugs.length <= 5, JSON.stringify(ctxSugs));
+  assert.equal(ctxSugs[0].word, "kitap");
+  assert.equal(ctxSugs[0].kelime, "kitap");
+  assert.ok(typeof ctxSugs[0].distance === "number" && Number.isFinite(ctxSugs[0].distance));
+  assert.ok(typeof ctxSugs[0].score === "number" && Number.isFinite(ctxSugs[0].score));
+  assert.equal(ctxSugs[0].mesafe, ctxSugs[0].distance);
+  assert.equal(ctxSugs[0].puan, ctxSugs[0].score);
+  assert.deepEqual(full.suggestInContext(["kitap"], 5, 5), []);
+  assert.deepEqual(full.suggestInContext(["ktiap"], 0, 0), []);
+  assert.throws(() => full.suggestInContext(["ktiap"], -1, 5), RangeError);
+  assert.throws(() => full.suggestInContext(["ktiap"], 0, -1), RangeError);
+  assert.throws(() => full.suggestInContext(["bad\0word"], 0, 5), RangeError);
+
+  // 4. Bozuk CRC yüklemesi hata fırlatır ve önceki geçerli modeli bozmaz.
+  const modelBytes = fs.readFileSync(normModelYolu);
+  const corrupt = new Uint8Array(modelBytes);
+  corrupt[corrupt.length - 1] ^= 0xff;
+  await assert.rejects(() => full.loadNormalizer(corrupt), (err) => {
+    assert.ok(err instanceof Error);
+    return true;
+  });
+  assert.equal(full.isNormalizerLoaded(), true);
+  assert.equal(full.checkSpelling("kitap"), true);
+
+  // 5. HTTP akışlı yükleme + onProgress ilerleme bildirimi
+  const sunucu = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(modelBytes.byteLength),
+    });
+    res.end(modelBytes);
+  });
+  await new Promise((resolve) => sunucu.listen(0, "127.0.0.1", resolve));
+  const { port } = sunucu.address();
+  const progressEvents = [];
+  try {
+    full.unloadNormalizer();
+    assert.equal(full.isNormalizerLoaded(), false);
+    assert.throws(() => full.deasciify("test"), NormalizerError);
+
+    await full.loadNormalizer(`http://127.0.0.1:${port}/norm.kkn1`, {
+      onProgress: (ev) => progressEvents.push(ev),
+    });
+    assert.equal(full.isNormalizerLoaded(), true);
+    assert.ok(progressEvents.length >= 1, "onProgress en az bir kez çağrılmalı");
+    assert.equal(progressEvents[progressEvents.length - 1].loaded, modelBytes.byteLength);
+    assert.equal(progressEvents[progressEvents.length - 1].total, modelBytes.byteLength);
+  } finally {
+    sunucu.close();
+  }
+
+  // 6. WASM doğrusal bellek (linear memory) < 40 MiB doğrulaması (wrapper + ham C ABI)
+  const MAX_LINEAR_MEM = 40 * 1024 * 1024;
+  assert.ok(
+    full.memoryBytes < MAX_LINEAR_MEM,
+    `WASM linear memory ${full.memoryBytes} B >= ${MAX_LINEAR_MEM} B (40 MiB)`
+  );
+
+  // Ham WebAssembly.instantiate üzerinden doğrudan instance.exports.memory.buffer.byteLength ölçümü
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(fullWasmYolu), {});
+  const exp = instance.exports;
+  exp.kokek_init();
+  const allocPtr = exp.kokek_norm_alloc(modelBytes.byteLength) >>> 0;
+  assert.notEqual(allocPtr, 0);
+  new Uint8Array(exp.memory.buffer, allocPtr, modelBytes.byteLength).set(modelBytes);
+  assert.equal(exp.kokek_norm_load_owned(allocPtr, modelBytes.byteLength), 0);
+  assert.equal(exp.kokek_norm_is_loaded() >>> 0, 1);
+
+  const enc = new TextEncoder();
+  const runUtf8 = (fn, str, ...extra) => {
+    const b = enc.encode(str);
+    const p = exp.kokek_alloc(b.byteLength) >>> 0;
+    new Uint8Array(exp.memory.buffer, p, b.byteLength).set(b);
+    try {
+      return fn(p, b.byteLength, ...extra);
+    } finally {
+      exp.kokek_free(p, b.byteLength);
+    }
+  };
+  runUtf8(exp.kokek_norm_deasciify, "iyi aksamlar", 0);
+  assert.equal(exp.kokek_last_error_code() >>> 0, 0);
+  runUtf8(exp.kokek_norm_normalize, noisy, 0);
+  assert.equal(exp.kokek_last_error_code() >>> 0, 0);
+  runUtf8(exp.kokek_norm_normalize, noisy, 1 << 8);
+  assert.equal(exp.kokek_last_error_code() >>> 0, 0);
+  assert.equal(runUtf8(exp.kokek_norm_check_spelling, "kitap"), 1);
+  runUtf8(exp.kokek_norm_spell_suggest_context, "yeni\0ktiap\0aldım", 1, 5);
+  assert.equal(exp.kokek_last_error_code() >>> 0, 0);
+
+  const rawMemBytes = exp.memory.buffer.byteLength;
+  assert.ok(
+    rawMemBytes < MAX_LINEAR_MEM,
+    `Ham WASM instance.exports.memory.buffer.byteLength (${rawMemBytes} B) >= 40 MiB!`
+  );
+  exp.kokek_norm_unload();
+  assert.equal(exp.kokek_norm_is_loaded() >>> 0, 0);
+});
+
 test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan full ve slim ile çalışır", async () => {
   const paketKoku = path.dirname(fileURLToPath(import.meta.url));
   const geciciKok = fs.mkdtempSync(path.join(os.tmpdir(), "kokek-npm-test-"));
@@ -897,6 +1114,7 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan fu
       "kokek.d.ts",
       "kokek_wasm.wasm",
       "kokek_wasm_slim.wasm",
+      "norm.kkn1",
       "README.md",
       "LICENSE-MIT",
       "LICENSE-APACHE",
@@ -928,8 +1146,16 @@ test("npm pack arşivi depo dışında izole dizinde ../demo erişimi olmadan fu
     assert.equal(cFull.suggest("ktiap")[0].word, "kitap");
     assert.ok(cFull.formatAnalysis("kitaplarımızdan", "oflazer").includes("kitap+Noun+A3pl+P1pl+Abl"));
     assert.ok(cFull.toConllu("Evdeki kitaplar.").includes("1-2\tEvdeki\t"));
+    await cFull.loadNormalizer();
+    assert.equal(cFull.isNormalizerLoaded(), true);
+    assert.equal(cFull.deasciify("iyi aksamlar"), "iyi akşamlar");
+    assert.equal(cFull.checkSpelling("kitap"), true);
+    cFull.unloadNormalizer();
+    assert.equal(cFull.isNormalizerLoaded(), false);
 
     const cSlim = await izoleModul.yukle(path.join(acilanPaket, "kokek_wasm_slim.wasm"));
+    assert.equal(cSlim.isNormalizerLoaded(), false);
+    await assert.rejects(() => cSlim.loadNormalizer(), /slim|unavailable|not available/i);
     assert.equal(cSlim.kokSayisi, 40815);
     assert.equal(cSlim.kok("kitaplarımızdan"), "kitap");
     assert.deepEqual(cSlim.aramaTerimleri("Kitap aldı, kitabı okudu."), [

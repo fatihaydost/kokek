@@ -12,6 +12,17 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const MAX_NORM_MODEL_BYTES = 16 * 1024 * 1024;
+const ERR_NORM_NOT_LOADED = 5;
+
+export class NormalizerError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.name = "NormalizerError";
+    this.code = code;
+  }
+}
+
 const POS_EN_TO_TR = Object.freeze({
   Noun: "Isim",
   ProperNoun: "OzelIsim",
@@ -77,6 +88,44 @@ const SUGGESTION_TR_GETTERS = {
   kelime: { get() { return this.word; } },
   mesafe: { get() { return this.distance; } },
 };
+
+const SPELL_SUGGESTION_TR_GETTERS = {
+  kelime: { get() { return this.word; } },
+  mesafe: { get() { return this.distance; } },
+  puan: { get() { return this.score; } },
+};
+
+const SPAN_EDIT_TR_GETTERS = {
+  kaynakBas: { get() { return this.sourceStart; } },
+  kaynakSon: { get() { return this.sourceEnd; } },
+  kaynak: { get() { return this.source; } },
+  hedef: { get() { return this.target; } },
+  islem: { get() { return this.op; } },
+};
+
+const NORMALIZED_SENTENCE_TR_GETTERS = {
+  metin: { get() { return this.text; } },
+  duzenlemeler: { get() { return this.edits; } },
+};
+
+function decorateSpellSuggestionList(list) {
+  if (Array.isArray(list)) {
+    for (const s of list) {
+      if (s) Object.defineProperties(s, SPELL_SUGGESTION_TR_GETTERS);
+    }
+  }
+  return list;
+}
+
+function decorateNormalizedSentence(sent) {
+  if (!sent) return sent;
+  if (Array.isArray(sent.edits)) {
+    for (const edit of sent.edits) {
+      if (edit) Object.defineProperties(edit, SPAN_EDIT_TR_GETTERS);
+    }
+  }
+  return Object.defineProperties(sent, NORMALIZED_SENTENCE_TR_GETTERS);
+}
 
 function decorateSuggestion(s) {
   if (!s) return s;
@@ -305,6 +354,247 @@ function isStrictSyllabify(options) {
   return Boolean(options && (options.strict || options.kati));
 }
 
+function encodeCircumflexBits(value) {
+  if (value === undefined || value === null || value === "preserve") return 0;
+  if (value === "restore") return 1;
+  if (value === "strip") return 2;
+  throw new RangeError(
+    `Invalid circumflex policy: "${value}". Expected "preserve", "restore", or "strip".`
+  );
+}
+
+function encodeDeasciifyFlags(opts) {
+  if (opts === undefined || opts === null) return 0;
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw new RangeError(`Invalid deasciify options: expected object, got ${typeof opts}.`);
+  }
+  let flags = encodeCircumflexBits(opts.circumflex);
+  if (opts.preserveForeign === false) flags |= 1 << 2;
+  if (opts.knownWordsOnly === true) flags |= 1 << 3;
+  return flags >>> 0;
+}
+
+function encodeNormalizeFlags(opts, detailed) {
+  let flags = detailed ? 1 << 8 : 0;
+  if (opts === undefined || opts === null) return flags >>> 0;
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw new RangeError(`Invalid normalize options: expected object, got ${typeof opts}.`);
+  }
+  flags |= encodeCircumflexBits(opts.circumflex);
+  if (opts.preserveForeign === false) flags |= 1 << 2;
+  if (opts.restoreCasing === false) flags |= 1 << 3;
+  if (opts.restoreApostrophe === false) flags |= 1 << 4;
+  if (opts.splitAndMerge === false) flags |= 1 << 5;
+  if (opts.expandInformal === false) flags |= 1 << 6;
+  if (opts.fixTypos === false) flags |= 1 << 7;
+  return flags >>> 0;
+}
+
+async function readResponseChunks(response, onProgress) {
+  if ("ok" in response && !response.ok) {
+    throw new NormalizerError(
+      `kokek normalization model failed to load (HTTP ${response.status})`,
+      "NORM_LOAD_FAILED"
+    );
+  }
+  const rawTotal =
+    response.headers && typeof response.headers.get === "function"
+      ? response.headers.get("content-length")
+      : null;
+  const parsedTotal = rawTotal ? Number.parseInt(rawTotal, 10) : 0;
+  const total = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : null;
+
+  if (onProgress && response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    let completed = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          completed = true;
+          break;
+        }
+        if (!value || value.byteLength === 0) continue;
+        const chunk =
+          value instanceof Uint8Array
+            ? value
+            : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        loaded += chunk.byteLength;
+        if (loaded > MAX_NORM_MODEL_BYTES) {
+          throw new NormalizerError(
+            `Normalization model exceeds maximum allowed size (${MAX_NORM_MODEL_BYTES} bytes).`,
+            "NORM_LOAD_FAILED"
+          );
+        }
+        chunks.push(chunk);
+        onProgress({ loaded, total: total !== null && loaded <= total ? total : null });
+      }
+      if (completed && reader.closed) {
+        await reader.closed;
+      }
+    } catch (err) {
+      if (!completed && typeof reader.cancel === "function") {
+        await reader.cancel().catch(() => {});
+      }
+      throw err;
+    } finally {
+      if (typeof reader.releaseLock === "function") {
+        reader.releaseLock();
+      }
+    }
+    // Yield one task while keeping `response` alive so Blink's URLLoader OnComplete IPC lands
+    // cleanly before WASM memory growth can trigger GC on the Response object.
+    if (typeof setTimeout === "function") {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    void response.status;
+    return { chunks, totalBytes: loaded };
+  }
+
+  const buf = new Uint8Array(await response.arrayBuffer());
+  if (onProgress) {
+    onProgress({ loaded: buf.byteLength, total: buf.byteLength });
+  }
+  return { chunks: [buf], totalBytes: buf.byteLength };
+}
+
+function loadUrlWithXhr(url, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", url instanceof URL ? url.href : String(url), true);
+    xhr.responseType = "arraybuffer";
+    xhr.onprogress = (ev) => {
+      if (!onProgress) return;
+      const loaded = typeof ev.loaded === "number" ? ev.loaded : 0;
+      const total = ev.lengthComputable && typeof ev.total === "number" && ev.total > 0 ? ev.total : null;
+      onProgress({ loaded, total });
+    };
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(
+          new NormalizerError(
+            `kokek normalization model failed to load (HTTP ${xhr.status})`,
+            "NORM_LOAD_FAILED"
+          )
+        );
+        return;
+      }
+      const buf = xhr.response;
+      if (!(buf instanceof ArrayBuffer)) {
+        reject(new NormalizerError("kokek normalization model response was not binary.", "NORM_LOAD_FAILED"));
+        return;
+      }
+      const view = new Uint8Array(buf);
+      if (onProgress) {
+        onProgress({ loaded: view.byteLength, total: view.byteLength });
+      }
+      resolve({ chunks: [view], totalBytes: view.byteLength });
+    };
+    xhr.onerror = () => {
+      reject(new NormalizerError("kokek normalization model network request failed.", "NORM_LOAD_FAILED"));
+    };
+    xhr.onabort = () => {
+      reject(new NormalizerError("kokek normalization model download was aborted.", "NORM_LOAD_FAILED"));
+    };
+    xhr.send();
+  });
+}
+
+async function fetchNormUrl(url, onProgress) {
+  if (onProgress && !isNodeEnv() && typeof XMLHttpRequest === "function") {
+    return loadUrlWithXhr(url, onProgress);
+  }
+  const response = await fetch(url);
+  return readResponseChunks(response, onProgress);
+}
+
+async function loadNormModelChunks(source, onProgress) {
+  if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
+    const view = ArrayBuffer.isView(source)
+      ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+      : new Uint8Array(source);
+    if (onProgress) {
+      onProgress({ loaded: view.byteLength, total: view.byteLength });
+    }
+    return { chunks: [view], totalBytes: view.byteLength };
+  }
+
+  if (
+    source &&
+    typeof source === "object" &&
+    (typeof source.arrayBuffer === "function" || typeof source.then === "function")
+  ) {
+    const resolved = typeof source.then === "function" ? await source : source;
+    if (resolved && typeof resolved.arrayBuffer === "function") {
+      return readResponseChunks(resolved, onProgress);
+    }
+  }
+
+  if (source === undefined || source === null) {
+    const pkgUrl = new URL("./norm.kkn1", import.meta.url);
+    if (isNodeEnv() && pkgUrl.protocol === "file:") {
+      const { readFile } = await import("node:fs/promises");
+      const candidates = [
+        pkgUrl,
+        new URL("../demo/norm.kkn1", import.meta.url),
+        new URL("../crates/kokek-norm/data/norm.kkn1", import.meta.url),
+      ];
+      let lastErr = null;
+      for (const candidate of candidates) {
+        try {
+          const bytes = await readFile(candidate);
+          const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          if (onProgress) {
+            onProgress({ loaded: view.byteLength, total: view.byteLength });
+          }
+          return { chunks: [view], totalBytes: view.byteLength };
+        } catch (err) {
+          lastErr = err;
+          if (!err || err.code !== "ENOENT") throw err;
+        }
+      }
+      throw new NormalizerError(
+        `kokek normalization model not found (${lastErr ? lastErr.message : "norm.kkn1"})`,
+        "NORM_LOAD_FAILED"
+      );
+    }
+    return fetchNormUrl(pkgUrl, onProgress);
+  }
+
+  if (source instanceof URL) {
+    if (isNodeEnv() && source.protocol === "file:") {
+      const { readFile } = await import("node:fs/promises");
+      const bytes = await readFile(source);
+      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (onProgress) {
+        onProgress({ loaded: view.byteLength, total: view.byteLength });
+      }
+      return { chunks: [view], totalBytes: view.byteLength };
+    }
+    return fetchNormUrl(source, onProgress);
+  }
+
+  if (typeof source === "string") {
+    if (isNodeEnv() && !isNetworkUrl(source)) {
+      const { readFile } = await import("node:fs/promises");
+      const target = source.startsWith("file://") ? new URL(source) : source;
+      const bytes = await readFile(target);
+      const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (onProgress) {
+        onProgress({ loaded: view.byteLength, total: view.byteLength });
+      }
+      return { chunks: [view], totalBytes: view.byteLength };
+    }
+    return fetchNormUrl(source, onProgress);
+  }
+
+  throw new TypeError(
+    "Unsupported normalization model source: expected path, URL, Response, ArrayBuffer, or Uint8Array."
+  );
+}
+
 export class Analyzer {
   #exports;
   #rootCount;
@@ -348,18 +638,53 @@ export class Analyzer {
     return this.#rootCount;
   }
 
-  #throwIfLastError() {
+  get memoryBytes() {
+    return this.#exports.memory.buffer.byteLength;
+  }
+
+  #readLastError() {
     const codeFn = this.#exports.kokek_last_error_code;
-    if (typeof codeFn !== "function") return;
+    if (typeof codeFn !== "function") return null;
     const code = codeFn() >>> 0;
-    if (code === 0) return;
+    if (code === 0) return null;
     const ptr = this.#exports.kokek_last_error_ptr() >>> 0;
     const len = this.#exports.kokek_last_error_len() >>> 0;
     const message =
       len > 0
         ? decoder.decode(new Uint8Array(this.#exports.memory.buffer, ptr, len))
         : `kokek WASM error code ${code}`;
-    throw new Error(message);
+    return { code, message };
+  }
+
+  #throwIfLastError() {
+    const err = this.#readLastError();
+    if (!err) return;
+    if (err.code === ERR_NORM_NOT_LOADED) {
+      throw new NormalizerError(err.message, "NORM_NOT_LOADED");
+    }
+    throw new Error(err.message);
+  }
+
+  #requireNormEngine() {
+    if (
+      typeof this.#exports.kokek_norm_alloc !== "function" ||
+      typeof this.#exports.kokek_norm_load_owned !== "function"
+    ) {
+      throw new NormalizerError(
+        "Normalizer engine is not available in this WASM build (slim). Load full kokek_wasm.wasm instead.",
+        "NORM_UNAVAILABLE"
+      );
+    }
+  }
+
+  #requireNormLoaded() {
+    this.#requireNormEngine();
+    if (!this.isNormalizerLoaded()) {
+      throw new NormalizerError(
+        "Normalization model is not loaded. Call await analyzer.loadNormalizer() first.",
+        "NORM_NOT_LOADED"
+      );
+    }
   }
 
   #withUtf8(fn, input) {
@@ -789,6 +1114,178 @@ export class Analyzer {
 
   govdeler(girdi, kip = "secimli", secenekler) {
     return this.stems(girdi, kip, secenekler);
+  }
+
+  isNormalizerLoaded() {
+    return (
+      typeof this.#exports.kokek_norm_is_loaded === "function" &&
+      (this.#exports.kokek_norm_is_loaded() >>> 0) === 1
+    );
+  }
+
+  normallestiriciYukluMu() {
+    return this.isNormalizerLoaded();
+  }
+
+  async loadNormalizer(source, options) {
+    this.#requireNormEngine();
+    if (
+      options !== undefined &&
+      options !== null &&
+      (typeof options !== "object" || Array.isArray(options))
+    ) {
+      throw new RangeError(`Invalid loadNormalizer options: expected object, got ${typeof options}.`);
+    }
+    const onProgress = options && typeof options.onProgress === "function" ? options.onProgress : null;
+    const { chunks, totalBytes } = await loadNormModelChunks(source, onProgress);
+
+    if (totalBytes <= 0 || totalBytes > MAX_NORM_MODEL_BYTES) {
+      throw new NormalizerError(
+        `Invalid normalization model size: ${totalBytes} bytes (expected 1..=${MAX_NORM_MODEL_BYTES}).`,
+        "NORM_LOAD_FAILED"
+      );
+    }
+
+    const ptr = this.#exports.kokek_norm_alloc(totalBytes) >>> 0;
+    if (ptr === 0) {
+      const err = this.#readLastError();
+      throw new NormalizerError(
+        err ? err.message : `kokek WASM norm allocation failed for ${totalBytes} bytes`,
+        "NORM_LOAD_FAILED"
+      );
+    }
+
+    let transferred = false;
+    try {
+      let offset = 0;
+      for (const chunk of chunks) {
+        if (chunk.byteLength === 0) continue;
+        new Uint8Array(this.#exports.memory.buffer, ptr + offset, chunk.byteLength).set(chunk);
+        offset += chunk.byteLength;
+      }
+      chunks.length = 0;
+      transferred = true;
+      const rc = this.#exports.kokek_norm_load_owned(ptr, totalBytes);
+      if (rc !== 0) {
+        const err = this.#readLastError();
+        throw new NormalizerError(
+          err ? err.message : `kokek_norm_load_owned failed with status ${rc}`,
+          "NORM_LOAD_FAILED"
+        );
+      }
+    } catch (err) {
+      if (!transferred && typeof this.#exports.kokek_norm_free_alloc === "function") {
+        this.#exports.kokek_norm_free_alloc(ptr, totalBytes);
+      }
+      throw err;
+    }
+  }
+
+  async normallestiriciYukle(kaynak, secenekler) {
+    return this.loadNormalizer(kaynak, secenekler);
+  }
+
+  unloadNormalizer() {
+    if (typeof this.#exports.kokek_norm_unload === "function") {
+      this.#exports.kokek_norm_unload();
+    }
+  }
+
+  normallestiriciBirak() {
+    this.unloadNormalizer();
+  }
+
+  deasciify(text, opts) {
+    this.#requireNormLoaded();
+    const flags = encodeDeasciifyFlags(opts);
+    const fn = this.#exports.kokek_norm_deasciify;
+    const resultPtr = this.#withUtf8((ptr, len) => fn(ptr, len, flags), text) >>> 0;
+    this.#throwIfLastError();
+    const byteLen = this.#resultLen();
+    if (byteLen === 0) return "";
+    return decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));
+  }
+
+  normalize(text, opts) {
+    this.#requireNormLoaded();
+    const flags = encodeNormalizeFlags(opts, false);
+    const fn = this.#exports.kokek_norm_normalize;
+    const resultPtr = this.#withUtf8((ptr, len) => fn(ptr, len, flags), text) >>> 0;
+    this.#throwIfLastError();
+    const byteLen = this.#resultLen();
+    if (byteLen === 0) return "";
+    return decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));
+  }
+
+  normallestir(metin, secenekler) {
+    return this.normalize(metin, secenekler);
+  }
+
+  normalizeDetailed(text, opts) {
+    this.#requireNormLoaded();
+    const flags = encodeNormalizeFlags(opts, true);
+    const fn = this.#exports.kokek_norm_normalize;
+    const resultPtr = this.#withUtf8((ptr, len) => fn(ptr, len, flags), text) >>> 0;
+    this.#throwIfLastError();
+    const byteLen = this.#resultLen();
+    const jsonText = decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));
+    return decorateNormalizedSentence(JSON.parse(jsonText));
+  }
+
+  normallestirDetayli(metin, secenekler) {
+    return this.normalizeDetailed(metin, secenekler);
+  }
+
+  checkSpelling(word) {
+    this.#requireNormLoaded();
+    const rc = this.#withUtf8(this.#exports.kokek_norm_check_spelling, word);
+    if (rc < 0) {
+      this.#throwIfLastError();
+      throw new NormalizerError(`kokek_norm_check_spelling failed with status ${rc}`, "NORM_LOAD_FAILED");
+    }
+    return rc === 1;
+  }
+
+  yazimDogruMu(kelime) {
+    return this.checkSpelling(kelime);
+  }
+
+  suggestInContext(words, index, maxResults = 5) {
+    this.#requireNormLoaded();
+    if (words === null || words === undefined || typeof words[Symbol.iterator] !== "function" || typeof words === "string") {
+      throw new TypeError("Invalid words: expected an array or iterable of strings.");
+    }
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0) {
+      throw new RangeError(`Invalid index: ${index}. Expected a non-negative integer.`);
+    }
+    const limit = maxResults === undefined || maxResults === null ? 5 : maxResults;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) {
+      throw new RangeError(
+        `Invalid maxResults: ${maxResults}. Expected a non-negative integer.`
+      );
+    }
+    const list = [];
+    for (const rawWord of words) {
+      const w = String(rawWord);
+      if (w.includes("\0")) {
+        throw new RangeError("Words passed to suggestInContext must not contain NUL bytes.");
+      }
+      list.push(w);
+    }
+    if (list.length === 0 || index >= list.length || limit === 0) {
+      return [];
+    }
+    const payload = list.join("\0");
+    const fn = this.#exports.kokek_norm_spell_suggest_context;
+    const resultPtr = this.#withUtf8((ptr, len) => fn(ptr, len, index, limit), payload) >>> 0;
+    this.#throwIfLastError();
+    const byteLen = this.#resultLen();
+    const jsonText = decoder.decode(new Uint8Array(this.#exports.memory.buffer, resultPtr, byteLen));
+    return decorateSpellSuggestionList(JSON.parse(jsonText));
+  }
+
+  baglamdaOner(kelimeler, konum, azami = 5) {
+    return this.suggestInContext(kelimeler, konum, azami);
   }
 }
 

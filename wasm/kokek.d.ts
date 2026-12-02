@@ -258,6 +258,112 @@ export type WasmSource =
 
 export type WasmKaynagi = WasmSource;
 
+/** Machine-readable error codes emitted by {@link NormalizerError}. */
+export type NormalizerErrorCode = "NORM_UNAVAILABLE" | "NORM_NOT_LOADED" | "NORM_LOAD_FAILED";
+
+/** Typed error thrown when normalizer calls run on `slim`, before `loadNormalizer()`, or on invalid `KKN1` payloads. */
+export declare class NormalizerError extends Error {
+  readonly code: NormalizerErrorCode;
+  constructor(message: string, code: NormalizerErrorCode);
+}
+
+/** Policy controlling Turkish circumflex (`â`, `î`, `û`) restoration. */
+export type CircumflexPolicy = "preserve" | "restore" | "strip";
+
+/** Binary source types accepted by `Analyzer.loadNormalizer`. */
+export type NormModelSource =
+  | string
+  | URL
+  | ArrayBuffer
+  | ArrayBufferView
+  | Response
+  | PromiseLike<Response>;
+
+/** Download progress event emitted during `Analyzer.loadNormalizer`. */
+export interface NormLoadProgress {
+  readonly loaded: number;
+  readonly total: number | null;
+}
+
+/** Options for `Analyzer.loadNormalizer`. */
+export interface LoadNormalizerOptions {
+  readonly onProgress?: (progress: NormLoadProgress) => void;
+}
+
+/** Options for `Analyzer.deasciify`. */
+export interface DeasciifyOptions {
+  /** Circumflex policy (`default: "preserve"`). */
+  readonly circumflex?: CircumflexPolicy;
+  /** Preserve foreign/loan words and canonical brands (`default: true`). */
+  readonly preserveForeign?: boolean;
+  /** Restrict deasciification to lexicon-backed words only (`default: false`). */
+  readonly knownWordsOnly?: boolean;
+}
+
+/** Options for `Analyzer.normalize` and `Analyzer.normalizeDetailed`. */
+export interface NormalizeOptions {
+  /** Circumflex policy (`default: "preserve"`). */
+  readonly circumflex?: CircumflexPolicy;
+  /** Restore proper-noun & brand casing (`default: true`). */
+  readonly restoreCasing?: boolean;
+  /** Restore Turkish apostrophes on proper nouns & brands (`default: true`). */
+  readonly restoreApostrophe?: boolean;
+  /** Enable Semi-Markov splits and compound merges (`default: true`). */
+  readonly splitAndMerge?: boolean;
+  /** Expand elongations, spoken verbs, and vowel-drop shorthands (`default: true`). */
+  readonly expandInformal?: boolean;
+  /** Fix OOV spelling typos (`default: true`). */
+  readonly fixTypos?: boolean;
+  /** Preserve foreign/loan words and canonical brands (`default: true`). */
+  readonly preserveForeign?: boolean;
+}
+
+/** Atomic edit operation emitted in {@link SpanEdit}. */
+export type SpanOp =
+  | "Deascii"
+  | "Elongation"
+  | "InformalVerb"
+  | "Shorthand"
+  | "Typo"
+  | "Split"
+  | "Merge"
+  | "ProperCasing"
+  | "Apostrophe";
+
+/** Single non-identity edit applied to a UTF-8 byte span of the input string. */
+export interface SpanEdit {
+  /** Inclusive UTF-8 byte start offset in the input string. */
+  readonly sourceStart: number;
+  /** Exclusive UTF-8 byte end offset in the input string. */
+  readonly sourceEnd: number;
+  readonly source: string;
+  readonly target: string;
+  readonly op: SpanOp;
+  readonly kaynakBas: number;
+  readonly kaynakSon: number;
+  readonly kaynak: string;
+  readonly hedef: string;
+  readonly islem: SpanOp;
+}
+
+/** Detailed normalization output returned by `Analyzer.normalizeDetailed`. */
+export interface NormalizedSentence {
+  readonly text: string;
+  readonly edits: readonly SpanEdit[];
+  readonly metin: string;
+  readonly duzenlemeler: readonly SpanEdit[];
+}
+
+/** LM + context-ranked spelling suggestion returned by `Analyzer.suggestInContext`. */
+export interface SpellSuggestion {
+  readonly word: string;
+  readonly distance: number;
+  readonly score: number;
+  readonly kelime: string;
+  readonly mesafe: number;
+  readonly puan: number;
+}
+
 /** Turkish morphological analyzer running in browsers and Node.js via WebAssembly. */
 export declare class Analyzer {
   private constructor();
@@ -267,6 +373,8 @@ export declare class Analyzer {
 
   readonly rootCount: number;
   readonly kokSayisi: number;
+  /** Current WebAssembly linear memory byte length (`memory.buffer.byteLength`). */
+  readonly memoryBytes: number;
 
   addDictionary(lines: string): number;
   sozlukEkle(satirlar: string): number;
@@ -371,6 +479,37 @@ export declare class Analyzer {
   stems(input: string, mode?: StemSearchMode, options?: TextOptions | boolean): string[];
   govdeler(girdi: string, secenekler?: GovdelerSecenekleri): string[];
   govdeler(girdi: string, kip?: StemSearchMode, secenekler?: MetinSecenekleri | boolean): string[];
+
+  /** Returns `true` if a validated `KKN1` normalization model is currently loaded (always `false` on `slim`). */
+  isNormalizerLoaded(): boolean;
+  normallestiriciYukluMu(): boolean;
+
+  /** Lazily loads and validates a `KKN1` normalization model (`default: "./norm.kkn1"`). Throws {@link NormalizerError} on `slim` or invalid images. */
+  loadNormalizer(source?: NormModelSource, options?: LoadNormalizerOptions): Promise<void>;
+  normallestiriciYukle(kaynak?: NormModelSource, secenekler?: LoadNormalizerOptions): Promise<void>;
+
+  /** Unloads the active `KKN1` normalization model (idempotent). */
+  unloadNormalizer(): void;
+  normallestiriciBirak(): void;
+
+  /** Contextual Turkish deasciification backed by the lazily loaded `KKN1` model. */
+  deasciify(text: string, opts?: DeasciifyOptions): string;
+
+  /** Full Semi-Markov sentence normalization backed by the lazily loaded `KKN1` model. */
+  normalize(text: string, opts?: NormalizeOptions): string;
+  normallestir(metin: string, secenekler?: NormalizeOptions): string;
+
+  /** Full Semi-Markov sentence normalization returning both rewritten text and UTF-8 byte-offset {@link SpanEdit}s. */
+  normalizeDetailed(text: string, opts?: NormalizeOptions): NormalizedSentence;
+  normallestirDetayli(metin: string, secenekler?: NormalizeOptions): NormalizedSentence;
+
+  /** Orthographic spell check using morphology + `KKN1` lexicon/brands/foreign-keep sets. */
+  checkSpelling(word: string): boolean;
+  yazimDogruMu(kelime: string): boolean;
+
+  /** LM + bigram context-ranked spelling suggestions for `words[index]`. */
+  suggestInContext(words: Iterable<string>, index: number, maxResults?: number): SpellSuggestion[];
+  baglamdaOner(kelimeler: Iterable<string>, konum: number, azami?: number): SpellSuggestion[];
 }
 
 export { Analyzer as Cozumleyici };
