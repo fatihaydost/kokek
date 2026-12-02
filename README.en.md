@@ -459,12 +459,12 @@ Single-core (`taskset -c 5`, `Intel Core i5-11400H`) `TrMor2018` comparison (acc
 
 ### 5. Universal Dependencies UPOS Tagging (`UD_Turkish` 2.18)
 
-Full UD 2.18 test splits (`49,637` MWT surface tokens) comparing `kokek` (`data/upos.bin`, ~1.49 MB, `CC BY-SA 4.0`) against both treebank-matched in-domain `Stanza 1.15.0` packages (`boun`/`imst`/`kenet`/`penn`) and single-package `Stanza 1.15.0` (`imst`; see Section 4 above for full CPU/GPU throughput and `Trankit 1.1` at `86.27%`):
+Full UD 2.18 test splits (`49,637` MWT surface tokens) comparing `kokek` (`crates/kokek-ud-data/data/upos.kkm1`, `0.0000`-pp quantization drift vs. intermediate `data/upos.bin`, `CC BY-SA 4.0`) against both treebank-matched in-domain `Stanza 1.15.0` packages (`boun`/`imst`/`kenet`/`penn`) and single-package `Stanza 1.15.0` (`imst`; see Section 4 above for full CPU/GPU throughput and `Trankit 1.1` at `86.27%`):
 
 | Metric (`49,637` MWT surface tokens) | BOUN | IMST *(unseen by kokek)* | Kenet | Penn | Weighted Total |
 |---|---:|---:|---:|---:|---:|
 | `Stanza 1.15.0` *(matched packages: `boun`/`imst`/`kenet`/`penn`, in-domain)* | **93.09%** | **93.15%** | **92.22%** | **94.19%** | **93.01%** |
-| **kokek (`data/upos.bin`)** | 89.80% | 90.09% | 91.86% | 93.57% | 91.36% |
+| **kokek (`upos.kkm1`)** | 89.80% | 90.09% | 91.86% | 93.57% | 91.36% |
 | `Stanza 1.15.0` *(`imst` single package)* | 86.77% | **93.15%** | 86.62% | 86.49% | 87.91% |
 
 Supplementary 300-sentence morphological analyzer comparison (`deney1_morfoloji.json`, `12,296` tokens including punctuation):

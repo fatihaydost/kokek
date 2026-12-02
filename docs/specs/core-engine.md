@@ -1,8 +1,8 @@
 # `kokek` v0.3 Core Engine & Public API Specification
 
-**Status:** Wave 1 Architecture Spec (`v0.3-arch`, frozen baseline tag `sigturk-2027-taslak` at `430af6a`)  
-**Scope:** `crates/kokek-core`, `crates/kokek-train`, `crates/kokek-tantivy`, `crates/kokek-python`, `crates/kokek-wasm`, `crates/kokek-cli`, and root `kokek` compatibility façade.  
-**Related Docs:** [`GLOSSARY.md`](../../GLOSSARY.md), [`ARCHITECTURE.md`](../../ARCHITECTURE.md), [`docs/BASELINE.md`](../BASELINE.md), [`docs/specs/binary-formats.md`](./binary-formats.md), [`docs/adr/0001..0004`](../adr/).
+**Status:** Completed v0.3 Architecture Spec (`v0.3-arch`, frozen baseline tag `sigturk-2027-taslak` at `430af6a`) — **evolved in v0.4/v0.5** by `KKL2`, Zemberek `0.20.1` parity, `kokek-core::format`, and `UposModel` v2 ([ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md), [ADR-0006](../adr/0006-zemberek-0201-parity.md)) plus `kokek-ud-data` license isolation, `kokek-norm`, and `KKN1` ([ADR-0007](../adr/0007-kkn1-shared-norm-format-and-dual-decoders.md)).  
+**Scope:** Historical v0.3 specification for `crates/kokek-core`, `crates/kokek-train`, `tantivy/`, `python/`, `wasm/`, `crates/kokek-cli`, and root `kokek` compatibility façade. For current `0.5.0` topology and binary formats see [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`docs/specs/binary-formats.md`](./binary-formats.md).  
+**Related Docs:** [`GLOSSARY.md`](../../GLOSSARY.md), [`ARCHITECTURE.md`](../../ARCHITECTURE.md), [`docs/BASELINE.md`](../BASELINE.md), [`docs/specs/binary-formats.md`](./binary-formats.md), [`docs/adr/0001..0007`](../adr/).
 
 ---
 

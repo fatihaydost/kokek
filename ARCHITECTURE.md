@@ -1,55 +1,59 @@
-# kokek Architecture (v0.3)
+# kokek Architecture (v0.5 Platform)
 
-This document defines the target v0.3 system architecture for `kokek`. All domain terms follow [GLOSSARY.md](GLOSSARY.md). For byte-exact binary layouts, core module interfaces, pre-refactor measurements, and key trade-offs, see:
+This document defines the modular system architecture for `kokek` across the completed **v0.3** (`v0.3-arch`), **Phase 1 / v0.4** (`v0.4-platform`), and **Phase 2 / v0.5** (`v0.5-norm`) milestones. All domain terms follow [GLOSSARY.md](GLOSSARY.md). For byte-exact binary layouts, core module interfaces, phase designs, and key trade-offs, see:
 
-- **Pre-refactor engineering baseline:** [docs/BASELINE.md](docs/BASELINE.md)
-- **Zero-copy binary formats (`KKL1` / `KKM1`):** [docs/specs/binary-formats.md](docs/specs/binary-formats.md)
-- **Core engine, bidirectional morphotactics & execution slices:** [docs/specs/core-engine.md](docs/specs/core-engine.md)
-- **Architecture Decision Records:** [ADR-0001](docs/adr/0001-workspace-and-zero-dep-core.md) · [ADR-0002](docs/adr/0002-versioned-zero-copy-binary-formats.md) · [ADR-0003](docs/adr/0003-bidirectional-automaton-and-strict-parity.md) · [ADR-0004](docs/adr/0004-english-primary-api-and-compat.md)
+- **Pre-refactor engineering baseline (v0.3):** [docs/BASELINE.md](docs/BASELINE.md)
+- **Zero-copy binary formats (`KKL2` / `KKM1` / `KKN1`):** [docs/specs/binary-formats.md](docs/specs/binary-formats.md)
+- **Core engine baseline spec (v0.3, evolved by ADR-0005..0007):** [docs/specs/core-engine.md](docs/specs/core-engine.md)
+- **Normalization crate (`kokek-norm`, Phase 2):** [crates/kokek-norm/README.md](crates/kokek-norm/README.md)
+- **Architecture Decision Records:** [ADR-0001](docs/adr/0001-workspace-and-zero-dep-core.md) · [ADR-0002](docs/adr/0002-versioned-zero-copy-binary-formats.md) · [ADR-0003](docs/adr/0003-bidirectional-automaton-and-strict-parity.md) · [ADR-0004](docs/adr/0004-english-primary-api-and-compat.md) · [ADR-0005](docs/adr/0005-kkl2-sparse-attrs-and-multipron.md) · [ADR-0006](docs/adr/0006-zemberek-0201-parity.md) · [ADR-0007](docs/adr/0007-kkn1-shared-norm-format-and-dual-decoders.md)
 
 ---
 
 ## 1. Design Principles
 
-`kokek` v0.3 is structured around **deep modules** placed at clean **seams**:
+`kokek` (`0.5.0`) is structured around **deep modules** placed at clean **seams**:
 
-- **Depth over fragmentation:** Callers interact with a small, stable interface (`Analyzer`, `AnalyzerBuilder`, `Analysis`, `Token`, `Span`, `KokekError`) that hides morphophonemics, FST-equivalent graph traversal, zero-copy binary lookup, contextual Viterbi decoding, and caching behind one cohesive seam.
-- **Locality for maintainers:** Phonology, morphotactics, and exact/ASCII matching each live in one place. Fixing a suffix rule or harmony edge case simultaneously updates exact analysis, ASCII-flexible analysis, and surface generation.
-- **Thin adapters at target seams:** Tantivy, Python, WebAssembly, CLI, and SQLite adapters perform marshaling and ecosystem integration only—zero linguistic logic or duplicated training/parsing code lives in adapters.
-- **Zero-dependency, zero-`unsafe` core:** `kokek-core` depends solely on Rust `std` by default (optional `ud`, `serde`, `rayon` features, plus an internal `train-hooks` feature for `crates/kokek-train`), enables `#![forbid(unsafe_code)]`, and forbids panicking `.unwrap()` calls on runtime paths.
+- **Depth over fragmentation:** Callers interact with small, stable interfaces (`Analyzer`, `AnalyzerBuilder`, `Analysis`, `Token`, `Span`, `ConlluSentence`, `KokekError` in `kokek-core`; `Normalizer`, `NormalizedSentence`, `SpanEdit`, `SpellSuggestion`, `NormalizationModel` in `kokek-norm`) that hide morphophonemics, FST-equivalent graph traversal, zero-copy binary lookup, contextual Viterbi / Semi-Markov decoding, and caching behind cohesive seams.
+- **Locality for maintainers:** Phonology, morphotactics, exact/ASCII matching, and output formatting each live in one place. Fixing a suffix rule or harmony edge case simultaneously updates exact analysis, ASCII-flexible analysis, surface generation, and normalization candidates.
+- **Thin adapters at target seams:** Tantivy, Python, WebAssembly, and CLI adapters perform marshaling and ecosystem integration only—zero linguistic logic or duplicated training/parsing code lives in adapters.
+- **Zero-dependency, zero-`unsafe` core & normalization:** `kokek-core`, `kokek-ud-data`, `kokek-norm`, and `kokek-cli` have **0 external default runtime dependencies**, enable `#![forbid(unsafe_code)]`, and forbid panicking `.unwrap()`/`.expect()` calls on runtime paths (`kokek-wasm` isolates all `unsafe` inside `wasm/src/abi.rs`, verified with Miri `-Zmiri-strict-provenance`).
 
 ---
 
-## 2. Target Cargo Workspace Topology
+## 2. Cargo Workspace Topology (`0.5.0`)
 
 ```text
-kokek/ (root workspace + thin `kokek` compatibility façade crate)
+kokek/ (root workspace + thin `kokek` compatibility façade crate; v0.5.0)
 ├── crates/
-│   ├── kokek-core       # Zero-dep runtime engine (MIT OR Apache-2.0; optional `ud`, `serde`, `rayon`)
-│   ├── kokek-compiler   # Offline `.dict` + abbreviations -> `lexicon.kkl1` compiler
-│   ├── kokek-train      # Offline training, ablation & corpus eval -> `*.kkm1` (never linked into runtime/WASM)
-│   ├── kokek-tantivy    # Thin Tantivy Tokenizer & QueryParser adapter (MIT OR Apache-2.0, no `ud`)
-│   ├── kokek-python     # Thin PyO3 `abi3-py310` extension + `kokek.compat` shims
-│   ├── kokek-wasm       # Thin `wasm32-unknown-unknown` C ABI adapter (`MIT OR Apache-2.0`, no `ud`)
-│   ├── kokek-cli        # Thin CLI tool (analyze, stem, generate, inspect)
-│   └── kokek-sqlite     # Future: thin SQLite FTS5 tokenizer extension (MIT OR Apache-2.0, no `ud`)
-├── data/                # Precompiled `lexicon.kkl1`, `secim.kkm1`, `lemma.kkm1`, `upos.kkm1` + checksums
-└── docs/                # `BASELINE.md`, `specs/`, `adr/`
+│   ├── kokek-core       # Zero-dep morphology/format engine + `data/lexicon*.kkl1`, `secim*.kkm1` (MIT OR Apache-2.0)
+│   ├── kokek-ud-data    # Isolated CC-BY-SA-4.0 UD weights (`data/lemma.kkm1`, `upos.kkm1`; opt-in `ud` feature)
+│   ├── kokek-norm       # Zero-dep deasciifier, Semi-Markov normalizer, LM spellchecker + `data/norm.kkn1` (MIT OR Apache-2.0; ODC-By 1.0 Produced Work)
+│   ├── kokek-compiler   # Offline `.dict`/model compiler & verifier (`KKL2`, `KKM1`, `KKN1`)
+│   ├── kokek-train      # Offline training, ablation & eval (`egit`, `egit_upos`, `egit_norm`, `norm_olc`, `olc_kume`)
+│   └── kokek-cli        # Zero-dep CLI (`analyze`, `stem`, `generate`, `deasciify`, `normalize`, `spell`, `inspect`)
+├── tantivy/             # `kokek-tantivy`: Tantivy Tokenizer & QueryParser adapter (MIT OR Apache-2.0, no `ud`)
+├── python/              # `kokek` PyO3 `abi3-py310` wheel (`Analyzer` + `Normalizer` + `kokek.compat`, standalone manifest)
+├── wasm/                # `kokek-wasm`: C ABI + zero-dep ES module (`kokek.js`/`kokek.d.ts`, slim `< 2.3 MB` + opt-in lazy `norm-engine`)
+├── demo/                # Static browser workbench (`index.html`, `tezgah.js`) with lazy-loaded `./norm.kkn1` tab
+└── docs/                # `BASELINE.md`, `specs/`, `adr/0001..0007`
 ```
 
-| Crate | Role | Runtime Deps | Default License |
+| Crate / Package | Role | Runtime Deps | Default License |
 |---|---|---|---|
-| `kokek` (root) | Thin crates.io façade re-exporting `kokek-core` + `tr` aliases (`default = []` in v0.3) | `kokek-core` | `MIT OR Apache-2.0` |
-| `kokek-core` | Deep morphological analysis, generation, disambiguation & tokenization engine (`#![forbid(unsafe_code)]`) | **0 external** (`std` only; optional `ud`, `serde`, `rayon`, internal `train-hooks`) | `MIT OR Apache-2.0` (`+ CC-BY-SA-4.0` if `ud` enabled) |
-| `kokek-compiler` | Offline compiler: Zemberek `.dict` + `noktali-kisaltmalar.txt` → `lexicon.kkl1` | Offline tool only | `MIT OR Apache-2.0` |
-| `kokek-train` | Offline perceptron trainer (`Egitici`), feature ablation, golden/corpus evaluation → `*.kkm1` | Offline tool only | `MIT OR Apache-2.0` |
+| `kokek` (root) | Thin crates.io façade re-exporting `kokek-core` + `tr` aliases (`default = []`; optional `ud`, `norm`, `serde`, `rayon`) | `kokek-core` (optional `kokek-ud-data`, `kokek-norm`) | `MIT OR Apache-2.0` |
+| `kokek-core` | Deep morphological analysis, generation, disambiguation, tokenization & 6-format module (`#![forbid(unsafe_code)]`) | **0 external** (`std` only; optional `ud` → `kokek-ud-data`, `serde`, `rayon`, internal `train-hooks`) | `MIT OR Apache-2.0` (`+ CC-BY-SA-4.0` if `ud` enabled) |
+| `kokek-ud-data` | Zero-copy `lemma.kkm1` & `upos.kkm1` weight bundle (`#![forbid(unsafe_code)]`) | **0 external** | `CC-BY-SA-4.0` |
+| `kokek-norm` | Contextual deasciifier, Semi-Markov `SpanNormalizer` & LM+context `SpellChecker` over zero-copy `KKN1` (`#![forbid(unsafe_code)]`) | `kokek-core` only (**0 external**; optional `serde`, `embedded-model` [default], `train-hooks`) | `MIT OR Apache-2.0` (`NOTICE`: `ODC-By 1.0` Produced Work) |
+| `kokek-compiler` | Offline compiler & verifier: `.dict` → `KKL2`, models → `KKM1`, `KKNR` → `KKN1` | Offline tool only | `MIT OR Apache-2.0` |
+| `kokek-train` | Offline trainers & evaluators (`egit`, `egit_upos`, `egit_norm`, `norm_olc`, `olc_kume`) | Offline tool only | `MIT OR Apache-2.0` |
 | `kokek-tantivy` | Tantivy `Tokenizer` + `QueryParser` adapter | `kokek-core` (`no-default`), `tantivy` | `MIT OR Apache-2.0` |
-| `kokek-python` | PyO3 `abi3` native wheel + pure-Python `kokek.compat` (`zeyrek` / `TurkishStemmer`) | `kokek-core` (`ud`), `pyo3` | `(MIT OR Apache-2.0) AND CC-BY-SA-4.0` |
-| `kokek-wasm` | Dependency-free C ABI + ES module (`kokek.js` / `kokek.d.ts`) for browser & Node.js | `kokek-core` (`no-default`) | `MIT OR Apache-2.0` |
-| `kokek-cli` | Command-line interface for batch stemming, analysis, generation, and artifact inspection | `kokek-core` | `MIT OR Apache-2.0` |
-| `kokek-sqlite` _(future)_ | SQLite FTS5 Turkish morphological tokenizer extension | `kokek-core` (`no-default`) | `MIT OR Apache-2.0` |
+| `python/` (`kokek`) | PyO3 `abi3-py310` native wheel (`Analyzer` + `Normalizer`) + `kokek.compat` | `kokek-core` (`ud`), `kokek-norm`, `pyo3` | `(MIT OR Apache-2.0) AND CC-BY-SA-4.0` |
+| `wasm/` (`kokek-wasm`) | Dependency-free C ABI + ES module (`kokek.js`/`kokek.d.ts`); slim `2,293,670 B` (`no norm-engine`), full opt-in lazy `loadNormalizer()` (`12.44 MiB` linear mem) | `kokek-core` (`no-default`), optional `kokek-norm` (`no-default`) | `MIT OR Apache-2.0` |
+| `kokek-cli` | Command-line tool (`default = ["norm"]`, optional `ud`, `--no-default-features` morphology-only) | `kokek-core`, optional `kokek-norm` (**0 external**) | `MIT OR Apache-2.0` |
+| Future Phases 3–5 | `kokek-dep` (Phase 3), `kokek-ner`/`pii` (Phase 4), `kokek-gec`/`embed` (Phase 5), `kokek-sqlite` | Opt-in crates on `kokek-core` | `MIT OR Apache-2.0` (per-crate weights separated) |
 
-Separating `kokek-compiler` and `kokek-train` out of `kokek-core` guarantees that `.dict` parsing heuristics, `Egitici`, and ablation feature flags (`ozellikler_ablasyon`) never ship in native runtime or WebAssembly artifacts.
+Separating `kokek-compiler`, `kokek-train`, `kokek-ud-data`, and `kokek-norm` out of `kokek-core` guarantees that offline parsers/trainers, `CC-BY-SA-4.0` weights, and `8.17 MB` normalization models never pollute minimal native or slim WebAssembly builds.
 
 ---
 
@@ -119,14 +123,15 @@ In v0.1 (`430af6a`), the embedded Zemberek text dictionaries (816,345 B across 6
 
 ---
 
-## 5. Versioned Zero-Copy Binary Formats (`KKL1` & `KKM1`)
+## 5. Versioned Zero-Copy Binary Formats (`KKL2`, `KKM1` & `KKN1`)
 
-Both runtime artifacts are self-describing, little-endian, checksum-verified, and decoded in **100% safe Rust** (`from_le_bytes` / slice indexing—no `unsafe` transmutation or alignment UB, no external crates):
+All runtime artifacts are self-describing, little-endian, IEEE CRC-32 checksum-verified, and decoded in **100% safe Rust** (`from_le_bytes` / slice indexing—no `unsafe` transmutation or alignment UB, no external crates):
 
-- **`KKL1` (`data/lexicon.kkl1`, Apache-2.0 — 1,799,760 B raw / 647,005 B gz9, 0 B heap):** 192 B 8-byte-aligned header (`magic = b"KKL1"`, `version: u16 = 1`, `flags: u16` [bit 0 = `FLAG_INCLUDES_CORPUS_PROPER`], `lexicon_hash: u64`, `crc32: u32`, 11 `u32` counts, 16 `(offset: u32, len: u32)` section descriptors) + lexicographically sorted UTF-8 string pool (`516,295 B`) + 1,320-bucket Turkish 2-char prefix index + 2-level superblock stem/ASCII tables + Struct-of-Arrays roots packing all 11 `Oznitelik` flags + `zaman` + 4 sparse-presence bits into `root_flags: [u16]` + 4 sparse extra tables (`extra_ham`, `extra_pron`, `extra_comp`, `extra_vstem`) + sorted 193-entry `abbreviations` table.
-- **`KKM1` (`data/secim.kkm1`, `data/lemma.kkm1`, `data/upos.kkm1` — 0 B heap, `< 0.01 ms` static load):** 32 B 8-byte-aligned header (`magic = b"KKM1"`, `version: u16 = 1`, `model_kind: u8` [`1 = Analysis`, `2 = Lemma`, `3 = Upos`], `quant_type: u8` [`0 = F32`, `1 = I16Linear`], `schema_hash: u64`, `scale: f32`, `entry_count: u32`, `table_capacity: u32 = 65_536`, `crc32: u32`, plus an 8 B UPOS sub-header `posting_count: u32, num_tags: u8, reserved: [u8; 3]`) + **2-Level Radix-16 Prefix-Elided Sorted Buckets** (`135 KB` L2-resident index, `~15–25 ns` lossless 64-bit lookup) with linear `i16` quantization (`secim.kkm1`: 1,450,824 B raw / 1,356,065 B gz9, max err `4.54e-4`; `lemma.kkm1`: 1,074,296 B raw / 977,370 B gz9, max err `5.56e-4`; `upos.kkm1`: 1,022,104 B raw / 791,985 B gz9, max err `8.83e-4`; zero weights collapsed to zero).
+- **`KKL2` (`crates/kokek-core/data/lexicon.kkl1`, Apache-2.0 — `1,828,200 B` raw, `67,465` roots, `0 B` heap):** Evolved from v0.3 `KKL1` via [ADR-0005](docs/adr/0005-kkl2-sparse-attrs-and-multipron.md) (`version = 2`, 208 B header, sparse `extra_attrs` for `Vulgar`/`LocaleEn`/`NoQuote`/`FamilyMember`/`NoSuffix`, and multi-pronunciation `extra_pron` for Zemberek `0.20.1`/master parity via [ADR-0006](docs/adr/0006-zemberek-0201-parity.md)). Slim variant `lexicon_slim.kkl1` (`1,209,400 B`) serves `kokek_wasm_slim.wasm`.
+- **`KKM1` (`crates/kokek-core/data/secim.kkm1`, `crates/kokek-ud-data/data/{lemma,upos}.kkm1` — `0 B` heap, `< 0.01 ms` static load):** 32 B 8-byte-aligned header + **2-Level Radix-16 Prefix-Elided Sorted Buckets** with linear `i16` quantization (`secim.kkm1`: `1,464,208 B`; `lemma.kkm1`: `620,768 B`; `upos.kkm1` v2: `1,944,264 B`).
+- **`KKN1` (`crates/kokek-norm/data/norm.kkn1`, MIT OR Apache-2.0 / `ODC-By 1.0` Produced Work — `8,172,936 B` raw / `6,869,288 B` `gzip -9`, `0.031 ms` cold attach):** Single zero-copy statistical bundle ([ADR-0007](docs/adr/0007-kkn1-shared-norm-format-and-dual-decoders.md)) with 8 sections (`S0` unigram, `S1` bigram, `S2` char harmony, `S3` foreign/brand/acronym/emoticon guards, `S4` deasciifier weights `v2`, `S5` consonant-skeleton index, `S6` split/merge tables, `S7` span-normalizer weights `v2`) backed by `Arc<Vec<u8>>` zero-double-copy loading in `NormalizationModel::from_vec` (`12.44 MiB` linear memory in WASM).
 
-Deterministic `schema_hash` verification ensures that feature-extractor changes never silently mis-score against stale model weights; mismatches fail fast with `Err(KokekError::SchemaMismatch)`. See [docs/specs/binary-formats.md](docs/specs/binary-formats.md) for exact byte offsets, lookup layouts, and quantization proofs, and [ADR-0002](docs/adr/0002-versioned-zero-copy-binary-formats.md) for trade-offs.
+Deterministic `schema_hash` verification ensures that feature-extractor changes never silently mis-score against stale model weights; mismatches fail fast with `Err(KokekError::SchemaMismatch)`. See [docs/specs/binary-formats.md](docs/specs/binary-formats.md) for exact byte offsets, lookup layouts, and quantization proofs, and [ADR-0002](docs/adr/0002-versioned-zero-copy-binary-formats.md) / [ADR-0005](docs/adr/0005-kkl2-sparse-attrs-and-multipron.md) / [ADR-0007](docs/adr/0007-kkn1-shared-norm-format-and-dual-decoders.md) for trade-offs.
 
 ---
 
@@ -185,19 +190,21 @@ let analyzer = Analyzer::builder()
 
 | Artifact / Feature | Included Data & Weights | Upstream Training / Source Data | Effective License |
 |---|---|---|---|
-| `kokek-core` (`default = []`) | Rust engine + `lexicon.kkl1` + `secim.kkm1` + rule-based `UdFeats` (`to_ud_feats`) | Zemberek `.dict` (Apache-2.0) + TrMor2018 (MIT) | **`MIT OR Apache-2.0`** |
-| `kokek-core` (`features = ["ud"]`) | Adds `lemma.kkm1` + `upos.kkm1` (`UposTag`, UD `lemma`, full `Token` reading) | UD_Turkish-BOUN, UD_Turkish-Kenet, UD_Turkish-Penn (CC BY-SA 4.0) | **`(MIT OR Apache-2.0) AND CC-BY-SA-4.0`** |
-| `kokek-tantivy`, `kokek-wasm`, `kokek-cli`, `kokek-sqlite` | Depend on `kokek-core` with `default-features = false` | Permissive artifacts only | **`MIT OR Apache-2.0`** |
-| **Strictly Excluded** | **Never included in any build or training script** | **UD_Turkish-IMST (`CC BY-NC-SA 4.0`)** | Excluded (non-commercial restriction) |
+| `kokek-core` (`default = []`) | Rust engine + `lexicon.kkl1` (`KKL2`) + `secim.kkm1` + `format` (`Conllu`, `OflazerStrict`, `Apertium`, `UniMorph`, `Leipzig`, `UdFeats`) | Zemberek `.dict` `4ff17019` (Apache-2.0) + TrMor2018 (MIT) | **`MIT OR Apache-2.0`** |
+| `kokek-norm` (`default = ["embedded-model"]`) | Rust normalizer/deasciifier/spellchecker + `norm.kkn1` (`KKN1`) | `FineWeb-2` Turkish (`ODC-By 1.0`, Produced Work notice in `NOTICE`) + TrMor2018 (MIT) | **`MIT OR Apache-2.0`** (`ODC-By 1.0` attribution) |
+| `kokek-ud-data` (`features = ["ud"]`) | `lemma.kkm1` + `upos.kkm1` (`UposTag`, UD `lemma`, full `Token` reading) | UD_Turkish-BOUN, UD_Turkish-Kenet, UD_Turkish-Penn (CC BY-SA 4.0) | **`CC-BY-SA-4.0`** (combined: `(MIT OR Apache-2.0) AND CC-BY-SA-4.0`) |
+| `kokek-tantivy`, `kokek-wasm`, `kokek-cli` (default) | Depend on `kokek-core` (`no-default`) + optional `kokek-norm` | Permissive artifacts only (`0` `CC-BY-SA` files in `.crate` / WASM tarballs) | **`MIT OR Apache-2.0`** |
+| **Strictly Excluded** | **Never included in any build or training script** | **UD_Turkish-IMST (`CC BY-NC-SA 4.0`), `#Turki$hTweets`, TrMor2018 `handtagged`** | Excluded (test-only / non-commercial restriction) |
 
-`UdFeats` projection (`Analysis::to_ud_feats()`) is pure rule-based mapping over `Pos` and `Morpheme` tags with zero learned weights, so it remains available in pure `MIT OR Apache-2.0` builds without enabling `ud`.
+`UdFeats` and `kokek_core::format` (`OflazerStrict`, `Conllu`, `Apertium`, `UniMorph`, `Leipzig`) are pure rule-based projections with zero learned weights, so they remain available in pure `MIT OR Apache-2.0` builds without enabling `ud`.
 
 ---
 
 ## 9. Related Specifications & Verification
 
-- [GLOSSARY.md](GLOSSARY.md) — Canonical domain vocabulary and rejected synonyms
-- [docs/BASELINE.md](docs/BASELINE.md) — Measured commit `430af6a` baseline (test counts, 1,293,700-word Zemberek parity, LOC, `.unwrap()`/`unsafe` audit, binary sizes, startup latency, peak RSS, and v0.3 targets)
-- [docs/specs/binary-formats.md](docs/specs/binary-formats.md) — Byte-exact `KKL1` & `KKM1` headers, lookup structures, `i16` quantization proofs, `UposModel` layout, and `OverlayLexicon` design
-- [docs/specs/core-engine.md](docs/specs/core-engine.md) — Rust public types, `MatchPolicy` unification, bidirectional morphotactic table, `generate`/`attach`, noisy-Turkish roadmap (J1/J2/J7/Informal/`suggest`/Viterbi UPOS), WASM/Python hardening, CI gates, and strangler-fig slices S1→S8
-- [docs/adr/](docs/adr/) — Hard-to-reverse architectural decisions (`0001`–`0004`)
+- [GLOSSARY.md](GLOSSARY.md) — Canonical domain vocabulary, cross-channel `SpanOp` casing contract, and rejected synonyms
+- [docs/BASELINE.md](docs/BASELINE.md) — Measured commit `430af6a` v0.3 pre-refactor baseline
+- [docs/specs/binary-formats.md](docs/specs/binary-formats.md) — Byte-exact `KKL2`, `KKM1`, and `KKN1` (`v2` schema hashes) layouts and proofs
+- [docs/specs/core-engine.md](docs/specs/core-engine.md) — Historical v0.3 core engine specification (evolved by [ADR-0005](docs/adr/0005-kkl2-sparse-attrs-and-multipron.md)–[ADR-0007](docs/adr/0007-kkn1-shared-norm-format-and-dual-decoders.md))
+- [crates/kokek-norm/README.md](crates/kokek-norm/README.md) — Phase 2 normalization crate (`Deasciifier`, `SpanNormalizer`, `SpellChecker`, `KKN1`)
+- [docs/adr/](docs/adr/) — Hard-to-reverse architectural decisions (`0001`–`0007`)
