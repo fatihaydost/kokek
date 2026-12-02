@@ -1,10 +1,23 @@
 """PEP 561 static type declarations for kokek (English primary API + Turkish compat aliases)."""
 
 from collections.abc import Sequence
+from os import PathLike
 from typing import Literal, TypeAlias, final
 
 AnalysisMode: TypeAlias = Literal["strict", "flexible", "informal"]
 ApostrophePolicy: TypeAlias = Literal["auto", "always", "never"]
+CircumflexPolicy: TypeAlias = Literal["preserve", "restore", "strip"]
+SpanOp: TypeAlias = Literal[
+    "deascii",
+    "elongation",
+    "informal_verb",
+    "shorthand",
+    "typo",
+    "split",
+    "merge",
+    "proper_casing",
+    "apostrophe",
+]
 MorphStyle: TypeAlias = Literal[
     "zemberek",
     "oflazer",
@@ -528,6 +541,164 @@ class Analyzer:
 
 Cozumleyici: TypeAlias = Analyzer
 
+@final
+class SpanEdit:
+    """Single non-identity edit applied to a Python character-indexed span of the input text."""
+
+    def __init__(
+        self,
+        source_start: int,
+        source_end: int,
+        source: str,
+        target: str,
+        op: SpanOp,
+    ) -> None: ...
+    @property
+    def source_start(self) -> int:
+        """Inclusive Python character start index into the original input string."""
+        ...
+    @property
+    def source_end(self) -> int:
+        """Exclusive Python character end index into the original input string."""
+        ...
+    @property
+    def source(self) -> str: ...
+    @property
+    def target(self) -> str: ...
+    @property
+    def op(self) -> SpanOp: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+
+@final
+class NormalizedSentence:
+    """Detailed normalization output pairing rewritten text with ordered non-identity edits."""
+
+    def __init__(self, text: str, edits: Sequence[SpanEdit]) -> None: ...
+    @property
+    def text(self) -> str: ...
+    @property
+    def edits(self) -> list[SpanEdit]: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __str__(self) -> str: ...
+    def __repr__(self) -> str: ...
+
+@final
+class SpellSuggestion:
+    """LM and context-ranked spelling suggestion returned by `Normalizer.suggest` / `suggest_in_context`."""
+
+    def __init__(self, word: str, distance: float, score: float) -> None: ...
+    @property
+    def word(self) -> str: ...
+    @property
+    def kelime(self) -> str: ...
+    @property
+    def distance(self) -> float: ...
+    @property
+    def mesafe(self) -> float: ...
+    @property
+    def score(self) -> float: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __repr__(self) -> str: ...
+
+@final
+class Normalizer:
+    """Thread-safe Turkish deasciifier, Semi-Markov sentence normalizer, and contextual spellchecker (releases the GIL)."""
+
+    def __init__(
+        self,
+        analyzer: Analyzer | None = None,
+        model_path: str | PathLike[str] | None = None,
+    ) -> None: ...
+
+    def deasciify(
+        self,
+        text: str,
+        circumflex: CircumflexPolicy = "preserve",
+        preserve_foreign: bool = True,
+        known_words_only: bool = False,
+    ) -> str: ...
+
+    def turkcelestir(
+        self,
+        text: str,
+        circumflex: CircumflexPolicy = "preserve",
+        preserve_foreign: bool = True,
+        known_words_only: bool = False,
+    ) -> str: ...
+
+    def normalize(
+        self,
+        text: str,
+        circumflex: CircumflexPolicy = "preserve",
+        restore_casing: bool = True,
+        restore_apostrophe: bool = True,
+        split_and_merge: bool = True,
+        expand_informal: bool = True,
+        fix_typos: bool = True,
+        preserve_foreign: bool = True,
+    ) -> str: ...
+
+    def normallestir(
+        self,
+        text: str,
+        circumflex: CircumflexPolicy = "preserve",
+        restore_casing: bool = True,
+        restore_apostrophe: bool = True,
+        split_and_merge: bool = True,
+        expand_informal: bool = True,
+        fix_typos: bool = True,
+        preserve_foreign: bool = True,
+    ) -> str: ...
+
+    def normalize_detailed(
+        self,
+        text: str,
+        circumflex: CircumflexPolicy = "preserve",
+        restore_casing: bool = True,
+        restore_apostrophe: bool = True,
+        split_and_merge: bool = True,
+        expand_informal: bool = True,
+        fix_typos: bool = True,
+        preserve_foreign: bool = True,
+    ) -> NormalizedSentence: ...
+
+    def normallestir_detayli(
+        self,
+        text: str,
+        circumflex: CircumflexPolicy = "preserve",
+        restore_casing: bool = True,
+        restore_apostrophe: bool = True,
+        split_and_merge: bool = True,
+        expand_informal: bool = True,
+        fix_typos: bool = True,
+        preserve_foreign: bool = True,
+    ) -> NormalizedSentence: ...
+
+    def check_spelling(self, word: str) -> bool: ...
+    def yazim_kontrol(self, word: str) -> bool: ...
+
+    def suggest(self, word: str, max_results: int = 5) -> list[SpellSuggestion]: ...
+    def oner(self, word: str, max_results: int = 5) -> list[SpellSuggestion]: ...
+
+    def suggest_in_context(
+        self,
+        words: Sequence[str],
+        index: int,
+        max_results: int = 5,
+    ) -> list[SpellSuggestion]: ...
+
+    def baglamli_oner(
+        self,
+        words: Sequence[str],
+        index: int,
+        max_results: int = 5,
+    ) -> list[SpellSuggestion]: ...
+
+    def __repr__(self) -> str: ...
+
+Normallestirici: TypeAlias = Normalizer
+
 def tokenize(text: str) -> list[Span]: ...
 def parcalar(metin: str) -> list[Parca]: ...
 def sentences(text: str) -> list[str]: ...
@@ -536,5 +707,27 @@ def fallback_root(word: str) -> str: ...
 def yedek_arama_koku(kelime: str) -> str: ...
 def syllabify(word: str) -> list[str]: ...
 def syllabify_strict(word: str) -> list[str] | None: ...
+def turkcelestir(
+    text: str,
+    circumflex: CircumflexPolicy = "preserve",
+    preserve_foreign: bool = True,
+    known_words_only: bool = False,
+) -> str: ...
+def normallestir(
+    text: str,
+    circumflex: CircumflexPolicy = "preserve",
+    restore_casing: bool = True,
+    restore_apostrophe: bool = True,
+    split_and_merge: bool = True,
+    expand_informal: bool = True,
+    fix_typos: bool = True,
+    preserve_foreign: bool = True,
+) -> str: ...
+def yazim_kontrol(word: str) -> bool: ...
+def baglamli_oner(
+    words: Sequence[str],
+    index: int,
+    max_results: int = 5,
+) -> list[SpellSuggestion]: ...
 
 __all__: list[str]

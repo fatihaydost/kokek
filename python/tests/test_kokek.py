@@ -239,7 +239,11 @@ def test_pep561_tip_bildirimleri():
         "ConlluMwtSpan",
         "ConlluSentence",
         "ConlluToken",
+        "Normalizer",
+        "NormalizedSentence",
         "Span",
+        "SpanEdit",
+        "SpellSuggestion",
         "Suggestion",
         "Token",
         "Analyzer",
@@ -249,12 +253,17 @@ def test_pep561_tip_bildirimleri():
         "syllabify",
         "syllabify_strict",
         "Analiz",
-        "Parca",
-        "Kelime",
-        "Oneri",
         "Cozumleyici",
-        "parcalar",
+        "Kelime",
+        "Normallestirici",
+        "Oneri",
+        "Parca",
+        "baglamli_oner",
         "cumleler",
+        "normallestir",
+        "parcalar",
+        "turkcelestir",
+        "yazim_kontrol",
         "yedek_arama_koku",
     } <= ust_adlar
     assert "fallback_root" in kokek.__all__
@@ -265,6 +274,15 @@ def test_pep561_tip_bildirimleri():
     assert "ConlluSentence" in kokek.__all__
     assert "ConlluToken" in kokek.__all__
     assert "ConlluMwtSpan" in kokek.__all__
+    assert "Normalizer" in kokek.__all__
+    assert "NormalizedSentence" in kokek.__all__
+    assert "SpanEdit" in kokek.__all__
+    assert "SpellSuggestion" in kokek.__all__
+    assert "Normallestirici" in kokek.__all__
+    assert "turkcelestir" in kokek.__all__
+    assert "normallestir" in kokek.__all__
+    assert "yazim_kontrol" in kokek.__all__
+    assert "baglamli_oner" in kokek.__all__
 
     oneri_sinif = next(
         d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Suggestion"
@@ -342,6 +360,54 @@ def test_pep561_tip_bildirimleri():
         "arama_govdeleri",
         "arama_govdeleri_toplu",
     } <= metotlar
+
+    norm_sinif = next(
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "Normalizer"
+    )
+    norm_metotlar = {d.name for d in norm_sinif.body if isinstance(d, ast.FunctionDef)}
+    assert {
+        "__init__",
+        "deasciify",
+        "normalize",
+        "normalize_detailed",
+        "check_spelling",
+        "suggest",
+        "suggest_in_context",
+        "turkcelestir",
+        "normallestir",
+        "normallestir_detayli",
+        "yazim_kontrol",
+        "oner",
+        "baglamli_oner",
+    } <= norm_metotlar
+
+    span_edit_sinif = next(
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "SpanEdit"
+    )
+    assert {
+        "__init__",
+        "source_start",
+        "source_end",
+        "source",
+        "target",
+        "op",
+        "__eq__",
+        "__repr__",
+    } <= {d.name for d in span_edit_sinif.body if isinstance(d, ast.FunctionDef)}
+
+    norm_sent_sinif = next(
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "NormalizedSentence"
+    )
+    assert {"__init__", "text", "edits", "__eq__", "__str__", "__repr__"} <= {
+        d.name for d in norm_sent_sinif.body if isinstance(d, ast.FunctionDef)
+    }
+
+    spell_sugg_sinif = next(
+        d for d in agac.body if isinstance(d, ast.ClassDef) and d.name == "SpellSuggestion"
+    )
+    assert {"__init__", "word", "kelime", "distance", "mesafe", "score", "__eq__", "__repr__"} <= {
+        d.name for d in spell_sugg_sinif.body if isinstance(d, ast.FunctionDef)
+    }
 
 
 def test_ingilizce_birincil_api_ve_govde_kipi():
@@ -915,5 +981,278 @@ def test_v04_conllu_and_sentences_dataclasses() -> None:
             pass
         else:
             raise AssertionError("expected ValueError")
+
+
+def _splice_char_edits(text: str, edits: "list[kokek.SpanEdit]") -> str:
+    out: list[str] = []
+    cursor = 0
+    for e in edits:
+        assert 0 <= cursor <= e.source_start <= e.source_end <= len(text)
+        assert text[e.source_start : e.source_end] == e.source
+        assert e.source != e.target
+        out.append(text[cursor : e.source_start])
+        out.append(e.target)
+        cursor = e.source_end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
+def test_v05_normalizer_constructors_and_model_loading(tmp_path: pathlib.Path) -> None:
+    from kokek import (
+        NormalizedSentence,
+        Normalizer,
+        Normallestirici,
+        SpanEdit,
+        SpellSuggestion,
+    )
+
+    assert Normallestirici is Normalizer
+
+    # Default offline embedded model load
+    norm = Normalizer()
+    assert norm.deasciify("iyi aksamlar") == "iyi akşamlar"
+
+    # Shared Analyzer instance (custom overlay + live add_dictionary visibility)
+    custom_analyzer = kokek.Analyzer(dictionary="çörçilok")
+    shared_norm = Normalizer(analyzer=custom_analyzer)
+    assert shared_norm.check_spelling("çörçilok")
+    assert not norm.check_spelling("çörçilok")
+    custom_analyzer.add_dictionary("denemelerce")
+    assert shared_norm.check_spelling("denemelerce")
+
+    # Explicit model_path load (both str and pathlib.Path) from KKN1 file
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    kkn1_path = repo_root / "crates" / "kokek-norm" / "data" / "norm.kkn1"
+    assert kkn1_path.is_file()
+
+    from_str = Normalizer(model_path=str(kkn1_path))
+    from_path = Normalizer(analyzer=c, model_path=kkn1_path)
+    assert from_str.deasciify("iyi aksamlar") == "iyi akşamlar"
+    assert from_path.normalize("tabiki evde kaldım") == "tabii ki evde kaldım"
+
+    # Missing model_path -> FileNotFoundError (subclass of OSError)
+    missing = tmp_path / "does_not_exist.kkn1"
+    try:
+        Normalizer(model_path=missing)
+    except FileNotFoundError as exc:
+        assert isinstance(exc, OSError)
+    else:
+        raise AssertionError("expected FileNotFoundError for missing model_path")
+
+    # Corrupt / truncated / bad-magic KKN1 payloads -> ValueError
+    empty_file = tmp_path / "empty.kkn1"
+    empty_file.write_bytes(b"")
+    bad_magic = tmp_path / "bad_magic.kkn1"
+    bad_magic.write_bytes(b"NOPE" + b"\x00" * 300)
+    corrupt_crc = tmp_path / "corrupt_crc.kkn1"
+    raw = bytearray(kkn1_path.read_bytes())
+    raw[-1] ^= 0xFF
+    corrupt_crc.write_bytes(bytes(raw))
+
+    for bad_file in (empty_file, bad_magic, corrupt_crc):
+        try:
+            Normalizer(model_path=bad_file)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for corrupt model {bad_file.name}")
+
+    # Direct dataclass construction & equality
+    e1 = SpanEdit(0, 5, "ktiap", "kitap", "typo")
+    e2 = SpanEdit(0, 5, "ktiap", "kitap", "typo")
+    assert e1 == e2
+    assert "typo" in repr(e1)
+    ns = NormalizedSentence("kitap", [e1])
+    assert ns.text == "kitap"
+    assert ns.edits == [e1]
+    assert str(ns) == "kitap"
+    assert "kitap" in repr(ns)
+    ss = SpellSuggestion("kitap", 0.5, 1.25)
+    assert ss == SpellSuggestion("kitap", 0.5, 1.25)
+    assert ss.word == ss.kelime == "kitap"
+    assert ss.distance == ss.mesafe == 0.5
+    assert ss.score == 1.25
+    assert "kitap" in repr(ss)
+
+    # Invalid SpanEdit op -> ValueError
+    try:
+        SpanEdit(0, 1, "a", "b", "bogus")  # type: ignore[arg-type]
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError for invalid SpanEdit op")
+
+
+def test_v05_normalizer_deasciify_and_options() -> None:
+    from kokek import Normalizer
+
+    norm = Normalizer(analyzer=c)
+    assert norm.deasciify("") == ""
+    assert norm.deasciify("iyi aksamlar") == "iyi akşamlar"
+    assert norm.deasciify("Ogrenciler kitabini isikta okudu.") == "Öğrenciler kitabını ışıkta okudu."
+
+    # Circumflex policies: preserve, restore, strip
+    assert norm.deasciify("kâğıt", circumflex="preserve") == "kâğıt"
+    assert norm.deasciify("ruzgar", circumflex="restore") == "rüzgâr"
+    assert norm.deasciify("kağıt", circumflex="restore") == "kâğıt"
+    assert norm.deasciify("kâğıt", circumflex="strip") == "kağıt"
+
+    # Foreign-keep & known_words_only flags
+    assert norm.deasciify("OpenAI ve Python", preserve_foreign=True) == "OpenAI ve Python"
+    assert norm.deasciify("iyi aksamlar", known_words_only=True) == "iyi akşamlar"
+
+    # Invalid circumflex policy -> ValueError
+    for bad in ("bogus", "", "auto"):
+        try:
+            norm.deasciify("kagit", circumflex=bad)  # type: ignore[arg-type]
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for circumflex={bad!r}")
+
+
+def test_v05_normalizer_normalize_detailed_and_char_offsets() -> None:
+    from kokek import NormalizedSentence, Normalizer, SpanEdit
+
+    norm = Normalizer(analyzer=c)
+
+    # Multi-op normalization & option toggles
+    assert norm.normalize("tabiki evde kaldım") == "tabii ki evde kaldım"
+    assert norm.normalize("yardım sever") == "yardımsever"
+    assert norm.normalize("çooook geliyom") == "çok geliyorum"
+    assert norm.normalize("ktiap okudum") == "kitap okudum"
+    assert norm.normalize("ktiap okudum", fix_typos=False) == "ktiap okudum"
+    assert norm.normalize("yardım sever", split_and_merge=False) == "yardım sever"
+    assert norm.normalize("çooook", expand_informal=False, fix_typos=False) == "çooook"
+    assert norm.normalize("kagit", circumflex="restore") == "kâğıt"
+    assert norm.normalize("kâğıt", circumflex="strip") == "kağıt"
+    assert norm.normalize("openai", restore_casing=False, restore_apostrophe=False) == "openai"
+
+    # Unchanged input emits zero edits
+    clean = norm.normalize_detailed("evde kaldım")
+    assert isinstance(clean, NormalizedSentence)
+    assert clean.text == "evde kaldım"
+    assert clean.edits == []
+
+    # Empty / whitespace inputs
+    assert norm.normalize_detailed("").edits == []
+    assert norm.normalize_detailed("   \n\t  ").text == "   \n\t  "
+
+    # Multi-byte Turkish characters + 4-byte emoji verify Python char-index splice-equivalence
+    samples = [
+        "Şehirde 🚀 iyi aksamlar! tabiki yardım sever çooook geliyom ktiap",
+        "Öğrenci ğşüöçıİ tabiki evde kaldım, çooook güzel!",
+        "iyi aksamlar #turkce https://ornek.tr/yol @kullanici :D tabiki",
+    ]
+    for text in samples:
+        res = norm.normalize_detailed(text)
+        assert isinstance(res, NormalizedSentence)
+        for edit in res.edits:
+            assert isinstance(edit, SpanEdit)
+        assert _splice_char_edits(text, res.edits) == res.text
+        assert (len(res.edits) == 0) == (res.text == text)
+
+    # Verify specific SpanOp tags on multi-byte text with leading multi-byte prefix
+    prefix_text = "Şehir 🚀 tabiki yardım sever çooook geliyom ktiap"
+    det = norm.normalize_detailed(prefix_text)
+    assert _splice_char_edits(prefix_text, det.edits) == det.text
+    ops = {e.op for e in det.edits}
+    assert {"split", "merge", "elongation", "informal_verb", "typo"} <= ops
+
+    # Invalid circumflex policy on normalize / normalize_detailed -> ValueError
+    for fn in (
+        lambda: norm.normalize("kagit", circumflex="invalid"),  # type: ignore[arg-type]
+        lambda: norm.normalize_detailed("kagit", circumflex="invalid"),  # type: ignore[arg-type]
+    ):
+        try:
+            fn()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected ValueError for invalid circumflex")
+
+
+def test_v05_normalizer_spelling_and_context() -> None:
+    from kokek import Normalizer, SpellSuggestion
+
+    norm = Normalizer(analyzer=c)
+
+    # check_spelling
+    assert norm.check_spelling("kitap")
+    assert norm.check_spelling("Türkçede")
+    assert norm.check_spelling("2026")
+    assert not norm.check_spelling("ktiap")
+    assert not norm.check_spelling("")
+    assert not norm.check_spelling("   ")
+
+    # Isolated suggest
+    suggs = norm.suggest("ktiap", max_results=5)
+    assert 1 <= len(suggs) <= 5
+    assert isinstance(suggs[0], SpellSuggestion)
+    assert suggs[0].word == "kitap"
+    assert suggs[0].distance >= 0.0
+    for i in range(len(suggs) - 1):
+        assert suggs[i].score >= suggs[i + 1].score
+    assert norm.suggest("ktiap", 0) == []
+
+    # Contextual suggest_in_context
+    ctx = norm.suggest_in_context(["ktiap", "okudum"], 0, max_results=5)
+    assert len(ctx) >= 1
+    assert ctx[0].word == "kitap"
+    assert norm.suggest_in_context(["kitap", "okudum"], 99, 5) == []
+    assert norm.suggest_in_context([], 0, 5) == []
+
+    # Multithreaded GIL-release safety
+    results: list[tuple[str, str, bool]] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        d = norm.deasciify("iyi aksamlar")
+        n = norm.normalize("tabiki evde kaldım")
+        s = norm.check_spelling("kitap")
+        with lock:
+            results.append((d, n, s))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert results == [("iyi akşamlar", "tabii ki evde kaldım", True)] * 8
+
+
+def test_v05_normalizer_turkish_aliases() -> None:
+    from kokek import (
+        Normalizer,
+        Normallestirici,
+        baglamli_oner,
+        normallestir,
+        turkcelestir,
+        yazim_kontrol,
+    )
+
+    assert Normallestirici is Normalizer
+    tr_norm = Normallestirici(analyzer=c)
+
+    # Method-level Turkish aliases
+    assert tr_norm.turkcelestir("iyi aksamlar") == "iyi akşamlar"
+    assert tr_norm.turkcelestir("ruzgar", circumflex="restore") == "rüzgâr"
+    assert tr_norm.normallestir("tabiki evde kaldım") == "tabii ki evde kaldım"
+    det = tr_norm.normallestir_detayli("tabiki evde kaldım")
+    assert det.text == "tabii ki evde kaldım"
+    assert len(det.edits) == 1 and det.edits[0].op == "split"
+    assert tr_norm.yazim_kontrol("kitap") is True
+    assert tr_norm.yazim_kontrol("ktiap") is False
+    assert tr_norm.oner("ktiap", 3)[0].kelime == "kitap"
+    assert tr_norm.baglamli_oner(["ktiap", "okudum"], 0, 3)[0].kelime == "kitap"
+
+    # Module-level Turkish convenience aliases
+    assert turkcelestir("iyi aksamlar") == "iyi akşamlar"
+    assert turkcelestir("ruzgar", circumflex="restore") == "rüzgâr"
+    assert normallestir("tabiki evde kaldım") == "tabii ki evde kaldım"
+    assert yazim_kontrol("kitap") is True
+    assert yazim_kontrol("ktiap") is False
+    assert baglamli_oner(["ktiap", "okudum"], 0, 3)[0].word == "kitap"
+
 
 

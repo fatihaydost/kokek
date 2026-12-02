@@ -5,7 +5,8 @@
 //! enforces `#![forbid(unsafe_code)]` with zero production `.unwrap()`/`.expect()` calls.
 #![forbid(unsafe_code)]
 
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use kokek_cekirdek::{
     Analysis as CoreAnalysis, AnalysisMode, Analyzer as CoreAnalyzer, AnalyzerBuilder,
@@ -16,7 +17,11 @@ use kokek_cekirdek::{
     sentences as core_sentences, syllabify as core_syllabify,
     syllabify_strict as core_syllabify_strict, tokenize as core_tokenize,
 };
-use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
+use kokek_norm::{
+    CircumflexPolicy, DeasciifyOptions, NormalizationModel, NormalizeOptions,
+    Normalizer as CoreNormalizer, SpanOp as CoreSpanOp, SpellSuggestion as CoreSpellSuggestion,
+};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -25,11 +30,97 @@ fn to_py_err(err: KokekError) -> PyErr {
         KokekError::UnknownRoot { .. }
         | KokekError::InvalidMorphemeSequence { .. }
         | KokekError::InvalidDictionaryLine { .. }
+        | KokekError::InvalidMagic { .. }
+        | KokekError::UnsupportedVersion { .. }
+        | KokekError::CorruptChecksum { .. }
+        | KokekError::TruncatedData { .. }
         | KokekError::InvalidLayout { .. }
+        | KokekError::SchemaMismatch { .. }
+        | KokekError::ModelKindMismatch { .. }
         | KokekError::InputTooLong { .. } => PyValueError::new_err(err.to_string()),
-        KokekError::Io(io_err) => PyIOError::new_err(io_err.to_string()),
+        KokekError::Io(io_err) => PyErr::from(io_err),
         other => PyRuntimeError::new_err(other.to_string()),
     }
+}
+
+fn parse_circumflex(policy: &str) -> PyResult<CircumflexPolicy> {
+    match policy.to_ascii_lowercase().as_str() {
+        "preserve" => Ok(CircumflexPolicy::Preserve),
+        "restore" => Ok(CircumflexPolicy::Restore),
+        "strip" => Ok(CircumflexPolicy::Strip),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid circumflex policy {policy:?}: expected 'preserve', 'restore', or 'strip'"
+        ))),
+    }
+}
+
+const fn span_op_str(op: CoreSpanOp) -> &'static str {
+    match op {
+        CoreSpanOp::Deascii => "deascii",
+        CoreSpanOp::Elongation => "elongation",
+        CoreSpanOp::InformalVerb => "informal_verb",
+        CoreSpanOp::Shorthand => "shorthand",
+        CoreSpanOp::Typo => "typo",
+        CoreSpanOp::Split => "split",
+        CoreSpanOp::Merge => "merge",
+        CoreSpanOp::ProperCasing => "proper_casing",
+        CoreSpanOp::Apostrophe => "apostrophe",
+    }
+}
+
+fn parse_span_op(op: &str) -> PyResult<CoreSpanOp> {
+    match op {
+        "deascii" => Ok(CoreSpanOp::Deascii),
+        "elongation" => Ok(CoreSpanOp::Elongation),
+        "informal_verb" => Ok(CoreSpanOp::InformalVerb),
+        "shorthand" => Ok(CoreSpanOp::Shorthand),
+        "typo" => Ok(CoreSpanOp::Typo),
+        "split" => Ok(CoreSpanOp::Split),
+        "merge" => Ok(CoreSpanOp::Merge),
+        "proper_casing" => Ok(CoreSpanOp::ProperCasing),
+        "apostrophe" => Ok(CoreSpanOp::Apostrophe),
+        other => Err(PyValueError::new_err(format!(
+            "invalid span op {other:?}: expected 'deascii', 'elongation', 'informal_verb', 'shorthand', 'typo', 'split', 'merge', 'proper_casing', or 'apostrophe'"
+        ))),
+    }
+}
+
+fn build_deasciify_options(
+    circumflex: &str,
+    preserve_foreign: bool,
+    known_words_only: bool,
+) -> PyResult<DeasciifyOptions> {
+    Ok(DeasciifyOptions {
+        circumflex: parse_circumflex(circumflex)?,
+        preserve_foreign,
+        known_words_only,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_normalize_options(
+    circumflex: &str,
+    restore_casing: bool,
+    restore_apostrophe: bool,
+    split_and_merge: bool,
+    expand_informal: bool,
+    fix_typos: bool,
+    preserve_foreign: bool,
+) -> PyResult<NormalizeOptions> {
+    Ok(NormalizeOptions {
+        circumflex: parse_circumflex(circumflex)?,
+        restore_casing,
+        restore_apostrophe,
+        split_and_merge,
+        expand_informal,
+        fix_typos,
+        preserve_foreign,
+    })
+}
+
+fn default_module_analyzer() -> &'static CoreAnalyzer {
+    static ANALYZER: OnceLock<CoreAnalyzer> = OnceLock::new();
+    ANALYZER.get_or_init(CoreAnalyzer::new)
 }
 
 fn parse_mode(mode: &str) -> PyResult<AnalysisMode> {
@@ -735,7 +826,7 @@ fn syllabify_strict(py: Python<'_>, word: &str) -> Option<Vec<String>> {
 
 /// Thread-safe Turkish morphological analyzer, generator, and contextual disambiguator.
 #[pyclass(frozen, module = "kokek")]
-struct Analyzer(RwLock<CoreAnalyzer>);
+struct Analyzer(Arc<RwLock<CoreAnalyzer>>);
 
 impl Analyzer {
     fn read_inner(&self) -> PyResult<RwLockReadGuard<'_, CoreAnalyzer>> {
@@ -902,7 +993,7 @@ py_tr_methods! {
                 }
                 builder.build()
             });
-            Ok(Self(RwLock::new(core.map_err(to_py_err)?)))
+            Ok(Self(Arc::new(RwLock::new(core.map_err(to_py_err)?))))
         }
 
         #[getter]
@@ -1196,6 +1287,521 @@ py_tr_methods! {
     }
 }
 
+/// Single non-identity edit applied to a Python character-indexed span of the input string.
+#[pyclass(frozen, eq, from_py_object, module = "kokek")]
+#[derive(Clone, PartialEq, Eq)]
+struct SpanEdit {
+    #[pyo3(get)]
+    source_start: usize,
+    #[pyo3(get)]
+    source_end: usize,
+    #[pyo3(get)]
+    source: String,
+    #[pyo3(get)]
+    target: String,
+    op: CoreSpanOp,
+}
+
+#[pymethods]
+impl SpanEdit {
+    #[new]
+    fn new(
+        source_start: usize,
+        source_end: usize,
+        source: String,
+        target: String,
+        op: &str,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            source_start,
+            source_end,
+            source,
+            target,
+            op: parse_span_op(op)?,
+        })
+    }
+
+    #[getter]
+    fn op(&self) -> &'static str {
+        span_op_str(self.op)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "SpanEdit({}..{}, {:?} -> {:?}, op={:?})",
+            self.source_start,
+            self.source_end,
+            self.source,
+            self.target,
+            span_op_str(self.op)
+        )
+    }
+}
+
+/// Detailed normalization result pairing rewritten text with character-indexed non-identity edits.
+#[pyclass(frozen, eq, module = "kokek")]
+#[derive(Clone, PartialEq, Eq)]
+struct NormalizedSentence {
+    #[pyo3(get)]
+    text: String,
+    #[pyo3(get)]
+    edits: Vec<SpanEdit>,
+}
+
+#[pymethods]
+impl NormalizedSentence {
+    #[new]
+    fn new(text: String, edits: Vec<SpanEdit>) -> Self {
+        Self { text, edits }
+    }
+
+    fn __str__(&self) -> &str {
+        &self.text
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "NormalizedSentence(text={:?}, edits={})",
+            self.text,
+            self.edits.len()
+        )
+    }
+}
+
+/// Ranked spelling suggestion returned by `Normalizer.suggest` and `Normalizer.suggest_in_context`.
+#[pyclass(frozen, eq, module = "kokek")]
+#[derive(Clone, PartialEq)]
+struct SpellSuggestion {
+    #[pyo3(get)]
+    word: String,
+    #[pyo3(get)]
+    distance: f32,
+    #[pyo3(get)]
+    score: f32,
+}
+
+py_tr_methods! {
+    impl SpellSuggestion {
+        getters {
+            kelime: &str = |s| &s.word;
+            mesafe: f32 = |s| s.distance;
+        }
+        methods {
+            #[new]
+            fn new(word: String, distance: f32, score: f32) -> Self {
+                Self {
+                    word,
+                    distance,
+                    score,
+                }
+            }
+
+            fn __repr__(&self) -> String {
+                format!(
+                    "SpellSuggestion({:?}, distance={}, score={})",
+                    self.word, self.distance, self.score
+                )
+            }
+        }
+    }
+}
+
+impl From<CoreSpellSuggestion> for SpellSuggestion {
+    fn from(s: CoreSpellSuggestion) -> Self {
+        Self {
+            word: s.word,
+            distance: s.distance,
+            score: s.score,
+        }
+    }
+}
+
+fn detailed_to_py(input: &str, detailed: kokek_norm::NormalizedSentence) -> NormalizedSentence {
+    let mut cursor = ByteCharCursor::new(input);
+    let edits = detailed
+        .edits
+        .into_iter()
+        .map(|e| SpanEdit {
+            source_start: cursor.byte_to_char(e.source_start),
+            source_end: cursor.byte_to_char(e.source_end),
+            source: e.source,
+            target: e.target,
+            op: e.op,
+        })
+        .collect();
+    NormalizedSentence {
+        text: detailed.text,
+        edits,
+    }
+}
+
+/// Thread-safe Turkish contextual deasciifier, Semi-Markov sentence normalizer, and LM-ranked
+/// spellchecker (releases the GIL during Rust computation).
+#[pyclass(frozen, module = "kokek")]
+struct Normalizer {
+    analyzer: Arc<RwLock<CoreAnalyzer>>,
+    model: Option<Arc<NormalizationModel>>,
+}
+
+impl Normalizer {
+    fn read_analyzer(&self) -> PyResult<RwLockReadGuard<'_, CoreAnalyzer>> {
+        self.analyzer
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("kokek analyzer lock poisoned"))
+    }
+
+    fn with_core<T: Send>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(&CoreNormalizer<'_>) -> T + Send,
+    ) -> PyResult<T> {
+        py.detach(|| {
+            let guard = self.read_analyzer()?;
+            let core = match &self.model {
+                None => CoreNormalizer::new(&guard),
+                Some(m) => CoreNormalizer::with_model(&guard, Arc::clone(m)),
+            };
+            Ok(f(&core))
+        })
+    }
+}
+
+#[pymethods]
+impl Normalizer {
+    #[new]
+    #[pyo3(signature = (analyzer = None, model_path = None))]
+    fn new(
+        py: Python<'_>,
+        analyzer: Option<PyRef<'_, Analyzer>>,
+        model_path: Option<PathBuf>,
+    ) -> PyResult<Self> {
+        let shared_analyzer = analyzer.map(|a| Arc::clone(&a.0));
+        py.detach(|| -> PyResult<Self> {
+            let analyzer = match shared_analyzer {
+                Some(a) => a,
+                None => Arc::new(RwLock::new(CoreAnalyzer::new())),
+            };
+            let model = match model_path {
+                Some(path) => Some(Arc::new(
+                    NormalizationModel::from_file(&path).map_err(to_py_err)?,
+                )),
+                None => None,
+            };
+            Ok(Self { analyzer, model })
+        })
+    }
+
+    #[pyo3(signature = (text, circumflex = "preserve", preserve_foreign = true, known_words_only = false))]
+    fn deasciify(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        circumflex: &str,
+        preserve_foreign: bool,
+        known_words_only: bool,
+    ) -> PyResult<String> {
+        let opts = build_deasciify_options(circumflex, preserve_foreign, known_words_only)?;
+        self.with_core(py, |n| n.deasciify_with(text, opts))
+    }
+
+    #[pyo3(signature = (text, circumflex = "preserve", preserve_foreign = true, known_words_only = false))]
+    fn turkcelestir(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        circumflex: &str,
+        preserve_foreign: bool,
+        known_words_only: bool,
+    ) -> PyResult<String> {
+        self.deasciify(py, text, circumflex, preserve_foreign, known_words_only)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        text,
+        circumflex = "preserve",
+        restore_casing = true,
+        restore_apostrophe = true,
+        split_and_merge = true,
+        expand_informal = true,
+        fix_typos = true,
+        preserve_foreign = true
+    ))]
+    fn normalize(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        circumflex: &str,
+        restore_casing: bool,
+        restore_apostrophe: bool,
+        split_and_merge: bool,
+        expand_informal: bool,
+        fix_typos: bool,
+        preserve_foreign: bool,
+    ) -> PyResult<String> {
+        let opts = build_normalize_options(
+            circumflex,
+            restore_casing,
+            restore_apostrophe,
+            split_and_merge,
+            expand_informal,
+            fix_typos,
+            preserve_foreign,
+        )?;
+        self.with_core(py, |n| n.normalize_with(text, opts))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        text,
+        circumflex = "preserve",
+        restore_casing = true,
+        restore_apostrophe = true,
+        split_and_merge = true,
+        expand_informal = true,
+        fix_typos = true,
+        preserve_foreign = true
+    ))]
+    fn normallestir(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        circumflex: &str,
+        restore_casing: bool,
+        restore_apostrophe: bool,
+        split_and_merge: bool,
+        expand_informal: bool,
+        fix_typos: bool,
+        preserve_foreign: bool,
+    ) -> PyResult<String> {
+        self.normalize(
+            py,
+            text,
+            circumflex,
+            restore_casing,
+            restore_apostrophe,
+            split_and_merge,
+            expand_informal,
+            fix_typos,
+            preserve_foreign,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        text,
+        circumflex = "preserve",
+        restore_casing = true,
+        restore_apostrophe = true,
+        split_and_merge = true,
+        expand_informal = true,
+        fix_typos = true,
+        preserve_foreign = true
+    ))]
+    fn normalize_detailed(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        circumflex: &str,
+        restore_casing: bool,
+        restore_apostrophe: bool,
+        split_and_merge: bool,
+        expand_informal: bool,
+        fix_typos: bool,
+        preserve_foreign: bool,
+    ) -> PyResult<NormalizedSentence> {
+        let opts = build_normalize_options(
+            circumflex,
+            restore_casing,
+            restore_apostrophe,
+            split_and_merge,
+            expand_informal,
+            fix_typos,
+            preserve_foreign,
+        )?;
+        self.with_core(py, |n| {
+            detailed_to_py(text, n.normalize_detailed(text, opts))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        text,
+        circumflex = "preserve",
+        restore_casing = true,
+        restore_apostrophe = true,
+        split_and_merge = true,
+        expand_informal = true,
+        fix_typos = true,
+        preserve_foreign = true
+    ))]
+    fn normallestir_detayli(
+        &self,
+        py: Python<'_>,
+        text: &str,
+        circumflex: &str,
+        restore_casing: bool,
+        restore_apostrophe: bool,
+        split_and_merge: bool,
+        expand_informal: bool,
+        fix_typos: bool,
+        preserve_foreign: bool,
+    ) -> PyResult<NormalizedSentence> {
+        self.normalize_detailed(
+            py,
+            text,
+            circumflex,
+            restore_casing,
+            restore_apostrophe,
+            split_and_merge,
+            expand_informal,
+            fix_typos,
+            preserve_foreign,
+        )
+    }
+
+    fn check_spelling(&self, py: Python<'_>, word: &str) -> PyResult<bool> {
+        self.with_core(py, |n| n.check_spelling(word))
+    }
+
+    fn yazim_kontrol(&self, py: Python<'_>, word: &str) -> PyResult<bool> {
+        self.check_spelling(py, word)
+    }
+
+    #[pyo3(signature = (word, max_results = 5))]
+    fn suggest(
+        &self,
+        py: Python<'_>,
+        word: &str,
+        max_results: usize,
+    ) -> PyResult<Vec<SpellSuggestion>> {
+        self.with_core(py, |n| {
+            n.suggest(word, max_results)
+                .into_iter()
+                .map(SpellSuggestion::from)
+                .collect()
+        })
+    }
+
+    #[pyo3(signature = (word, max_results = 5))]
+    fn oner(
+        &self,
+        py: Python<'_>,
+        word: &str,
+        max_results: usize,
+    ) -> PyResult<Vec<SpellSuggestion>> {
+        self.suggest(py, word, max_results)
+    }
+
+    #[pyo3(signature = (words, index, max_results = 5))]
+    fn suggest_in_context(
+        &self,
+        py: Python<'_>,
+        words: Vec<String>,
+        index: usize,
+        max_results: usize,
+    ) -> PyResult<Vec<SpellSuggestion>> {
+        self.with_core(py, |n| {
+            let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+            n.suggest_in_context(&refs, index, max_results)
+                .into_iter()
+                .map(SpellSuggestion::from)
+                .collect()
+        })
+    }
+
+    #[pyo3(signature = (words, index, max_results = 5))]
+    fn baglamli_oner(
+        &self,
+        py: Python<'_>,
+        words: Vec<String>,
+        index: usize,
+        max_results: usize,
+    ) -> PyResult<Vec<SpellSuggestion>> {
+        self.suggest_in_context(py, words, index, max_results)
+    }
+
+    fn __repr__(&self) -> String {
+        let model_kind = if self.model.is_some() {
+            "custom"
+        } else {
+            "embedded"
+        };
+        format!("Normalizer(model={model_kind:?})")
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, circumflex = "preserve", preserve_foreign = true, known_words_only = false))]
+fn turkcelestir(
+    py: Python<'_>,
+    text: &str,
+    circumflex: &str,
+    preserve_foreign: bool,
+    known_words_only: bool,
+) -> PyResult<String> {
+    let opts = build_deasciify_options(circumflex, preserve_foreign, known_words_only)?;
+    Ok(py.detach(|| CoreNormalizer::new(default_module_analyzer()).deasciify_with(text, opts)))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (
+    text,
+    circumflex = "preserve",
+    restore_casing = true,
+    restore_apostrophe = true,
+    split_and_merge = true,
+    expand_informal = true,
+    fix_typos = true,
+    preserve_foreign = true
+))]
+fn normallestir(
+    py: Python<'_>,
+    text: &str,
+    circumflex: &str,
+    restore_casing: bool,
+    restore_apostrophe: bool,
+    split_and_merge: bool,
+    expand_informal: bool,
+    fix_typos: bool,
+    preserve_foreign: bool,
+) -> PyResult<String> {
+    let opts = build_normalize_options(
+        circumflex,
+        restore_casing,
+        restore_apostrophe,
+        split_and_merge,
+        expand_informal,
+        fix_typos,
+        preserve_foreign,
+    )?;
+    Ok(py.detach(|| CoreNormalizer::new(default_module_analyzer()).normalize_with(text, opts)))
+}
+
+#[pyfunction]
+fn yazim_kontrol(py: Python<'_>, word: &str) -> bool {
+    py.detach(|| CoreNormalizer::new(default_module_analyzer()).check_spelling(word))
+}
+
+#[pyfunction]
+#[pyo3(signature = (words, index, max_results = 5))]
+fn baglamli_oner(
+    py: Python<'_>,
+    words: Vec<String>,
+    index: usize,
+    max_results: usize,
+) -> Vec<SpellSuggestion> {
+    py.detach(|| {
+        let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        CoreNormalizer::new(default_module_analyzer())
+            .suggest_in_context(&refs, index, max_results)
+            .into_iter()
+            .map(SpellSuggestion::from)
+            .collect()
+    })
+}
+
 #[pymodule]
 fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Analyzer>()?;
@@ -1206,11 +1812,16 @@ fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Token>()?;
     m.add_class::<Span>()?;
     m.add_class::<Suggestion>()?;
+    m.add_class::<Normalizer>()?;
+    m.add_class::<NormalizedSentence>()?;
+    m.add_class::<SpanEdit>()?;
+    m.add_class::<SpellSuggestion>()?;
     m.add("Cozumleyici", m.getattr("Analyzer")?)?;
     m.add("Analiz", m.getattr("Analysis")?)?;
     m.add("Kelime", m.getattr("Token")?)?;
     m.add("Parca", m.getattr("Span")?)?;
     m.add("Oneri", m.getattr("Suggestion")?)?;
+    m.add("Normallestirici", m.getattr("Normalizer")?)?;
     m.add_function(wrap_pyfunction!(tokenize, m)?)?;
     m.add_function(wrap_pyfunction!(parcalar, m)?)?;
     m.add_function(wrap_pyfunction!(sentences, m)?)?;
@@ -1219,5 +1830,9 @@ fn kokek(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(yedek_arama_koku, m)?)?;
     m.add_function(wrap_pyfunction!(syllabify, m)?)?;
     m.add_function(wrap_pyfunction!(syllabify_strict, m)?)?;
+    m.add_function(wrap_pyfunction!(turkcelestir, m)?)?;
+    m.add_function(wrap_pyfunction!(normallestir, m)?)?;
+    m.add_function(wrap_pyfunction!(yazim_kontrol, m)?)?;
+    m.add_function(wrap_pyfunction!(baglamli_oner, m)?)?;
     Ok(())
 }

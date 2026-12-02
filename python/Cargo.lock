@@ -18,14 +18,29 @@ dependencies = [
 [[package]]
 name = "kokek-core"
 version = "0.1.0"
+dependencies = [
+ "kokek-ud-data",
+]
+
+[[package]]
+name = "kokek-norm"
+version = "0.1.0"
+dependencies = [
+ "kokek-core",
+]
 
 [[package]]
 name = "kokek-py"
 version = "0.1.0"
 dependencies = [
  "kokek",
+ "kokek-norm",
  "pyo3",
 ]
+
+[[package]]
+name = "kokek-ud-data"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

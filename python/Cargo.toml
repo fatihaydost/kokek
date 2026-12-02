@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 kokek-cekirdek = { package = "kokek", path = "..", features = ["ud"] }
+kokek-norm = { path = "../crates/kokek-norm" }
 pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py310"] }
 
 [workspace]
