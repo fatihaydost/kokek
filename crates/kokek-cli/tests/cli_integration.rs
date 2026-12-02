@@ -21,6 +21,10 @@ fn ud_data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../kokek-ud-data/data")
 }
 
+fn norm_data_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../kokek-norm/data")
+}
+
 fn run_cli(args: &[&str]) -> Output {
     Command::new(kokek_bin())
         .args(args)
@@ -1517,5 +1521,753 @@ fn analyze_rejects_style_with_format_conllu() {
         stderr_str(&out).contains("--style"),
         "expected --style conflict message, got: {}",
         stderr_str(&out)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9. v0.5 Normalization subcommands (deasciify, normalize, spell) & KKN1 inspect.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn help_lists_v05_norm_subcommands_and_topics() {
+    let help = run_cli(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    let help_out = stdout_str(&help);
+    for cmd in ["deasciify", "normalize", "spell", "KKN1"] {
+        assert!(help_out.contains(cmd), "help missing {cmd}: {help_out}");
+    }
+
+    for (topic, needle) in [
+        ("deasciify", "kokek deasciify"),
+        ("normalize", "kokek normalize"),
+        ("spell", "kokek spell"),
+        ("inspect", "KKN1"),
+    ] {
+        let h1 = run_cli(&[topic, "--help"]);
+        assert_eq!(h1.status.code(), Some(0), "stderr: {}", stderr_str(&h1));
+        assert!(
+            stdout_str(&h1).contains(needle),
+            "{topic} --help missing {needle}: {}",
+            stdout_str(&h1)
+        );
+        let h2 = run_cli(&["help", topic]);
+        assert_eq!(h2.status.code(), Some(0), "stderr: {}", stderr_str(&h2));
+        assert_eq!(stdout_str(&h1), stdout_str(&h2));
+    }
+}
+
+#[cfg(feature = "norm")]
+#[test]
+fn deasciify_text_json_circumflex_known_only_model_and_stdin() {
+    let model_path = norm_data_dir().join("norm.kkn1");
+    let model_str = model_path.to_str().expect("utf8 path");
+
+    // Basic text output
+    let t = run_cli(&["deasciify", "iyi aksamlar, yeni gozluk aldim."]);
+    assert_eq!(t.status.code(), Some(0), "stderr: {}", stderr_str(&t));
+    assert_eq!(stdout_str(&t).trim(), "iyi akşamlar, yeni gözlük aldım.");
+
+    // JSON output
+    let j = run_cli(&["deasciify", "-f", "json", "iyi aksamlar"]);
+    assert_eq!(j.status.code(), Some(0), "stderr: {}", stderr_str(&j));
+    let jdoc = parse_json(&stdout_str(&j));
+    assert_eq!(
+        jdoc.as_obj_get("input").and_then(JsonVal::as_str),
+        Some("iyi aksamlar")
+    );
+    assert_eq!(
+        jdoc.as_obj_get("text").and_then(JsonVal::as_str),
+        Some("iyi akşamlar")
+    );
+
+    // --circumflex preserve / restore / strip
+    let c_pres = run_cli(&["deasciify", "--circumflex", "preserve", "hikâye rüzgâr"]);
+    assert_eq!(c_pres.status.code(), Some(0));
+    assert_eq!(stdout_str(&c_pres).trim(), "hikâye rüzgâr");
+
+    let c_rest = run_cli(&["deasciify", "--circumflex", "restore", "hikaye ruzgar"]);
+    assert_eq!(c_rest.status.code(), Some(0));
+    assert_eq!(stdout_str(&c_rest).trim(), "hikâye rüzgâr");
+
+    let c_strip = run_cli(&["deasciify", "--circumflex=strip", "hikâye rüzgâr"]);
+    assert_eq!(c_strip.status.code(), Some(0));
+    assert_eq!(stdout_str(&c_strip).trim(), "hikaye rüzgar");
+
+    // --known-only disables S2 OOV char-harmony recovery
+    let known = run_cli(&["deasciify", "--known-only", "panpisler"]);
+    assert_eq!(known.status.code(), Some(0));
+    assert_eq!(stdout_str(&known).trim(), "panpisler");
+
+    // Custom --model path (valid & missing)
+    let m_ok = run_cli(&["deasciify", "--model", model_str, "iyi aksamlar"]);
+    assert_eq!(m_ok.status.code(), Some(0), "stderr: {}", stderr_str(&m_ok));
+    assert_eq!(stdout_str(&m_ok).trim(), "iyi akşamlar");
+
+    let m_bad = run_cli(&[
+        "deasciify",
+        "--model",
+        "/nonexistent/path/model.kkn1",
+        "iyi aksamlar",
+    ]);
+    assert_eq!(m_bad.status.code(), Some(1));
+    assert!(stderr_str(&m_bad).contains("error:"));
+
+    // Stdin streaming (text & NDJSON)
+    let s_txt = run_cli_stdin(&["deasciify"], "iyi aksamlar\nyeni gozluk aldim.\n");
+    assert_eq!(s_txt.status.code(), Some(0));
+    assert_eq!(stdout_str(&s_txt), "iyi akşamlar\nyeni gözlük aldım.\n");
+
+    let s_json = run_cli_stdin(
+        &["deasciify", "-f", "json", "-"],
+        "iyi aksamlar\nyeni gozluk\n",
+    );
+    assert_eq!(s_json.status.code(), Some(0));
+    let s_json_out = stdout_str(&s_json);
+    let lines: Vec<&str> = s_json_out.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        parse_json(lines[0])
+            .as_obj_get("text")
+            .and_then(JsonVal::as_str),
+        Some("iyi akşamlar")
+    );
+    assert_eq!(
+        parse_json(lines[1])
+            .as_obj_get("text")
+            .and_then(JsonVal::as_str),
+        Some("yeni gözlük")
+    );
+
+    // Usage errors -> exit code 2
+    for bad in [
+        &["deasciify", "--circumflex", "bogus", "kitap"][..],
+        &["deasciify", "--format", "tsv", "kitap"][..],
+        &["deasciify", "--known-only=yes", "kitap"][..],
+        &["deasciify", "--model"][..],
+    ] {
+        let out = run_cli(bad);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {bad:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+    }
+}
+
+#[cfg(feature = "norm")]
+#[test]
+fn normalize_text_json_edits_toggles_model_and_stdin() {
+    let model_path = norm_data_dir().join("norm.kkn1");
+    let model_str = model_path.to_str().expect("utf8 path");
+
+    // Text output
+    let t = run_cli(&["normalize", "iyi aksamlar ismail tabiki umraniyede"]);
+    assert_eq!(t.status.code(), Some(0), "stderr: {}", stderr_str(&t));
+    assert_eq!(
+        stdout_str(&t).trim(),
+        "iyi akşamlar İsmail tabii ki Ümraniye'de"
+    );
+
+    // JSON output: {text, edits[]} non-identity schema with exact UTF-8 byte offsets
+    let input = "iyi aksamlar ismail tabiki umraniyede";
+    let j = run_cli(&["normalize", "-f", "json", input]);
+    assert_eq!(j.status.code(), Some(0), "stderr: {}", stderr_str(&j));
+    let jdoc = parse_json(&stdout_str(&j));
+    assert_eq!(
+        jdoc.as_obj_get("text").and_then(JsonVal::as_str),
+        Some("iyi akşamlar İsmail tabii ki Ümraniye'de")
+    );
+    let edits = jdoc
+        .as_obj_get("edits")
+        .and_then(JsonVal::as_array)
+        .expect("edits array");
+    assert!(
+        edits.len() >= 4,
+        "expected >= 4 edits for {input:?}, got {edits:?}"
+    );
+    let mut prev_end = 0usize;
+    let mut ops = Vec::new();
+    for edit in edits {
+        let start = edit
+            .as_obj_get("source_start")
+            .and_then(JsonVal::as_num)
+            .expect("source_start") as usize;
+        let end = edit
+            .as_obj_get("source_end")
+            .and_then(JsonVal::as_num)
+            .expect("source_end") as usize;
+        let src = edit
+            .as_obj_get("source")
+            .and_then(JsonVal::as_str)
+            .expect("source");
+        let tgt = edit
+            .as_obj_get("target")
+            .and_then(JsonVal::as_str)
+            .expect("target");
+        let op = edit.as_obj_get("op").and_then(JsonVal::as_str).expect("op");
+        assert!(start >= prev_end, "edits must be ordered non-overlapping");
+        assert!(start < end && end <= input.len(), "valid byte span");
+        assert_eq!(&input[start..end], src, "exact source slice");
+        assert_ne!(src, tgt, "edits must be strictly non-identity");
+        prev_end = end;
+        ops.push(op);
+    }
+    assert!(ops.contains(&"Deascii"), "missing Deascii in {ops:?}");
+    assert!(
+        ops.contains(&"ProperCasing"),
+        "missing ProperCasing in {ops:?}"
+    );
+    assert!(ops.contains(&"Split"), "missing Split in {ops:?}");
+    assert!(ops.contains(&"Apostrophe"), "missing Apostrophe in {ops:?}");
+
+    // Identity input yields empty edits[]
+    let id = run_cli(&["normalize", "-f", "json", "kitap"]);
+    assert_eq!(id.status.code(), Some(0));
+    let id_doc = parse_json(&stdout_str(&id));
+    assert_eq!(
+        id_doc.as_obj_get("text").and_then(JsonVal::as_str),
+        Some("kitap")
+    );
+    assert_eq!(
+        id_doc
+            .as_obj_get("edits")
+            .and_then(JsonVal::as_array)
+            .map(<[JsonVal]>::len),
+        Some(0)
+    );
+
+    // Toggle flags
+    let no_casing = run_cli(&["normalize", "--no-casing", "ismail"]);
+    assert_eq!(no_casing.status.code(), Some(0));
+    assert_eq!(stdout_str(&no_casing).trim(), "ismail");
+
+    let no_apos = run_cli(&["normalize", "--no-apostrophe", "umraniyede"]);
+    assert_eq!(no_apos.status.code(), Some(0));
+    assert!(
+        !stdout_str(&no_apos).contains('\''),
+        "expected no apostrophe: {}",
+        stdout_str(&no_apos)
+    );
+
+    let no_split = run_cli(&["normalize", "--no-split", "tabiki"]);
+    assert_eq!(no_split.status.code(), Some(0));
+    assert_ne!(stdout_str(&no_split).trim(), "tabii ki");
+
+    let inf_on = run_cli(&["normalize", "çooook"]);
+    assert_eq!(inf_on.status.code(), Some(0));
+    assert_eq!(stdout_str(&inf_on).trim(), "çok");
+
+    let no_inf = run_cli(&["normalize", "--no-informal", "çooook"]);
+    assert_eq!(no_inf.status.code(), Some(0));
+    assert_eq!(stdout_str(&no_inf).trim(), "çooook");
+
+    let no_inf_no_typo = run_cli(&["normalize", "--no-informal", "--no-typos", "geliyom"]);
+    assert_eq!(no_inf_no_typo.status.code(), Some(0));
+    assert_eq!(stdout_str(&no_inf_no_typo).trim(), "geliyom");
+
+    let no_typos = run_cli(&["normalize", "--no-typos", "ktiap"]);
+    assert_eq!(no_typos.status.code(), Some(0));
+    assert_eq!(stdout_str(&no_typos).trim(), "ktiap");
+
+    // --model valid & corrupt
+    let m_ok = run_cli(&["normalize", "--model", model_str, "tabiki"]);
+    assert_eq!(m_ok.status.code(), Some(0));
+    assert_eq!(stdout_str(&m_ok).trim(), "tabii ki");
+
+    let corrupt = TempFileGuard::new("corrupt_norm.kkn1", b"KKN1\x01\x00\x00\x00");
+    let m_corrupt = run_cli(&[
+        "normalize",
+        "--model",
+        corrupt.path().to_str().expect("utf8"),
+        "tabiki",
+    ]);
+    assert_eq!(m_corrupt.status.code(), Some(1));
+    assert!(stderr_str(&m_corrupt).contains("error:"));
+
+    // Stdin streaming (text & NDJSON)
+    let s_json = run_cli_stdin(&["normalize", "-f", "json"], "iyi aksamlar\ntabiki\n");
+    assert_eq!(s_json.status.code(), Some(0));
+    let s_json_out = stdout_str(&s_json);
+    let lines: Vec<&str> = s_json_out.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        parse_json(lines[0])
+            .as_obj_get("text")
+            .and_then(JsonVal::as_str),
+        Some("iyi akşamlar")
+    );
+    assert_eq!(
+        parse_json(lines[1])
+            .as_obj_get("text")
+            .and_then(JsonVal::as_str),
+        Some("tabii ki")
+    );
+
+    // Usage errors -> exit code 2
+    for bad in [
+        &["normalize", "--format", "tsv", "tabiki"][..],
+        &["normalize", "--no-casing=true", "ismail"][..],
+        &["normalize", "--bogus", "tabiki"][..],
+    ] {
+        let out = run_cli(bad);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {bad:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+    }
+}
+
+#[cfg(feature = "norm")]
+#[test]
+fn spell_isolated_context_formats_model_and_stdin() {
+    let model_path = norm_data_dir().join("norm.kkn1");
+    let model_str = model_path.to_str().expect("utf8 path");
+
+    // Isolated JSON
+    let s_json = run_cli(&["spell", "-n", "3", "-f", "json", "ktiap"]);
+    assert_eq!(
+        s_json.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&s_json)
+    );
+    let arr = parse_json(&stdout_str(&s_json));
+    let items = arr.as_array().expect("json array");
+    assert!(!items.is_empty() && items.len() <= 3);
+    assert_eq!(
+        items[0].as_obj_get("word").and_then(JsonVal::as_str),
+        Some("kitap")
+    );
+    assert!(
+        items[0]
+            .as_obj_get("distance")
+            .and_then(JsonVal::as_num)
+            .is_some()
+    );
+    assert!(
+        items[0]
+            .as_obj_get("score")
+            .and_then(JsonVal::as_num)
+            .is_some()
+    );
+
+    // Isolated TSV (3 columns: word\tdistance\tscore)
+    let s_tsv = run_cli(&["spell", "-n", "2", "-f", "tsv", "ktiap"]);
+    assert_eq!(s_tsv.status.code(), Some(0));
+    let s_tsv_out = stdout_str(&s_tsv);
+    let rows: Vec<Vec<&str>> = s_tsv_out.lines().map(|l| l.split('\t').collect()).collect();
+    assert!(!rows.is_empty() && rows.len() <= 2);
+    assert_eq!(rows[0].len(), 3, "expected 3 TSV cols: {:?}", rows[0]);
+    assert_eq!(rows[0][0], "kitap");
+
+    // --context JSON: S1 bigram context upgrades real-word ASCII homograph "aksamlar" -> "akşamlar"
+    // whereas isolated spell keeps valid "aksamlar" first.
+    let iso_aksam = run_cli(&["spell", "-n", "3", "-f", "json", "aksamlar"]);
+    assert_eq!(iso_aksam.status.code(), Some(0));
+    assert_eq!(
+        parse_json(&stdout_str(&iso_aksam)).as_array().expect("arr")[0]
+            .as_obj_get("word")
+            .and_then(JsonVal::as_str),
+        Some("aksamlar")
+    );
+
+    let ctx_aksam = run_cli(&[
+        "spell",
+        "--context",
+        "-n",
+        "3",
+        "-f",
+        "json",
+        "iyi aksamlar",
+    ]);
+    assert_eq!(
+        ctx_aksam.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&ctx_aksam)
+    );
+    let adoc = parse_json(&stdout_str(&ctx_aksam));
+    let atoks = adoc
+        .as_obj_get("tokens")
+        .and_then(JsonVal::as_array)
+        .expect("tokens array");
+    assert_eq!(atoks.len(), 2);
+    assert_eq!(
+        atoks[1].as_obj_get("word").and_then(JsonVal::as_str),
+        Some("aksamlar")
+    );
+    assert_eq!(
+        atoks[1].as_obj_get("valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    let asuggs = atoks[1]
+        .as_obj_get("suggestions")
+        .and_then(JsonVal::as_array)
+        .expect("suggestions");
+    assert_eq!(
+        asuggs[0].as_obj_get("word").and_then(JsonVal::as_str),
+        Some("akşamlar"),
+        "expected 'akşamlar' in 'iyi aksamlar', got {asuggs:?}"
+    );
+
+    let ctx_kitap = run_cli(&[
+        "spell",
+        "--context",
+        "-n",
+        "3",
+        "-f",
+        "json",
+        "ktiap okudum",
+    ]);
+    assert_eq!(ctx_kitap.status.code(), Some(0));
+    let kdoc = parse_json(&stdout_str(&ctx_kitap));
+    let ktoks = kdoc
+        .as_obj_get("tokens")
+        .and_then(JsonVal::as_array)
+        .expect("tokens array");
+    assert_eq!(
+        ktoks[0].as_obj_get("valid").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+    let ksuggs = ktoks[0]
+        .as_obj_get("suggestions")
+        .and_then(JsonVal::as_array)
+        .expect("suggestions");
+    assert_eq!(
+        ksuggs[0].as_obj_get("word").and_then(JsonVal::as_str),
+        Some("kitap"),
+        "expected 'kitap' in 'ktiap okudum', got {ksuggs:?}"
+    );
+
+    // --context TSV (5 columns: word\tvalid\tsuggestion\tdistance\tscore)
+    let ctx_tsv = run_cli(&["spell", "--context", "-n", "2", "-f", "tsv", "ktiap okudum"]);
+    assert_eq!(ctx_tsv.status.code(), Some(0));
+    let ctx_tsv_out = stdout_str(&ctx_tsv);
+    let ctx_rows: Vec<Vec<&str>> = ctx_tsv_out
+        .lines()
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(!ctx_rows.is_empty());
+    for row in &ctx_rows {
+        assert_eq!(row.len(), 5, "expected 5 TSV cols: {row:?}");
+    }
+    assert_eq!(ctx_rows[0][0], "ktiap");
+    assert_eq!(ctx_rows[0][1], "false");
+    assert_eq!(ctx_rows[0][2], "kitap");
+
+    // --context text & --model & stdin streaming
+    let ctx_txt = run_cli(&[
+        "spell",
+        "--context",
+        "--model",
+        model_str,
+        "-n",
+        "2",
+        "iyi aksamlar",
+    ]);
+    assert_eq!(ctx_txt.status.code(), Some(0));
+    let txt_out = stdout_str(&ctx_txt);
+    assert!(txt_out.contains("aksamlar"), "{txt_out}");
+    assert!(txt_out.contains("akşamlar"), "{txt_out}");
+
+    let ctx_stdin = run_cli_stdin(
+        &["spell", "--context", "-n", "1", "-f", "json"],
+        "iyi aksamlar\nktiap okudum\n",
+    );
+    assert_eq!(ctx_stdin.status.code(), Some(0));
+    let ctx_stdin_out = stdout_str(&ctx_stdin);
+    let lines: Vec<&str> = ctx_stdin_out.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        parse_json(lines[0])
+            .as_obj_get("tokens")
+            .and_then(JsonVal::as_array)
+            .expect("tokens")[1]
+            .as_obj_get("suggestions")
+            .and_then(JsonVal::as_array)
+            .expect("suggestions")[0]
+            .as_obj_get("word")
+            .and_then(JsonVal::as_str),
+        Some("akşamlar")
+    );
+    assert_eq!(
+        parse_json(lines[1])
+            .as_obj_get("tokens")
+            .and_then(JsonVal::as_array)
+            .expect("tokens")[0]
+            .as_obj_get("suggestions")
+            .and_then(JsonVal::as_array)
+            .expect("suggestions")[0]
+            .as_obj_get("word")
+            .and_then(JsonVal::as_str),
+        Some("kitap")
+    );
+
+    // Usage errors -> exit code 2
+    for bad in [
+        &["spell", "-n", "notanumber", "ktiap"][..],
+        &["spell", "--context=yes", "litap ettim"][..],
+        &["spell", "-f", "xml", "ktiap"][..],
+    ] {
+        let out = run_cli(bad);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for {bad:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+    }
+}
+
+#[cfg(feature = "norm")]
+#[test]
+fn inspect_valid_and_corrupt_kkn1_artifacts() {
+    let kkn1_path = norm_data_dir().join("norm.kkn1");
+    let kkn1_str = kkn1_path.to_str().expect("utf8 path");
+
+    // JSON format
+    let j = run_cli(&["inspect", kkn1_str, "--format", "json"]);
+    assert_eq!(j.status.code(), Some(0), "stderr: {}", stderr_str(&j));
+    let doc = parse_json(&stdout_str(&j));
+    assert_eq!(
+        doc.as_obj_get("format").and_then(JsonVal::as_str),
+        Some("KKN1")
+    );
+    assert_eq!(
+        doc.as_obj_get("version").and_then(JsonVal::as_num),
+        Some(1.0)
+    );
+    assert_eq!(
+        doc.as_obj_get("crc32_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        doc.as_obj_get("schema_valid").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    for hex_key in [
+        "flags",
+        "char_schema_hash",
+        "deasc_schema_hash",
+        "norm_schema_hash",
+        "crc32",
+    ] {
+        let v = doc
+            .as_obj_get(hex_key)
+            .and_then(JsonVal::as_str)
+            .unwrap_or_else(|| panic!("missing {hex_key}"));
+        assert!(v.starts_with("0x"), "{hex_key} not hex: {v}");
+    }
+    assert!(
+        doc.as_obj_get("unigram_count")
+            .and_then(JsonVal::as_num)
+            .expect("unigram_count")
+            > 0.0
+    );
+    assert!(
+        doc.as_obj_get("bigram_count")
+            .and_then(JsonVal::as_num)
+            .expect("bigram_count")
+            > 0.0
+    );
+    assert_eq!(
+        doc.as_obj_get("section_count").and_then(JsonVal::as_num),
+        Some(8.0)
+    );
+    let sections = doc
+        .as_obj_get("sections")
+        .and_then(JsonVal::as_array)
+        .expect("sections array");
+    assert_eq!(sections.len(), 8);
+    assert_eq!(
+        sections[0].as_obj_get("id").and_then(JsonVal::as_str),
+        Some("S0")
+    );
+    assert_eq!(
+        sections[7].as_obj_get("id").and_then(JsonVal::as_str),
+        Some("S7")
+    );
+    for sec in sections {
+        assert!(sec.as_obj_get("name").and_then(JsonVal::as_str).is_some());
+        assert!(sec.as_obj_get("offset").and_then(JsonVal::as_num).is_some());
+        assert!(sec.as_obj_get("bytes").and_then(JsonVal::as_num).is_some());
+    }
+
+    // Text format
+    let t = run_cli(&["inspect", kkn1_str]);
+    assert_eq!(t.status.code(), Some(0), "stderr: {}", stderr_str(&t));
+    let txt = stdout_str(&t);
+    for needle in [
+        "format: KKN1",
+        "version: 1",
+        "flags:",
+        "char_schema_hash:",
+        "deasc_schema_hash:",
+        "norm_schema_hash:",
+        "crc32:",
+        "(ok)",
+        "unigrams:",
+        "bigrams:",
+        "S0 unigram:",
+        "S7 norm_perceptron:",
+    ] {
+        assert!(
+            txt.contains(needle),
+            "text inspect missing {needle}:\n{txt}"
+        );
+    }
+
+    // TSV format (2-column key\tvalue)
+    let tsv = run_cli(&["inspect", kkn1_str, "--format", "tsv"]);
+    assert_eq!(tsv.status.code(), Some(0), "stderr: {}", stderr_str(&tsv));
+    let tsv_out = stdout_str(&tsv);
+    let mut kv = std::collections::HashMap::new();
+    for line in tsv_out.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 2, "expected 2 TSV columns: {line:?}");
+        kv.insert(cols[0], cols[1]);
+    }
+    assert_eq!(kv.get("format"), Some(&"KKN1"));
+    assert_eq!(kv.get("version"), Some(&"1"));
+    assert_eq!(kv.get("crc32_valid"), Some(&"true"));
+    assert_eq!(kv.get("section_count"), Some(&"8"));
+    assert!(kv.contains_key("unigram_count"));
+    assert!(kv.contains_key("bigram_count"));
+    assert!(kv.contains_key("section_s0_unigram_bytes"));
+    assert!(kv.contains_key("section_s7_norm_perceptron_bytes"));
+
+    // Corrupt KKN1 (flipped last byte -> CRC-32 error, exit code 1)
+    let mut corrupt = fs::read(&kkn1_path).expect("read norm.kkn1");
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xFF;
+    let corrupt_file = TempFileGuard::new("corrupt.kkn1", &corrupt);
+    let c_out = run_cli(&["inspect", corrupt_file.path().to_str().expect("utf8")]);
+    assert_eq!(c_out.status.code(), Some(1));
+    assert!(
+        stderr_str(&c_out).contains("KKN1"),
+        "expected KKN1 error in stderr: {}",
+        stderr_str(&c_out)
+    );
+
+    // Truncated KKN1 -> exit code 1
+    let trunc = TempFileGuard::new("trunc.kkn1", b"KKN1\x01\x00\x00\x00");
+    let tr_out = run_cli(&["inspect", trunc.path().to_str().expect("utf8")]);
+    assert_eq!(tr_out.status.code(), Some(1));
+    assert!(
+        stderr_str(&tr_out).contains("truncated KKN1"),
+        "expected truncated KKN1 error: {}",
+        stderr_str(&tr_out)
+    );
+}
+
+#[cfg(feature = "norm")]
+#[test]
+fn broken_pipe_exits_cleanly_for_deasciify_and_normalize() {
+    for subcmd in ["deasciify", "normalize"] {
+        let mut child = Command::new(kokek_bin())
+            .args([subcmd])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn kokek norm subcmd");
+
+        drop(child.stdout.take());
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let payload = "iyi aksamlar yeni gozluk aldim\n".repeat(1_000);
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+
+        let out = child.wait_with_output().expect("wait child");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{subcmd} BrokenPipe must exit 0, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+        assert!(
+            stderr_str(&out).is_empty(),
+            "{subcmd} BrokenPipe must not print to stderr: {}",
+            stderr_str(&out)
+        );
+    }
+}
+
+#[cfg(not(feature = "norm"))]
+#[test]
+fn no_norm_feature_exits_with_rebuild_hint_and_preserves_core_fallback() {
+    let kkn1_path = norm_data_dir().join("norm.kkn1");
+    let kkn1_str = kkn1_path.to_str().expect("utf8 path");
+
+    // deasciify, normalize, inspect <kkn1>, spell --context, spell --model -> exit code 2 + "--features norm"
+    for args in [
+        &["deasciify", "iyi aksamlar"][..],
+        &["normalize", "iyi aksamlar"][..],
+        &["inspect", kkn1_str][..],
+        &["spell", "--context", "litap ettim"][..],
+        &["spell", "--model", kkn1_str, "ktiap"][..],
+    ] {
+        let out = run_cli(args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 without norm feature for {args:?}, got {:?}; stderr={}",
+            out.status.code(),
+            stderr_str(&out)
+        );
+        assert!(
+            stderr_str(&out).contains("--features norm"),
+            "expected '--features norm' hint for {args:?}, got: {}",
+            stderr_str(&out)
+        );
+    }
+
+    // spell falls back cleanly to kokek-core::suggest
+    let sp_json = run_cli(&["spell", "-n", "3", "-f", "json", "kitpa"]);
+    assert_eq!(
+        sp_json.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr_str(&sp_json)
+    );
+    let arr = parse_json(&stdout_str(&sp_json));
+    let items = arr.as_array().expect("json array");
+    assert!(!items.is_empty() && items.len() <= 3);
+    assert_eq!(
+        items[0].as_obj_get("word").and_then(JsonVal::as_str),
+        Some("kitap")
+    );
+
+    let sp_tsv = run_cli(&["spell", "-n", "2", "-f", "tsv", "gozluk"]);
+    assert_eq!(sp_tsv.status.code(), Some(0));
+    let sp_tsv_out = stdout_str(&sp_tsv);
+    let rows: Vec<Vec<&str>> = sp_tsv_out
+        .lines()
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(!rows.is_empty());
+    assert_eq!(rows[0][0], "gözlük");
+
+    // restore & suggest remain intact on kokek-core
+    let rest = run_cli(&["restore", "Yeni gozluk aldi."]);
+    assert_eq!(rest.status.code(), Some(0));
+    assert_eq!(stdout_str(&rest).trim(), "Yeni gözlük aldı.");
+
+    let sugg = run_cli(&["suggest", "--max", "3", "-f", "json", "kitpa"]);
+    assert_eq!(sugg.status.code(), Some(0));
+    let sdoc = parse_json(&stdout_str(&sugg));
+    assert_eq!(
+        sdoc.as_array().expect("arr")[0]
+            .as_obj_get("word")
+            .and_then(JsonVal::as_str),
+        Some("kitap")
     );
 }

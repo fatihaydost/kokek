@@ -17,7 +17,29 @@ const GENERATE_HINT: &str = "Try 'kokek generate --help' for usage.";
 const ATTACH_HINT: &str = "Try 'kokek attach --help' for usage.";
 const RESTORE_HINT: &str = "Try 'kokek restore --help' for usage.";
 const SUGGEST_HINT: &str = "Try 'kokek suggest --help' for usage.";
+const DEASCIIFY_HINT: &str = "Try 'kokek deasciify --help' for usage.";
+const NORMALIZE_HINT: &str = "Try 'kokek normalize --help' for usage.";
+const SPELL_HINT: &str = "Try 'kokek spell --help' for usage.";
 const INSPECT_HINT: &str = "Try 'kokek inspect --help' for usage.";
+
+/// CLI-level circumflex policy option (`preserve` | `restore` | `strip`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CircumflexArg {
+    Preserve,
+    Restore,
+    Strip,
+}
+
+#[cfg(feature = "norm")]
+impl CircumflexArg {
+    pub(crate) fn into_policy(self) -> kokek_norm::CircumflexPolicy {
+        match self {
+            Self::Preserve => kokek_norm::CircumflexPolicy::Preserve,
+            Self::Restore => kokek_norm::CircumflexPolicy::Restore,
+            Self::Strip => kokek_norm::CircumflexPolicy::Strip,
+        }
+    }
+}
 
 /// Supported CLI output encodings for non-`analyze` subcommands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +118,34 @@ pub(crate) enum Command {
         dicts: Vec<PathBuf>,
         words: Vec<String>,
     },
+    Deasciify {
+        circumflex: CircumflexArg,
+        known_only: bool,
+        model: Option<PathBuf>,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        text: Vec<String>,
+    },
+    Normalize {
+        circumflex: CircumflexArg,
+        restore_casing: bool,
+        restore_apostrophe: bool,
+        split_and_merge: bool,
+        expand_informal: bool,
+        fix_typos: bool,
+        model: Option<PathBuf>,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        text: Vec<String>,
+    },
+    Spell {
+        context: bool,
+        max: usize,
+        model: Option<PathBuf>,
+        format: OutputFormat,
+        dicts: Vec<PathBuf>,
+        text: Vec<String>,
+    },
     Inspect {
         path: PathBuf,
         format: OutputFormat,
@@ -111,6 +161,9 @@ pub(crate) enum HelpTopic {
     Attach,
     Restore,
     Suggest,
+    Deasciify,
+    Normalize,
+    Spell,
     Inspect,
 }
 
@@ -128,15 +181,18 @@ USAGE:
   kokek --help | --version
 
 SUBCOMMANDS:
-  analyze   Disambiguate text into morphological analyses (--word for all parses)
-  stem      Extract derivation-preserving search stems
-  root      Extract deep dictionary search roots
-  generate  Generate surface forms from root, POS, and morpheme tags
-  attach    Attach Turkish suffixes with smart phonology and apostrophe rules
-  restore   Restore missing Turkish diacritics in text
-  suggest   Suggest spelling corrections for Turkish words
-  inspect   Verify and summarize KKL1 lexicon or KKM1 model binary artifacts
-  help      Show help for kokek or a specific subcommand
+  analyze    Disambiguate text into morphological analyses (--word for all parses)
+  stem       Extract derivation-preserving search stems
+  root       Extract deep dictionary search roots
+  generate   Generate surface forms from root, POS, and morpheme tags
+  attach     Attach Turkish suffixes with smart phonology and apostrophe rules
+  restore    Restore missing Turkish diacritics in text (kokek-core)
+  suggest    Suggest spelling corrections for Turkish words (kokek-core)
+  deasciify  Contextual Turkish deasciifier (kokek-norm, --features norm)
+  normalize  Full Semi-Markov Turkish sentence normalizer (kokek-norm, --features norm)
+  spell      LM + context-ranked Turkish spellchecker (falls back to kokek-core)
+  inspect    Verify and summarize KKL1/KKL2, KKM1, or KKN1 binary artifacts
+  help       Show help for kokek or a specific subcommand
 
 GLOBAL OPTIONS:
   -h, --help      Print help information
@@ -262,13 +318,71 @@ OPTIONS:
   -d, --dict <PATH>     Load custom Zemberek .dict overlay file (repeatable)
   -h, --help            Print this help",
 
+        Some(HelpTopic::Deasciify) => "\
+USAGE:
+  kokek deasciify [--circumflex preserve|restore|strip] [--known-only] [--model <path>] [--format text|json] [--dict <path>] [TEXT...]
+
+DESCRIPTION:
+  Restores missing Turkish diacritics (ç, ğ, ı, İ, ö, ş, ü) using the contextual
+  Viterbi deasciifier and KKN1 normalization model (requires --features norm).
+  Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
+
+OPTIONS:
+      --circumflex <POLICY>  preserve (default), restore, or strip
+      --known-only           Restrict restoration to lexicon-backed words (disable OOV harmony)
+      --model <PATH>         Load a custom KKN1 model file instead of the embedded model
+  -f, --format <FMT>         text (default) or json (NDJSON when streaming stdin)
+  -d, --dict <PATH>          Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help                 Print this help",
+
+        Some(HelpTopic::Normalize) => "\
+USAGE:
+  kokek normalize [--circumflex preserve|restore|strip] [--no-casing] [--no-apostrophe] [--no-split] [--no-informal] [--no-typos] [--model <path>] [--format text|json] [--dict <path>] [TEXT...]
+
+DESCRIPTION:
+  Normalizes noisy Turkish text using the Semi-Markov span-lattice decoder and KKN1
+  normalization model (requires --features norm). With --format json, emits
+  {\"text\":...,\"edits\":[...]} with exact UTF-8 byte offsets for non-identity edits.
+  Reads line-by-line from stdin when no TEXT is given or TEXT is '-'.
+
+OPTIONS:
+      --circumflex <POLICY>  preserve (default), restore, or strip
+      --no-casing            Disable proper-noun and canonical brand casing restoration
+      --no-apostrophe        Disable proper-noun and brand apostrophe insertion
+      --no-split             Disable Semi-Markov token splitting and compound merging
+      --no-informal          Disable elongation, spoken-verb, and consonant-skeleton expansion
+      --no-typos             Disable OOV spelling typo correction
+      --model <PATH>         Load a custom KKN1 model file instead of the embedded model
+  -f, --format <FMT>         text (default) or json (NDJSON when streaming stdin)
+  -d, --dict <PATH>          Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help                 Print this help",
+
+        Some(HelpTopic::Spell) => "\
+USAGE:
+  kokek spell [--context] [-n|--max <N>] [--model <path>] [--format text|tsv|json] [--dict <path>] [WORD_OR_TEXT...]
+
+DESCRIPTION:
+  Suggests LM-ranked Turkish spelling corrections (kokek-norm) or falls back to
+  kokek-core::suggest when built without --features norm. With --context, evaluates
+  every word in sentence context using KKN1 bigram lifts (requires --features norm).
+  Reads from stdin when no positional input is given or input is '-'.
+
+OPTIONS:
+      --context          Rank suggestions using surrounding sentence context (requires --features norm)
+  -n, --max <N>          Maximum suggestions per word (default: 5)
+      --model <PATH>     Load a custom KKN1 model file (requires --features norm)
+  -f, --format <FMT>     text (default), tsv, or json (NDJSON when streaming stdin)
+  -d, --dict <PATH>      Load custom Zemberek .dict overlay file (repeatable)
+  -h, --help             Print this help",
+
         Some(HelpTopic::Inspect) => "\
 USAGE:
   kokek inspect <path> [--format text|tsv|json]
 
 DESCRIPTION:
-  Validates a KKL1/KKL2 lexicon or KKM1 quantized model binary artifact using zero-copy
-  readers (header, layout, schema hash, and IEEE CRC-32) and prints a structured summary.
+  Validates a KKL1/KKL2 lexicon, KKM1 quantized model, or KKN1 normalization model
+  binary artifact using zero-copy readers (header, layout, schema hash, and IEEE CRC-32)
+  and prints a structured summary. Inspecting KKN1 requires --features norm.
 
 OPTIONS:
   -f, --format <FMT>    text (default), tsv, or json
@@ -292,6 +406,9 @@ pub(crate) fn parse_cli(args: &[String]) -> Result<Command, CliError> {
         "attach" => parse_attach(rest),
         "restore" => parse_restore(rest),
         "suggest" => parse_suggest(rest),
+        "deasciify" => parse_deasciify(rest),
+        "normalize" => parse_normalize(rest),
+        "spell" => parse_spell(rest),
         "inspect" => parse_inspect(rest),
         other => Err(CliError::usage(
             format!("unknown subcommand {other:?}"),
@@ -311,6 +428,9 @@ fn parse_help(rest: &[String]) -> Result<Command, CliError> {
             "attach" => Ok(Command::Help(Some(HelpTopic::Attach))),
             "restore" => Ok(Command::Help(Some(HelpTopic::Restore))),
             "suggest" => Ok(Command::Help(Some(HelpTopic::Suggest))),
+            "deasciify" => Ok(Command::Help(Some(HelpTopic::Deasciify))),
+            "normalize" => Ok(Command::Help(Some(HelpTopic::Normalize))),
+            "spell" => Ok(Command::Help(Some(HelpTopic::Spell))),
             "inspect" => Ok(Command::Help(Some(HelpTopic::Inspect))),
             other => Err(CliError::usage(
                 format!("unknown help topic {other:?}"),
@@ -975,5 +1095,252 @@ fn parse_inspect(args: &[String]) -> Result<Command, CliError> {
     Ok(Command::Inspect {
         path: PathBuf::from(path),
         format,
+    })
+}
+
+fn parse_circumflex(raw: &str, hint: &'static str) -> Result<CircumflexArg, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "preserve" => Ok(CircumflexArg::Preserve),
+        "restore" => Ok(CircumflexArg::Restore),
+        "strip" => Ok(CircumflexArg::Strip),
+        _ => Err(CliError::usage(
+            format!("invalid --circumflex {raw:?} (expected preserve, restore, or strip)"),
+            hint,
+        )),
+    }
+}
+
+fn reject_flag_value(flag: &str, inline: Option<&str>, hint: &'static str) -> Result<(), CliError> {
+    if inline.is_some() {
+        Err(CliError::usage(
+            format!("{flag} does not accept a value"),
+            hint,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_deasciify(args: &[String]) -> Result<Command, CliError> {
+    let mut circumflex = CircumflexArg::Preserve;
+    let mut known_only = false;
+    let mut model = None;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut text = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            text.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Deasciify))),
+            "--circumflex" => {
+                let val = take_value(args, &mut i, flag, inline, DEASCIIFY_HINT)?;
+                circumflex = parse_circumflex(val, DEASCIIFY_HINT)?;
+            }
+            "--known-only" => {
+                reject_flag_value(flag, inline, DEASCIIFY_HINT)?;
+                known_only = true;
+            }
+            "--model" => {
+                let val = take_value(args, &mut i, flag, inline, DEASCIIFY_HINT)?;
+                model = Some(PathBuf::from(val));
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, DEASCIIFY_HINT)?;
+                format = parse_format(val, false, DEASCIIFY_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, DEASCIIFY_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'deasciify'"),
+                    DEASCIIFY_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Deasciify {
+        circumflex,
+        known_only,
+        model,
+        format,
+        dicts,
+        text,
+    })
+}
+
+fn parse_normalize(args: &[String]) -> Result<Command, CliError> {
+    let mut circumflex = CircumflexArg::Preserve;
+    let mut restore_casing = true;
+    let mut restore_apostrophe = true;
+    let mut split_and_merge = true;
+    let mut expand_informal = true;
+    let mut fix_typos = true;
+    let mut model = None;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut text = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            text.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Normalize))),
+            "--circumflex" => {
+                let val = take_value(args, &mut i, flag, inline, NORMALIZE_HINT)?;
+                circumflex = parse_circumflex(val, NORMALIZE_HINT)?;
+            }
+            "--no-casing" => {
+                reject_flag_value(flag, inline, NORMALIZE_HINT)?;
+                restore_casing = false;
+            }
+            "--no-apostrophe" => {
+                reject_flag_value(flag, inline, NORMALIZE_HINT)?;
+                restore_apostrophe = false;
+            }
+            "--no-split" => {
+                reject_flag_value(flag, inline, NORMALIZE_HINT)?;
+                split_and_merge = false;
+            }
+            "--no-informal" => {
+                reject_flag_value(flag, inline, NORMALIZE_HINT)?;
+                expand_informal = false;
+            }
+            "--no-typos" => {
+                reject_flag_value(flag, inline, NORMALIZE_HINT)?;
+                fix_typos = false;
+            }
+            "--model" => {
+                let val = take_value(args, &mut i, flag, inline, NORMALIZE_HINT)?;
+                model = Some(PathBuf::from(val));
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, NORMALIZE_HINT)?;
+                format = parse_format(val, false, NORMALIZE_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, NORMALIZE_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'normalize'"),
+                    NORMALIZE_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Normalize {
+        circumflex,
+        restore_casing,
+        restore_apostrophe,
+        split_and_merge,
+        expand_informal,
+        fix_typos,
+        model,
+        format,
+        dicts,
+        text,
+    })
+}
+
+fn parse_spell(args: &[String]) -> Result<Command, CliError> {
+    let mut context = false;
+    let mut max = 5usize;
+    let mut model = None;
+    let mut format = OutputFormat::Text;
+    let mut dicts = Vec::new();
+    let mut text = Vec::new();
+    let mut positional_only = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if positional_only || arg == "-" || !arg.starts_with('-') {
+            text.push(args[i].clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional_only = true;
+            i += 1;
+            continue;
+        }
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(Some(HelpTopic::Spell))),
+            "--context" => {
+                reject_flag_value(flag, inline, SPELL_HINT)?;
+                context = true;
+            }
+            "-n" | "--max" => {
+                let val = take_value(args, &mut i, flag, inline, SPELL_HINT)?;
+                max = val.parse::<usize>().map_err(|_| {
+                    CliError::usage(
+                        format!("invalid {flag} value {val:?} (expected non-negative integer)"),
+                        SPELL_HINT,
+                    )
+                })?;
+            }
+            "--model" => {
+                let val = take_value(args, &mut i, flag, inline, SPELL_HINT)?;
+                model = Some(PathBuf::from(val));
+            }
+            "-f" | "--format" => {
+                let val = take_value(args, &mut i, flag, inline, SPELL_HINT)?;
+                format = parse_format(val, true, SPELL_HINT)?;
+            }
+            "-d" | "--dict" => {
+                let val = take_value(args, &mut i, flag, inline, SPELL_HINT)?;
+                dicts.push(PathBuf::from(val));
+            }
+            other => {
+                return Err(CliError::usage(
+                    format!("unknown option {other:?} for 'spell'"),
+                    SPELL_HINT,
+                ));
+            }
+        }
+        i += 1;
+    }
+
+    Ok(Command::Spell {
+        context,
+        max,
+        model,
+        format,
+        dicts,
+        text,
     })
 }

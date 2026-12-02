@@ -4,16 +4,18 @@ version = "0.1.0"
 edition = "2024"
 description = "Zero-dependency command-line interface for the kokek Turkish morphological analyzer"
 license = "MIT OR Apache-2.0"
-publish = false
+publish = true
 
 [[bin]]
 name = "kokek"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["norm"]
+norm = ["dep:kokek-norm"]
 ud = ["kokek-core/ud"]
 slim = ["kokek-core/slim"]
 
 [dependencies]
-kokek-core = { path = "../kokek-core", default-features = false }
+kokek-core = { version = "0.1.0", path = "../kokek-core", default-features = false }
+kokek-norm = { version = "0.1.0", path = "../kokek-norm", optional = true }
