@@ -22,13 +22,15 @@
       "default": "./kokek.js"
     },
     "./kokek_wasm.wasm": "./kokek_wasm.wasm",
-    "./kokek_wasm_slim.wasm": "./kokek_wasm_slim.wasm"
+    "./kokek_wasm_slim.wasm": "./kokek_wasm_slim.wasm",
+    "./norm.kkn1": "./norm.kkn1"
   },
   "files": [
     "kokek.js",
     "kokek.d.ts",
     "kokek_wasm.wasm",
     "kokek_wasm_slim.wasm",
+    "norm.kkn1",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",

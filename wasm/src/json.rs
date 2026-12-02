@@ -7,6 +7,8 @@ use kokek::{
     Analysis, AnalysisMode, Analyzer, ByteCharCursor, Span, SpanKind, Suggestion, fallback_root,
     fallback_roots, sentence_spans,
 };
+#[cfg(feature = "norm-engine")]
+use kokek_norm::{NormalizedSentence, SpanOp, SpellSuggestion};
 
 #[inline(never)]
 pub(crate) fn push_usize(out: &mut String, mut n: usize) {
@@ -307,5 +309,112 @@ pub(crate) fn text_analysis_json(analyzer: &Analyzer, text: &str, mode: Analysis
     }
 
     out.push_str("]}");
+    out
+}
+
+#[cfg(feature = "norm-engine")]
+#[inline(never)]
+fn push_signed_f32(out: &mut String, raw: f32) {
+    if !raw.is_finite() || raw == 0.0 {
+        out.push('0');
+        return;
+    }
+    let neg = raw < 0.0;
+    let abs_val = f64::from(raw.abs());
+    if abs_val > 1e12 {
+        if neg {
+            out.push('-');
+        }
+        out.push_str("1000000000000");
+        return;
+    }
+    let scaled = (abs_val * 10_000.0 + 0.5) as u64;
+    if scaled == 0 {
+        out.push('0');
+        return;
+    }
+    if neg {
+        out.push('-');
+    }
+    let int_part = (scaled / 10_000) as usize;
+    let mut frac = (scaled % 10_000) as u32;
+    push_usize(out, int_part);
+    if frac == 0 {
+        return;
+    }
+    out.push('.');
+    let mut div = 1_000u32;
+    while frac > 0 && div > 0 {
+        let digit = (frac / div) as u8;
+        out.push((b'0' + digit) as char);
+        frac %= div;
+        div /= 10;
+    }
+}
+
+#[cfg(feature = "norm-engine")]
+#[inline]
+const fn span_op_str(op: SpanOp) -> &'static str {
+    match op {
+        SpanOp::Deascii => "Deascii",
+        SpanOp::Elongation => "Elongation",
+        SpanOp::InformalVerb => "InformalVerb",
+        SpanOp::Shorthand => "Shorthand",
+        SpanOp::Typo => "Typo",
+        SpanOp::Split => "Split",
+        SpanOp::Merge => "Merge",
+        SpanOp::ProperCasing => "ProperCasing",
+        SpanOp::Apostrophe => "Apostrophe",
+    }
+}
+
+/// Serializes a [`NormalizedSentence`] into canonical English JSON with UTF-8 byte offsets.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn normalized_sentence_json(sent: &NormalizedSentence) -> String {
+    let mut out = String::with_capacity(sent.text.len() + sent.edits.len().saturating_mul(80) + 24);
+    out.push_str("{\"text\":");
+    escape_json(&mut out, &sent.text);
+    out.push_str(",\"edits\":[");
+    for (idx, edit) in sent.edits.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"sourceStart\":");
+        push_usize(&mut out, edit.source_start);
+        out.push_str(",\"sourceEnd\":");
+        push_usize(&mut out, edit.source_end);
+        out.push_str(",\"source\":");
+        escape_json(&mut out, &edit.source);
+        out.push_str(",\"target\":");
+        escape_json(&mut out, &edit.target);
+        out.push_str(",\"op\":");
+        escape_json(&mut out, span_op_str(edit.op));
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+/// Serializes LM + context-ranked [`SpellSuggestion`] entries into canonical English JSON.
+///
+/// Guarantees valid JSON numbers by clamping non-finite or `-0.0` floats to `0` while preserving
+/// signed finite LM log-scores.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn spell_suggestions_json(suggestions: &[SpellSuggestion]) -> String {
+    let mut out = String::with_capacity(suggestions.len().saturating_mul(56) + 2);
+    out.push('[');
+    for (idx, s) in suggestions.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"word\":");
+        escape_json(&mut out, &s.word);
+        out.push_str(",\"distance\":");
+        push_distance(&mut out, s.distance);
+        out.push_str(",\"score\":");
+        push_signed_f32(&mut out, s.score);
+        out.push('}');
+    }
+    out.push(']');
     out
 }

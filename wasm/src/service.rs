@@ -3,6 +3,8 @@
 //! Owns the global `Analyzer` singleton behind a poison-safe mutex lock helper and implements
 //! every morphological operation exposed through `abi.rs`.
 
+#[cfg(feature = "norm-engine")]
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use kokek::{
@@ -10,10 +12,16 @@ use kokek::{
     OutputFormat, Pos, PronounKind, SpanKind, SuffixSpec, syllabify as core_syllabify,
     syllabify_strict as core_syllabify_strict, tokenize,
 };
+#[cfg(feature = "norm-engine")]
+use kokek_norm::{
+    CircumflexPolicy, DeasciifyOptions, NormalizationModel, NormalizeOptions, Normalizer,
+};
 
 use crate::json;
 
 static ANALYZER: OnceLock<Mutex<Analyzer>> = OnceLock::new();
+#[cfg(feature = "norm-engine")]
+static NORM_MODEL: Mutex<Option<Arc<NormalizationModel>>> = Mutex::new(None);
 
 /// Locks `mutex` without ever panicking on lock poisoning.
 #[inline]
@@ -70,6 +78,55 @@ fn format_kokek_error(err: &KokekError) -> String {
             out.push_str(" bytes exceeds maximum allowed ");
             json::push_usize(&mut out, *max_bytes);
             out.push_str(" bytes");
+        }
+        #[cfg(feature = "norm-engine")]
+        KokekError::InvalidMagic { .. } => {
+            out.push_str("invalid KKN1 binary magic header");
+        }
+        #[cfg(feature = "norm-engine")]
+        KokekError::UnsupportedVersion {
+            format,
+            found,
+            supported,
+        } => {
+            out.push_str("unsupported ");
+            out.push_str(format);
+            out.push_str(" format version ");
+            json::push_usize(&mut out, usize::from(*found));
+            out.push_str(" (supported: ");
+            json::push_usize(&mut out, usize::from(*supported));
+            out.push(')');
+        }
+        #[cfg(feature = "norm-engine")]
+        KokekError::CorruptChecksum { format, .. } => {
+            out.push_str("corrupt ");
+            out.push_str(format);
+            out.push_str(" CRC-32 checksum");
+        }
+        #[cfg(feature = "norm-engine")]
+        KokekError::TruncatedData {
+            format,
+            expected_min,
+            actual,
+        } => {
+            out.push_str("truncated ");
+            out.push_str(format);
+            out.push_str(" data: expected at least ");
+            json::push_usize(&mut out, *expected_min);
+            out.push_str(" bytes, got ");
+            json::push_usize(&mut out, *actual);
+        }
+        #[cfg(feature = "norm-engine")]
+        KokekError::InvalidLayout { format, detail } => {
+            out.push_str("invalid ");
+            out.push_str(format);
+            out.push_str(" layout: ");
+            out.push_str(detail);
+        }
+        #[cfg(feature = "norm-engine")]
+        KokekError::SchemaMismatch { model, .. } => {
+            out.push_str("schema hash mismatch for ");
+            out.push_str(model);
         }
         _ => out.push_str("kokek engine error"),
     }
@@ -470,4 +527,173 @@ pub(crate) fn to_conllu(payload: &str) -> Result<String, String> {
     let mode_analyzer = (mode != a.mode()).then(|| a.with_mode(mode));
     let active = mode_analyzer.as_ref().unwrap_or(&a);
     Ok(active.format_conllu(text, mwt))
+}
+
+#[cfg(feature = "norm-engine")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NormServiceError {
+    NotLoaded,
+    Engine(String),
+}
+
+#[cfg(feature = "norm-engine")]
+const NORM_DEASC_KNOWN_MASK: u32 = 0x000F;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_DISABLE_FOREIGN: u32 = 1 << 2;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_KNOWN_WORDS_ONLY: u32 = 1 << 3;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_DISABLE_CASING: u32 = 1 << 3;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_DISABLE_APOSTROPHE: u32 = 1 << 4;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_DISABLE_SPLIT_MERGE: u32 = 1 << 5;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_DISABLE_INFORMAL: u32 = 1 << 6;
+#[cfg(feature = "norm-engine")]
+const NORM_FLAG_DISABLE_TYPOS: u32 = 1 << 7;
+#[cfg(feature = "norm-engine")]
+pub(crate) const NORM_FLAG_DETAILED_JSON: u32 = 1 << 8;
+#[cfg(feature = "norm-engine")]
+const NORM_NORMALIZE_KNOWN_MASK: u32 = 0x01FF;
+
+#[cfg(feature = "norm-engine")]
+fn decode_circumflex_policy(bits: u32) -> Result<CircumflexPolicy, String> {
+    match bits & 0x03 {
+        0 => Ok(CircumflexPolicy::Preserve),
+        1 => Ok(CircumflexPolicy::Restore),
+        2 => Ok(CircumflexPolicy::Strip),
+        _ => Err(
+            "invalid circumflex policy bits (expected 0=preserve, 1=restore, 2=strip)".to_string(),
+        ),
+    }
+}
+
+#[cfg(feature = "norm-engine")]
+fn parse_deasciify_flags(flags: u32) -> Result<DeasciifyOptions, String> {
+    if (flags & !NORM_DEASC_KNOWN_MASK) != 0 {
+        return Err("unknown deasciify flags bits".to_string());
+    }
+    Ok(DeasciifyOptions {
+        circumflex: decode_circumflex_policy(flags)?,
+        preserve_foreign: (flags & NORM_FLAG_DISABLE_FOREIGN) == 0,
+        known_words_only: (flags & NORM_FLAG_KNOWN_WORDS_ONLY) != 0,
+    })
+}
+
+#[cfg(feature = "norm-engine")]
+fn parse_normalize_flags(flags: u32) -> Result<(NormalizeOptions, bool), String> {
+    if (flags & !NORM_NORMALIZE_KNOWN_MASK) != 0 {
+        return Err("unknown normalize flags bits".to_string());
+    }
+    let opts = NormalizeOptions {
+        circumflex: decode_circumflex_policy(flags)?,
+        preserve_foreign: (flags & NORM_FLAG_DISABLE_FOREIGN) == 0,
+        restore_casing: (flags & NORM_FLAG_DISABLE_CASING) == 0,
+        restore_apostrophe: (flags & NORM_FLAG_DISABLE_APOSTROPHE) == 0,
+        split_and_merge: (flags & NORM_FLAG_DISABLE_SPLIT_MERGE) == 0,
+        expand_informal: (flags & NORM_FLAG_DISABLE_INFORMAL) == 0,
+        fix_typos: (flags & NORM_FLAG_DISABLE_TYPOS) == 0,
+    };
+    Ok((opts, (flags & NORM_FLAG_DETAILED_JSON) != 0))
+}
+
+#[cfg(feature = "norm-engine")]
+fn loaded_norm_model() -> Result<Arc<NormalizationModel>, NormServiceError> {
+    lock_unpoisoned(&NORM_MODEL)
+        .as_ref()
+        .map(Arc::clone)
+        .ok_or(NormServiceError::NotLoaded)
+}
+
+/// Validates and installs an owned `KKN1` image without clobbering any previously loaded model on
+/// validation failure.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_load_owned(bytes: Vec<u8>) -> Result<(), String> {
+    let model = NormalizationModel::from_vec(bytes).map_err(|err| format_kokek_error(&err))?;
+    let mut slot = lock_unpoisoned(&NORM_MODEL);
+    *slot = Some(Arc::new(model));
+    Ok(())
+}
+
+/// Drops the currently loaded `NormalizationModel` (if any).
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_unload() {
+    *lock_unpoisoned(&NORM_MODEL) = None;
+}
+
+/// Returns `true` when a validated `NormalizationModel` is currently loaded.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_is_loaded() -> bool {
+    lock_unpoisoned(&NORM_MODEL).is_some()
+}
+
+/// Runs contextual Turkish deasciification over `text` using the lazily loaded `KKN1` model.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_deasciify(text: &str, flags: u32) -> Result<String, NormServiceError> {
+    let model = loaded_norm_model()?;
+    let opts = parse_deasciify_flags(flags).map_err(NormServiceError::Engine)?;
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    let a = lock_unpoisoned(analyzer());
+    Ok(Normalizer::with_model(&a, model).deasciify_with(text, opts))
+}
+
+/// Runs Semi-Markov sentence normalization over `text`, returning either plain UTF-8 or canonical
+/// JSON `{ "text": "...", "edits": [...] }` when `NORM_FLAG_DETAILED_JSON` is set.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_normalize(text: &str, flags: u32) -> Result<String, NormServiceError> {
+    let model = loaded_norm_model()?;
+    let (opts, detailed) = parse_normalize_flags(flags).map_err(NormServiceError::Engine)?;
+    if text.is_empty() {
+        return Ok(if detailed {
+            "{\"text\":\"\",\"edits\":[]}".to_string()
+        } else {
+            String::new()
+        });
+    }
+    let a = lock_unpoisoned(analyzer());
+    let norm = Normalizer::with_model(&a, model);
+    if detailed {
+        Ok(json::normalized_sentence_json(
+            &norm.normalize_detailed(text, opts),
+        ))
+    } else {
+        Ok(norm.normalize_with(text, opts))
+    }
+}
+
+/// Checks whether `word` is orthographically valid using the lazily loaded `KKN1` model.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_check_spelling(word: &str) -> Result<bool, NormServiceError> {
+    let model = loaded_norm_model()?;
+    let trimmed = word.trim();
+    if trimmed.is_empty() || trimmed != word {
+        return Ok(false);
+    }
+    let a = lock_unpoisoned(analyzer());
+    Ok(Normalizer::with_model(&a, model).check_spelling(word))
+}
+
+/// Returns LM + context-ranked spelling suggestions as canonical JSON `SpellSuggestion[]` for a
+/// NUL-delimited UTF-8 word slice `payload`, targeting `words[index]`.
+#[cfg(feature = "norm-engine")]
+pub(crate) fn norm_spell_suggest_context(
+    payload: &str,
+    index: usize,
+    max_results: usize,
+) -> Result<String, NormServiceError> {
+    let model = loaded_norm_model()?;
+    if max_results == 0 || payload.is_empty() {
+        return Ok("[]".to_string());
+    }
+    let words: Vec<&str> = payload.split('\0').collect();
+    if words.get(index).is_none_or(|w| w.trim().is_empty()) {
+        return Ok("[]".to_string());
+    }
+    let a = lock_unpoisoned(analyzer());
+    let suggestions =
+        Normalizer::with_model(&a, model).suggest_in_context(&words, index, max_results);
+    Ok(json::spell_suggestions_json(&suggestions))
 }

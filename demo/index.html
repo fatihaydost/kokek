@@ -301,83 +301,222 @@
         </div>
 
         <div id="morfoloji-tezgahi" data-ui data-reveal>
-          <div class="tezgah-etiket-satir">
-            <label class="tezgah-etiket" for="girdi">Çözümlenecek cümle veya paragraf</label>
-            <div class="tezgah-telemetri-grup">
-              <span id="sozluk-toplam-kok">66.770 kök</span>
-              <span id="tezgah-sure">Hazır</span>
-            </div>
-          </div>
-
-          <div id="ornekler" role="group" aria-label="Örnek Türkçe cümleler"></div>
-
-          <textarea id="girdi" rows="3" spellcheck="false" autocomplete="off">Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.</textarea>
-
-          <div class="tezgah-kontroller">
-            <span id="metin-ozet">Hazırlanıyor…</span>
-            <button type="button" role="switch" aria-checked="false" id="esnek-anahtar">
-              Klavye / ASCII Hoşgörüsü (esnek)
+          <div id="tezgah-sekmeleri" class="tezgah-sekmeleri" role="tablist" aria-label="Tezgâh çalışma sekmeleri">
+            <button
+              type="button"
+              role="tab"
+              class="tezgah-sekme aktif"
+              id="tezgah-sekme-morfoloji"
+              data-sekme="morfoloji"
+              aria-controls="tezgah-panel-morfoloji"
+              aria-selected="true"
+              tabindex="0"
+            >
+              <span>Morfoloji</span>
             </button>
-            <button type="button" id="temizle-dugme">Metni temizle</button>
+            <button
+              type="button"
+              role="tab"
+              class="tezgah-sekme"
+              id="tezgah-sekme-norm"
+              data-sekme="norm"
+              aria-controls="tezgah-panel-norm"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              <span>Normalleştirme</span>
+              <span class="sekme-ipucu">tembel · KKN1</span>
+            </button>
           </div>
 
-          <details id="ozel-sozluk-bolumu">
-            <summary>
-              <span>Özel Sözlük (.dict)</span>
-              <span id="ozel-sozluk-durum">hazırlanıyor…</span>
-            </summary>
-            <div class="sozluk-govde">
-              <textarea id="ozel-sozluk-girdi" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Docker [P:Prop]
+          <div
+            role="tabpanel"
+            id="tezgah-panel-morfoloji"
+            class="tezgah-panel"
+            data-panel="morfoloji"
+            aria-labelledby="tezgah-sekme-morfoloji"
+            data-aktif="true"
+          >
+            <div class="tezgah-etiket-satir">
+              <label class="tezgah-etiket" for="girdi">Çözümlenecek cümle veya paragraf</label>
+              <div class="tezgah-telemetri-grup">
+                <span id="sozluk-toplam-kok">66.770 kök</span>
+                <span id="tezgah-sure">Hazır</span>
+              </div>
+            </div>
+
+            <div id="ornekler" role="group" aria-label="Örnek Türkçe cümleler"></div>
+
+            <textarea id="girdi" rows="3" spellcheck="false" autocomplete="off">Doğadan ilham alan bakanlık, 1923'te kurulan Cumhuriyet'in 100. yılını kutladı.</textarea>
+
+            <div class="tezgah-kontroller">
+              <span id="metin-ozet">Hazırlanıyor…</span>
+              <button type="button" role="switch" aria-checked="false" id="esnek-anahtar">
+                Klavye / ASCII Hoşgörüsü (esnek)
+              </button>
+              <button type="button" id="temizle-dugme">Metni temizle</button>
+            </div>
+
+            <details id="ozel-sozluk-bolumu">
+              <summary>
+                <span>Özel Sözlük (.dict)</span>
+                <span id="ozel-sozluk-durum">hazırlanıyor…</span>
+              </summary>
+              <div class="sozluk-govde">
+                <textarea id="ozel-sozluk-girdi" rows="3" spellcheck="false" autocomplete="off" aria-label="Özel sözlük satırları">Docker [P:Prop]
 Togg [P:Prop]
 Labra [P:Prop]</textarea>
-              <div class="sozluk-eylemler">
-                <button type="button" id="sozluk-uygula">Sözlüğü Güncelle</button>
-                <button type="button" id="sozluk-sifirla">Temizle</button>
+                <div class="sozluk-eylemler">
+                  <button type="button" id="sozluk-uygula">Sözlüğü Güncelle</button>
+                  <button type="button" id="sozluk-sifirla">Temizle</button>
+                </div>
               </div>
-            </div>
-          </details>
+            </details>
 
-          <div class="indeks-karsilastirma">
-            <div class="indeks-ust-satir">
-              <span id="filtre-durum">Terime tıklayarak eşleşen kelimeleri vurgulayın</span>
-              <div class="kip-secici" id="tezgah-indeks-secici" role="group" aria-label="Dizin terimi birimi">
-                <button type="button" class="kip-dugme aktif" data-indeks-birimi="kok" aria-pressed="true">Derin Kök (kok)</button>
-                <button type="button" class="kip-dugme" data-indeks-birimi="govde" aria-pressed="false">Yapım-Koruyan Gövde (govde)</button>
+            <div class="indeks-karsilastirma">
+              <div class="indeks-ust-satir">
+                <span id="filtre-durum">Terime tıklayarak eşleşen kelimeleri vurgulayın</span>
+                <div class="kip-secici" id="tezgah-indeks-secici" role="group" aria-label="Dizin terimi birimi">
+                  <button type="button" class="kip-dugme aktif" data-indeks-birimi="kok" aria-pressed="true">Derin Kök (kok)</button>
+                  <button type="button" class="kip-dugme" data-indeks-birimi="govde" aria-pressed="false">Yapım-Koruyan Gövde (govde)</button>
+                </div>
+              </div>
+              <div class="indeks-kolon">
+                <div class="indeks-kolon-baslik">
+                  <span id="secimli-baslik">Seçimli Kökler</span>
+                  <span id="secimli-sayac">0 tekil kök</span>
+                </div>
+                <div id="secimli-terimler"></div>
+              </div>
+              <div class="indeks-kolon">
+                <div class="indeks-kolon-baslik">
+                  <span id="coklu-baslik">Çoklu Kök Ek Adayları</span>
+                  <span id="coklu-sayac">ek aday yok</span>
+                </div>
+                <div id="coklu-terimler"></div>
               </div>
             </div>
-            <div class="indeks-kolon">
-              <div class="indeks-kolon-baslik">
-                <span id="secimli-baslik">Seçimli Kökler</span>
-                <span id="secimli-sayac">0 tekil kök</span>
+
+            <div class="tezgah-calisma-alani">
+              <div id="cumle-listesi" aria-live="polite">
+                <div class="bos-durum">WASM morfoloji motoru yükleniyor…</div>
               </div>
-              <div id="secimli-terimler"></div>
-            </div>
-            <div class="indeks-kolon">
-              <div class="indeks-kolon-baslik">
-                <span id="coklu-baslik">Çoklu Kök Ek Adayları</span>
-                <span id="coklu-sayac">ek aday yok</span>
-              </div>
-              <div id="coklu-terimler"></div>
+
+              <aside id="inceleme-paneli" aria-labelledby="panel-kelime">
+                <div class="panel-ust">
+                  <div>
+                    <strong id="panel-kelime" class="panel-kelime-baslik">Doğadan</strong>
+                    <div id="panel-konum">Bir parçaya tıklayın</div>
+                  </div>
+                  <button type="button" id="panel-kapat">Kapat</button>
+                </div>
+                <div id="panel-icerik">
+                  <p class="panel-not">Kelime taşlarından birini seçerek tüm morfolojik okumaları inceleyin.</p>
+                </div>
+              </aside>
             </div>
           </div>
 
-          <div class="tezgah-calisma-alani">
-            <div id="cumle-listesi" aria-live="polite">
-              <div class="bos-durum">WASM morfoloji motoru yükleniyor…</div>
+          <div
+            role="tabpanel"
+            id="tezgah-panel-norm"
+            class="tezgah-panel"
+            data-panel="norm"
+            aria-labelledby="tezgah-sekme-norm"
+            data-aktif="false"
+            hidden
+          >
+            <div class="tezgah-etiket-satir">
+              <label class="tezgah-etiket" for="norm-girdi">Gürültülü veya Türkçe karaktersiz metin</label>
+              <div class="tezgah-telemetri-grup">
+                <span id="norm-model-durum">Model bekleniyor (./norm.kkn1)</span>
+                <span id="norm-sure">Hazır</span>
+              </div>
             </div>
 
-            <aside id="inceleme-paneli" aria-labelledby="panel-kelime">
-              <div class="panel-ust">
-                <div>
-                  <strong id="panel-kelime" class="panel-kelime-baslik">Doğadan</strong>
-                  <div id="panel-konum">Bir parçaya tıklayın</div>
+            <div id="norm-yukleme-kutu" class="norm-yukleme-kutu" hidden>
+              <div class="norm-yukleme-ust">
+                <span id="norm-yukleme-metin">./norm.kkn1 modeli ilk açılışta indiriliyor…</span>
+                <button type="button" id="norm-tekrar-dene" hidden>Tekrar dene</button>
+              </div>
+              <div
+                id="norm-ilerleme-cubuk"
+                class="norm-ilerleme-iz"
+                role="progressbar"
+                aria-label="Normalleştirme modeli indirme ilerlemesi"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+              >
+                <div id="norm-ilerleme-dolgu" class="norm-ilerleme-dolgu"></div>
+              </div>
+            </div>
+
+            <div class="norm-kip-satir">
+              <div class="kip-secici" id="norm-kip-secici" role="group" aria-label="Normalleştirme çalışma kipi">
+                <button type="button" class="kip-dugme aktif" data-norm-kip="normalize" aria-pressed="true">Tam Normalleştirme</button>
+                <button type="button" class="kip-dugme" data-norm-kip="deasciify" aria-pressed="false">Deasciifier</button>
+                <button type="button" class="kip-dugme" data-norm-kip="spell" aria-pressed="false">Bağlamsal Yazım</button>
+              </div>
+              <label class="norm-sapka-alan" id="norm-sapka-kutu">
+                <span>Şapka</span>
+                <select id="norm-sapka" aria-label="Şapka politikası">
+                  <option value="preserve" selected>Koru</option>
+                  <option value="restore">Onar</option>
+                  <option value="strip">Kaldır</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="norm-ornekler" role="group" aria-label="Hazır gürültülü Türkçe örnekler"></div>
+
+            <textarea id="norm-girdi" rows="3" spellcheck="false" autocomplete="off">iyi aksamlar ismail bugun umraniyede cok guzel kahve ictim ama yarin geliyom tabiki :)</textarea>
+
+            <div class="tezgah-kontroller">
+              <span id="norm-ozet">Sekme açıldığında ./norm.kkn1 tembel olarak indirilir.</span>
+              <button type="button" id="norm-tezgaha-aktar">Morfolojide incele →</button>
+              <button type="button" id="norm-temizle">Temizle</button>
+            </div>
+
+            <div id="norm-metin-gorunumu" class="norm-cikti-izgara" aria-live="polite">
+              <div class="norm-sonuc-kutu">
+                <div class="norm-sonuc-baslik">
+                  <span id="norm-sonuc-etiket">Normalleştirilmiş metin</span>
+                  <span id="norm-degisim-sayac" class="norm-sayac">Hazır</span>
                 </div>
-                <button type="button" id="panel-kapat">Kapat</button>
+                <p id="norm-sonuc-metin" class="norm-sonuc-metin">Normalleştirme sekmesi açıldığında ./norm.kkn1 indirilir ve çıktı burada görünür.</p>
               </div>
-              <div id="panel-icerik">
-                <p class="panel-not">Kelime taşlarından birini seçerek tüm morfolojik okumaları inceleyin.</p>
+
+              <div class="norm-fark-kutu">
+                <div class="norm-sonuc-baslik">
+                  <span id="norm-fark-etiket">Aralık düzenlemeleri (SpanEdit)</span>
+                  <span class="norm-sayac">kaynak → hedef</span>
+                </div>
+                <div id="norm-fark-listesi" class="norm-fark-listesi">
+                  <span class="terim-bos">Henüz düzenleme yok.</span>
+                </div>
               </div>
-            </aside>
+            </div>
+
+            <div id="norm-yazim-gorunumu" class="norm-cikti-izgara" aria-live="polite" hidden>
+              <div class="norm-sonuc-kutu">
+                <div class="norm-sonuc-baslik">
+                  <span>Sözcük yazım denetimi (checkSpelling)</span>
+                  <span id="norm-yazim-ozet" class="norm-sayac">Öneri için bir sözcüğe tıklayın</span>
+                </div>
+                <div id="norm-yazim-taslari" class="parca-akisi"></div>
+              </div>
+
+              <div class="norm-fark-kutu">
+                <div class="norm-sonuc-baslik">
+                  <span id="norm-oneri-baslik">Bağlamsal yazım önerileri (suggestInContext)</span>
+                  <span class="norm-sayac">mesafe · LM puanı</span>
+                </div>
+                <div id="norm-oneri-listesi" class="norm-oneri-listesi">
+                  <span class="terim-bos">Bir sözcük seçildiğinde bağlamsal öneriler listelenir.</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
