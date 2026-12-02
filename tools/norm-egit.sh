@@ -9,10 +9,11 @@
 # ve SHA-256 bütünlüğünü doğrular.
 #
 # Kullanım (depo kökünden):
-#   ./tools/norm-egit.sh                   # Tam eğitim + derleme + 2-koşum bit-özdeşlik + doğrulama
-#   ./tools/norm-egit.sh --compile-only    # Mevcut norm_model.raw üzerinden yalnız derleme + doğrulama
-#   ./tools/norm-egit.sh --verify-only     # Hiçbir dosya yazmadan NORM.sha256, boyut ve verify-norm
-#   ./tools/norm-egit.sh --check-path <p>  # Anti-sızıntı kalkanını tek bir yol/dosyada sına
+#   ./tools/norm-egit.sh                           # Tam eğitim + derleme + 2-koşum bit-özdeşlik + doğrulama
+#   ./tools/norm-egit.sh --compile-only            # Mevcut norm_model.raw üzerinden yalnız derleme + doğrulama
+#   ./tools/norm-egit.sh --verify-only             # Hiçbir dosya yazmadan NORM.sha256, boyut ve verify-norm
+#   ./tools/norm-egit.sh --check-train-determinism # Sıfırdan 2 bağımsız eğitim koşumunun bit-özdeşliğini doğrula
+#   ./tools/norm-egit.sh --check-path <p>          # Anti-sızıntı kalkanını tek bir yol/dosyada sına
 #
 # Ortam değişkenleri:
 #   FINEWEB_DIR  (varsayılan: ~/.cache/kokek-deney/fineweb2-tr)
@@ -40,11 +41,12 @@ CHECK_PATH=""
 
 usage() {
   cat >&2 <<'EOF'
-Kullanım: ./tools/norm-egit.sh [--compile-only | --verify-only | --check-path <yol> | -h | --help]
-  (bayraksız)          : Sabit tarifle FineWeb-2 eğitimi + KKN1 derleme + determinizm + doğrulama
-  --compile-only       : $WORK_DIR/norm_model.raw üzerinden deterministik KKN1 derleme + doğrulama
-  --verify-only        : Salt-okuma doğrulama (NORM.sha256, ham/gzip boyut bütçesi, verify-norm)
-  --check-path <yol>   : Anti-sızıntı kalkanını tek bir yol/dosya üzerinde sınar
+Kullanım: ./tools/norm-egit.sh [--compile-only | --verify-only | --check-train-determinism | --check-path <yol> | -h | --help]
+  (bayraksız)               : Sabit tarifle FineWeb-2 eğitimi + KKN1 derleme + determinizm + doğrulama
+  --compile-only            : $WORK_DIR/norm_model.raw üzerinden deterministik KKN1 derleme + doğrulama
+  --verify-only             : Salt-okuma doğrulama (NORM.sha256, ham/gzip boyut bütçesi, verify-norm)
+  --check-train-determinism : Sıfırdan 20.000 satır üzerinde 2 taze uçtan uca eğitim koşup bit-özdeşlik doğrular
+  --check-path <yol>        : Anti-sızıntı kalkanını tek bir yol/dosya üzerinde sınar
 EOF
 }
 
@@ -52,17 +54,24 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --compile-only)
       if [ "$MODE" != "full" ]; then
-        echo "HATA: --compile-only ve --verify-only birlikte kullanılamaz." >&2
+        echo "HATA: --compile-only, --verify-only ve --check-train-determinism birlikte kullanılamaz." >&2
         exit 2
       fi
       MODE="compile"
       ;;
     --verify-only)
       if [ "$MODE" != "full" ]; then
-        echo "HATA: --compile-only ve --verify-only birlikte kullanılamaz." >&2
+        echo "HATA: --compile-only, --verify-only ve --check-train-determinism birlikte kullanılamaz." >&2
         exit 2
       fi
       MODE="verify"
+      ;;
+    --check-train-determinism)
+      if [ "$MODE" != "full" ]; then
+        echo "HATA: --compile-only, --verify-only ve --check-train-determinism birlikte kullanılamaz." >&2
+        exit 2
+      fi
+      MODE="determinism"
       ;;
     --check-path)
       shift
@@ -175,8 +184,53 @@ if [ -n "$TRMOR_PATH" ]; then
   guard_no_leakage_path "$TRMOR_PATH"
 fi
 
-cargo build --release -p kokek-train --features train --bin egit_norm
+cargo build --release -p kokek-train --features train-offline --bin egit_norm
 cargo build --release -p kokek-compiler
+
+if [ "$MODE" = "determinism" ]; then
+  TRAIN_FILE="$FINEWEB_DIR/train.txt"
+  [ -f "$TRAIN_FILE" ] || {
+    echo "HATA: eksik FineWeb-2 eğitim derlemi: $TRAIN_FILE (önce ./tools/norm-veri-indir.sh)" >&2
+    exit 1
+  }
+  guard_no_leakage_path "$TRAIN_FILE"
+
+  DET_BASE="$(mktemp -d "${TMPDIR:-/tmp}/kokek-norm-det.XXXXXX")"
+  trap 'rm -rf "$DET_BASE"' EXIT
+  guard_outside_repo "$DET_BASE"
+
+  DET_RUN1="$DET_BASE/run1"
+  DET_RUN2="$DET_BASE/run2"
+  mkdir -p "$DET_RUN1" "$DET_RUN2"
+
+  echo "== Uçtan uca 2-koşum eğitim determinizmi (--max-train-lines 20000, iki taze work-dir)" >&2
+  DET_COMMON=(
+    --train "$TRAIN_FILE"
+    --max-train-lines 20000
+    --s2-words 20000
+    --s2-epochs 3
+    --s4-sents 5000
+    --s4-epochs 2
+    --s7-sents 3000
+    --s7-epochs 2
+  )
+  target/release/egit_norm "${DET_COMMON[@]}" \
+    --work-dir "$DET_RUN1/work" \
+    --output "$DET_RUN1/norm.kkn1"
+  target/release/egit_norm "${DET_COMMON[@]}" \
+    --work-dir "$DET_RUN2/work" \
+    --output "$DET_RUN2/norm.kkn1"
+
+  sha1="$(sha256sum "$DET_RUN1/norm.kkn1" | awk '{print $1}')"
+  sha2="$(sha256sum "$DET_RUN2/norm.kkn1" | awk '{print $1}')"
+  if [ "$sha1" != "$sha2" ]; then
+    echo "HATA: uçtan uca eğitim determinizmi bozuldu! run1=$sha1 run2=$sha2" >&2
+    exit 1
+  fi
+  target/release/kokek-compiler verify-norm --input "$DET_RUN1/norm.kkn1"
+  echo "END-TO-END TRAIN DETERMINISM OK: $sha1" >&2
+  exit 0
+fi
 
 TMP_CHECK="$(mktemp)"
 trap 'rm -f "$TMP_CHECK"' EXIT

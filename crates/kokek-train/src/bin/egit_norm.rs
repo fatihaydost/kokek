@@ -67,14 +67,14 @@ const DEFAULT_BI_MISSING_PENALTY: f32 = -1.25;
 
 /// Default warm-start dense weights matching `kokek_norm::deasciify::DEFAULT_DEASC_DENSE`.
 const INIT_DEASC_DENSE: [f32; DEASC_DENSE_DIM] = [
-    3.5, 1.2, 1.0, 0.25, 0.25, 0.15, 2.5, 0.85, 0.55, -0.15, 2.8, 0.6, 0.8, 1.1, 0.35, 0.15, 1.0,
-    -0.35, -0.25, 0.35,
+    3.5, 1.2, 1.0, 0.25, 0.25, 0.15, 2.5, 0.75, 0.45, -0.12, 2.4, 0.6, 0.7, 1.1, 0.35, 0.18, 1.0,
+    -0.35, -0.25, 0.35, 0.65, 1.35, 1.80,
 ];
 
-/// Default warm-start dense weights matching `kokek_norm::span_norm::DEFAULT_NORM_DENSE`.
+/// Default warm-start dense weights for `S7` span-lattice normalizer (`NORM_DENSE_DIM = 28`).
 const INIT_NORM_DENSE: [f32; NORM_DENSE_DIM] = [
-    3.20, 1.10, 0.90, 0.25, 0.25, 0.75, 0.20, 1.40, 0.45, 2.80, 0.90, 0.80, 1.85, 2.40, 0.65,
-    -0.22, 3.30, 1.80, 3.40, -0.55, -4.50, -0.80, 0.35, 0.85,
+    3.00, 1.00, 0.85, 0.25, 0.25, 0.75, 0.25, 1.10, 0.35, 1.75, 0.70, 0.50, 1.50, 1.80, 0.65,
+    -0.25, 1.40, 1.20, 1.10, -0.55, -4.20, -0.75, 0.35, 0.75, 0.90, 1.40, 1.50, -0.06,
 ];
 
 /// High-frequency Turkish function/stop words tagged `CasingRole::FLAG_STOPWORD`.
@@ -2000,7 +2000,9 @@ const SEED_BRANDS: &[(&str, &str)] = &[
     ("whatsapp", "WhatsApp"),
     ("wordpress", "WordPress"),
     ("youtube", "YouTube"),
-    // Safe Turkish & international ALL-CAPS acronyms (zero common-POS collision)
+    // Safe Turkish & international ALL-CAPS acronyms (curated; never includes `"yok"` ASCII key)
+    ("ab", "AB"),
+    ("abb", "ABB"),
     ("abd", "ABD"),
     ("afad", "AFAD"),
     ("akp", "AKP"),
@@ -2008,16 +2010,19 @@ const SEED_BRANDS: &[(&str, &str)] = &[
     ("atm", "ATM"),
     ("bddk", "BDDK"),
     ("bjk", "BJK"),
+    ("bm", "BM"),
     ("bmw", "BMW"),
     ("chp", "CHP"),
     ("cpu", "CPU"),
     ("css", "CSS"),
     ("dvd", "DVD"),
     ("eur", "EUR"),
+    ("fb", "FB"),
     ("fifa", "FIFA"),
     ("gdp", "GDP"),
     ("gps", "GPS"),
     ("gpu", "GPU"),
+    ("gs", "GS"),
     ("hdmi", "HDMI"),
     ("hdp", "HDP"),
     ("html", "HTML"),
@@ -2034,6 +2039,7 @@ const SEED_BRANDS: &[(&str, &str)] = &[
     ("kyk", "KYK"),
     ("meb", "MEB"),
     ("mhp", "MHP"),
+    ("mit", "MİT"),
     ("mtv", "MTV"),
     ("nasa", "NASA"),
     ("nato", "NATO"),
@@ -2058,6 +2064,7 @@ const SEED_BRANDS: &[(&str, &str)] = &[
     ("tff", "TFF"),
     ("thy", "THY"),
     ("trt", "TRT"),
+    ("ts", "TS"),
     ("tsk", "TSK"),
     ("tubitak", "TÜBİTAK"),
     ("tübitak", "TÜBİTAK"),
@@ -2072,6 +2079,7 @@ const SEED_BRANDS: &[(&str, &str)] = &[
     ("vkn", "VKN"),
     ("who", "WHO"),
     ("yks", "YKS"),
+    ("yök", "YÖK"),
 ];
 
 /// TDK canonical separate-written Turkish expressions for `S6` splits.
@@ -3366,6 +3374,29 @@ fn generate_aligned_synthetic_example(
         let mut noisy_w = gold_w.clone();
         let mut word_mutated = false;
 
+        // If this token is an unprotected ASCII clean OOV word (foreign/loanword/proper/neologism
+        // not analyzed under Strict Turkish and not a mixed-case brand), leave it untouched as an
+        // identity-gold example so S7 calibrates its OOV identity boundary cleanly!
+        let is_unprotected_clean_oov = !is_mixed_brand
+            && !has_turkish_diacritic(&gold_w)
+            && analyzer.is_some_and(|az| {
+                az.analyze_with_mode(&gold_w, AnalysisMode::Strict)
+                    .iter()
+                    .all(|a| az.is_vulgar_analysis(a))
+            });
+        if is_unprotected_clean_oov {
+            let idx = noisy_tokens.len();
+            noisy_tokens.push(gold_w.clone());
+            spans.push(AlignedSpan {
+                src_start: idx,
+                src_end: idx + 1,
+                gold_target: gold_w,
+            });
+            i += 1;
+            word_pos += 1;
+            continue;
+        }
+
         // Channel 7: Proper-noun lowercasing & apostrophe drop (including BOS bare proper nouns).
         if do_proper
             && (has_apos_proper || is_non_bos_title_proper || is_bos_bare_proper || is_mixed_brand)
@@ -3552,8 +3583,8 @@ impl Default for TrainConfig {
             s2_epochs: 7,
             s4_sents: 280_000,
             s4_epochs: 4,
-            s7_sents: 180_000,
-            s7_epochs: 3,
+            s7_sents: 200_000,
+            s7_epochs: 4,
             mira_c_s4: 0.06,
             mira_c_s7: 0.06,
             dev_sents: 3_000,
@@ -3812,6 +3843,105 @@ struct Stage1Result {
     word_counts: Vec<(String, u64)>,
 }
 
+/// Decides whether token `w` (observed `acc_total` times in FineWeb-2) should be purged as web
+/// noise from `S0`, `S1`, and `S5`.
+///
+/// Order of checks (critical to purge `Strict`-parseable web-noise leaks):
+/// 1. Never purge curated/mined `S3` foreign-keep words or canonical brands/acronyms.
+/// 2. Purge `SEED_TDK_SPLITS` keys (`herşey`, `birşey`, `tabiki`, ...) **BEFORE** checking
+///    `has_common_pos_strict`.
+/// 3. For non-`Strict` OOV words: purge non-soft `informal_rewrites` and ASCII-ambiguous tokens
+///    whose `Flexible` Turkish diacritic twin is `>= 5x` more frequent.
+/// 4. For `Strict`-parseable ASCII-ambiguous words (`len >= 3`, not verified proper nouns): purge
+///    web-noise decoys (`simdi` vs `şimdi`, `aksam` vs `akşam`, `baska` vs `başka`, `kitabi` vs
+///    `kitabı`) whose non-circumflex `Flexible` Turkish diacritic twin is `>= 30x` more frequent,
+///    leaving genuine Turkish homographs (`kar`/`kâr`, `yas`/`yaş`, `tas`/`taş`, `tur`/`tür`,
+///    `es`/`eş`) completely intact.
+fn should_purge_web_noise_token(
+    analyzer: &Analyzer,
+    w: &str,
+    acc_total: u64,
+    is_foreign: bool,
+    is_brand: bool,
+    seed_split_keys: &HashSet<&str>,
+    word_count_lookup: &HashMap<String, u64>,
+) -> bool {
+    if acc_total < 2 || is_foreign || is_brand {
+        return false;
+    }
+    if seed_split_keys.contains(w) {
+        return true;
+    }
+    let is_verified_proper = has_verified_proper_strict(analyzer, w);
+    let is_strict = has_common_pos_strict(analyzer, w) || is_verified_proper;
+
+    if !is_strict {
+        if analyzer
+            .informal_rewrites(w)
+            .iter()
+            .any(|r| !r.soft_homograph)
+        {
+            return true;
+        }
+        if w.chars().any(is_ascii_ambiguous_char) {
+            let flex = analyzer.analyze_with_mode(w, AnalysisMode::Flexible);
+            let has_5x_diac_twin = flex.iter().any(|a| {
+                if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
+                    return false;
+                }
+                let ok_pos = a.pos != Pos::ProperNoun
+                    || analyzer
+                        .proper_headword(&a.root)
+                        .is_some_and(|h| h.verified);
+                if !ok_pos {
+                    return false;
+                }
+                let r = kucult(&analyzer.render_analysis_surface(w, a));
+                r != *w
+                    && word_count_lookup
+                        .get(&r)
+                        .copied()
+                        .is_some_and(|rc| rc >= acc_total.saturating_mul(5))
+            });
+            if has_5x_diac_twin {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Strict-parseable ASCII-ambiguous web-noise decoys (`simdi`, `aksam`, `baska`, `kitabi`, ...):
+    // purge only when a non-circumflex Flexible diacritic twin is >= 30x more frequent in S0.
+    if !is_verified_proper && w.chars().count() >= 3 && w.chars().any(is_ascii_ambiguous_char) {
+        let w_no_circ = strip_circumflex(w);
+        let flex = analyzer.analyze_with_mode(w, AnalysisMode::Flexible);
+        let has_30x_diac_twin = flex.iter().any(|a| {
+            if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
+                return false;
+            }
+            let ok_pos = a.pos != Pos::ProperNoun
+                || analyzer
+                    .proper_headword(&a.root)
+                    .is_some_and(|h| h.verified);
+            if !ok_pos {
+                return false;
+            }
+            let r = kucult(&analyzer.render_analysis_surface(w, a));
+            r != *w
+                && strip_circumflex(&r) != w_no_circ
+                && word_count_lookup
+                    .get(&r)
+                    .copied()
+                    .is_some_and(|rc| rc >= acc_total.saturating_mul(30))
+        });
+        if has_30x_diac_twin {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn run_stage1_streaming_stats(
     cfg: &TrainConfig,
     analyzer: &Analyzer,
@@ -4007,11 +4137,11 @@ fn run_stage1_streaming_stats(
     let mut foreign_set: BTreeSet<String> = BTreeSet::new();
     let mut brand_map: BTreeMap<String, String> = BTreeMap::new();
 
+    // Curated canonical brands and acronyms are inserted directly (so `abd`, `ab`, `nato`, `mit`,
+    // `yök`, `gs`, `fb`, `bm`, `ts`, `abb`, etc. are not silently dropped by archaic common-noun
+    // dictionary entries); runtime lowercase common-word guards protect `"mit"` when lowercase.
     for &(k, v) in SEED_BRANDS {
-        let key_lo = k.to_owned();
-        if !has_common_pos_strict(analyzer, &key_lo) {
-            brand_map.insert(key_lo, v.to_owned());
-        }
+        brand_map.insert(k.to_owned(), v.to_owned());
     }
 
     // Ultra-strict corpus-mined ALL-CAPS ASCII acronyms (len 3..=5, upper_ratio >= 0.94, count >= 400,
@@ -4030,7 +4160,7 @@ fn run_stage1_streaming_stats(
     };
 
     for (w, acc) in ranked_uni.iter().take(120_000) {
-        if brand_map.len() >= 180 {
+        if brand_map.len() >= 200 {
             break;
         }
         if acc.total < 400 || !w.is_ascii() || !w.bytes().all(|b| b.is_ascii_lowercase()) {
@@ -4125,59 +4255,29 @@ fn run_stage1_streaming_stats(
         foreign_set.insert(w.clone());
     }
 
-    // Purge non-Strict OOV web noise (ASCII-folded Turkish twins `cok`/`icin`/`degil`/`guzel`,
-    // fused TDK split keys `tabiki`/`herşey`, and colloquial/informal spellings `valla`/`slm`/
-    // `saol`/`herkez`/`yanlız`) from BOTH S0 and S1 bigram vocabulary before Pass 1B!
+    // Purge web noise (fused TDK split keys `herşey`/`tabiki`, non-Strict OOV ASCII-folded twins
+    // `cok`/`icin`/`degil`/`guzel`, informal spellings `valla`/`slm`/`saol`/`herkez`/`yanlız`, AND
+    // Strict-parseable ASCII web-noise decoys `simdi`/`aksam`/`baska`/`kitabi` with >=30x diacritic
+    // twin ratio) from S0, S1, and S5 before Pass 1B!
     let seed_split_keys: HashSet<&str> = SEED_TDK_SPLITS.iter().map(|&(k, _)| k).collect();
     let mut purged_web_noise: HashSet<String> = HashSet::new();
     for (w, acc) in ranked_uni.iter().take(cfg.max_unigrams + 120_000) {
-        if acc.total < 2 || foreign_set.contains(w.as_str()) || brand_map.contains_key(w.as_str()) {
-            continue;
-        }
-        if has_common_pos_strict(analyzer, w) || has_verified_proper_strict(analyzer, w) {
-            continue;
-        }
-        if seed_split_keys.contains(w.as_str()) {
+        if should_purge_web_noise_token(
+            analyzer,
+            w,
+            acc.total,
+            foreign_set.contains(w.as_str()),
+            brand_map.contains_key(w.as_str()),
+            &seed_split_keys,
+            &word_count_lookup,
+        ) {
             purged_web_noise.insert(w.clone());
-            continue;
-        }
-        if analyzer
-            .informal_rewrites(w)
-            .iter()
-            .any(|r| !r.soft_homograph)
-        {
-            purged_web_noise.insert(w.clone());
-            continue;
-        }
-        if w.chars().any(is_ascii_ambiguous_char) {
-            let flex = analyzer.analyze_with_mode(w, AnalysisMode::Flexible);
-            let has_5x_diac_twin = flex.iter().any(|a| {
-                if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
-                    return false;
-                }
-                let ok_pos = a.pos != Pos::ProperNoun
-                    || analyzer
-                        .proper_headword(&a.root)
-                        .is_some_and(|h| h.verified);
-                if !ok_pos {
-                    return false;
-                }
-                let r = kucult(&analyzer.render_analysis_surface(w, a));
-                r != *w
-                    && word_count_lookup
-                        .get(&r)
-                        .copied()
-                        .is_some_and(|rc| rc >= acc.total.saturating_mul(5))
-            });
-            if has_5x_diac_twin {
-                purged_web_noise.insert(w.clone());
-            }
         }
     }
     let purged_count = purged_web_noise.len();
     ranked_uni.retain(|(w, _)| !purged_web_noise.contains(w));
     eprintln!(
-        "[Stage 1A-clean] purged {} polluted OOV web-noise tokens from S0/S1 vocab",
+        "[Stage 1A-clean] purged {} polluted web-noise tokens from S0/S1/S5 vocab",
         purged_count
     );
 
@@ -5077,18 +5177,110 @@ fn collect_path_deasc_features(
     }
 }
 
+#[inline]
+fn has_foreign_ortho_cue_word(lower_ascii: &str) -> bool {
+    if lower_ascii.bytes().any(|b| matches!(b, b'q' | b'w' | b'x')) {
+        return true;
+    }
+    const PATS: &[&str] = &[
+        "sh", "ch", "th", "ph", "ck", "gh", "wh", "qu", "oo", "ee", "tion", "ment", "ness", "ing",
+        "able", "ible", "ious",
+    ];
+    PATS.iter().any(|p| lower_ascii.contains(p))
+}
+
+/// Returns `true` when an unanalyzed (outside `Strict` Turkish and outside `S3`) token is a clean
+/// OOV Turkish/foreign/proper gold word safe to retain in `S4` (`S2` OOV harmony training) and
+/// `S7` (OOV identity-boundary calibration) training sentences.
+fn is_clean_oov_gold_token(
+    analyzer: &Analyzer,
+    model: &NormalizationModel,
+    rw: &str,
+    allow_diac_oov: bool,
+    allow_ascii_oov: bool,
+) -> bool {
+    let char_len = rw.chars().count();
+    if !(3..=24).contains(&char_len) || is_vulgar_only(analyzer, rw) {
+        return false;
+    }
+    let alpha_or_single_apos = if let Some((stem, tail)) = split_apostrophe(rw) {
+        !stem.is_empty()
+            && !tail.is_empty()
+            && stem.chars().all(char::is_alphabetic)
+            && tail.chars().all(char::is_alphabetic)
+    } else {
+        rw.chars().all(char::is_alphabetic)
+    };
+    if !alpha_or_single_apos {
+        return false;
+    }
+
+    // Reject ANY OOV token (both ASCII-folded like `guzel` AND partially-diacriticized typos like
+    // `geçmis`, `olmadıgı`, `boşlugundan`, `tanıgı`, `Bıcaklı`, `çikarmaya`) that has a clean
+    // `Flexible` Turkish morphological parse! Only genuine unparseable OOV words (true Turkish
+    // neologisms/slang for S2 harmony, or foreign/proper loanwords for S7 OOV-identity calibration)
+    // should ever be admitted as clean OOV gold!
+    if rw.chars().any(is_ascii_ambiguous_char) {
+        let flex = analyzer.analyze_with_mode(rw, AnalysisMode::Flexible);
+        let has_clean_flex_parse = flex.iter().any(|a| {
+            if analyzer.is_vulgar_analysis(a) || a.pos == Pos::Abbreviation {
+                return false;
+            }
+            a.pos != Pos::ProperNoun
+                || analyzer
+                    .proper_headword(&a.root)
+                    .is_some_and(|h| h.verified)
+        });
+        if has_clean_flex_parse {
+            return false;
+        }
+    }
+
+    let lo = lm_lower_token(rw);
+    if has_turkish_diacritic(rw) {
+        return allow_diac_oov && rw.chars().all(char::is_alphabetic) && !is_mixed_case(rw);
+    }
+    if !allow_ascii_oov {
+        return false;
+    }
+    // Accept clean TitleCase / apostrophized foreign proper names, short ALL-CAPS acronyms,
+    // foreign-shaped loanwords, or corpus-attested clean ASCII OOV tokens.
+    let is_title_or_apos_proper = is_title_case(rw)
+        || split_apostrophe(rw).is_some_and(|(stem, _)| is_title_case(stem))
+        || (char_len <= 6 && is_all_uppercase(rw) && rw.is_ascii());
+    if is_title_or_apos_proper {
+        return true;
+    }
+    let ascii = ascii_katla(rw);
+    has_foreign_ortho_cue_word(&ascii) || model.unigram(&lo).is_some()
+}
+
 /// Verifies that a candidate clean Turkish training segment has explicit Turkish diacritics AND
 /// that every lexical token is clean `Strict`-valid Turkish (common POS or capitalized proper
-/// noun/brand/foreign-keep), rejecting ASCII-folded web comments, un-apostrophized proper nouns,
-/// uncorrected `S6` split/merge errors, and informal/colloquial typos.
-fn is_clean_turkish_gold_words(
+/// noun/brand/foreign-keep), optionally retaining up to `max_clean_oov` clean unprotected OOV
+/// tokens so `S4` trains `S2` OOV harmony (`w[16]`/`w[17]`) and `S7` calibrates OOV identity vs
+/// 1-edit rewrites without inflating `w[9..11]`.
+fn is_clean_turkish_gold_words_with_oov(
     analyzer: &Analyzer,
     model: &NormalizationModel,
     words: &[&str],
+    max_clean_oov: usize,
+) -> bool {
+    is_clean_turkish_gold_words_with_oov_opts(analyzer, model, words, max_clean_oov, true, true)
+}
+
+fn is_clean_turkish_gold_words_with_oov_opts(
+    analyzer: &Analyzer,
+    model: &NormalizationModel,
+    words: &[&str],
+    max_clean_oov: usize,
+    allow_diac_oov: bool,
+    allow_ascii_oov: bool,
 ) -> bool {
     if words.len() < 3 || !words.iter().any(|w| has_turkish_diacritic(w)) {
         return false;
     }
+    let mut oov_used = 0usize;
     for (wi, &rw) in words.iter().enumerate() {
         let lo = lm_lower_token(rw);
         if model.lookup_split(&lo).is_some() {
@@ -5116,13 +5308,13 @@ fn is_clean_turkish_gold_words(
         let ascii = ascii_katla(rw);
         let is_foreign_or_brand = model.is_foreign_keep(&ascii)
             || model.canonical_brand(&lo).is_some()
-            || model.canonical_brand(&ascii).is_some()
+            || (ascii != lo && model.canonical_brand(&ascii).is_some())
             || split_apostrophe(rw).is_some_and(|(stem, _)| {
                 let st_lo = lm_lower_token(stem);
                 let st_ascii = ascii_katla(stem);
                 model.is_foreign_keep(&st_ascii)
                     || model.canonical_brand(&st_lo).is_some()
-                    || model.canonical_brand(&st_ascii).is_some()
+                    || (st_ascii != st_lo && model.canonical_brand(&st_ascii).is_some())
             });
         if is_foreign_or_brand {
             continue;
@@ -5152,6 +5344,17 @@ fn is_clean_turkish_gold_words(
                 .is_some_and(|h| h.no_quote)
         });
         if !ok_strict {
+            // Only admit genuinely unanalyzed clean OOV tokens (not lowercase ProperNoun failures).
+            let only_failed_casing = strict
+                .iter()
+                .any(|a| !analyzer.is_vulgar_analysis(a) && a.pos == Pos::ProperNoun);
+            if !only_failed_casing
+                && oov_used < max_clean_oov
+                && is_clean_oov_gold_token(analyzer, model, rw, allow_diac_oov, allow_ascii_oov)
+            {
+                oov_used += 1;
+                continue;
+            }
             return false;
         }
     }
@@ -5215,7 +5418,20 @@ fn build_deasc_cache_example(
     let mut segs: Vec<Vec<&str>> = Vec::new();
     line_word_segments(&norm_clean, &mut segs);
     let seg = segs.into_iter().max_by_key(Vec::len)?;
-    if !(3..=24).contains(&seg.len()) || !is_clean_turkish_gold_words(analyzer, model, &seg) {
+    // Admit clean diacritic-bearing Turkish OOVs on all sentences (for positive `S2` OOV harmony
+    // calibration) while sampling unprotected ASCII OOV sentences at 12% so `S2` is NOT drowned by
+    // 95% ASCII foreign-OOV identity examples.
+    let allow_ascii_oov = rng.next_f64() < 0.12;
+    if !(3..=24).contains(&seg.len())
+        || !is_clean_turkish_gold_words_with_oov_opts(
+            analyzer,
+            model,
+            &seg,
+            2,
+            true,
+            allow_ascii_oov,
+        )
+    {
         return None;
     }
 
@@ -5297,7 +5513,7 @@ fn build_deasc_cache_example(
     }
 
     let sent_has_diacritics = noisy_toks.iter().any(|t| has_turkish_diacritic(t));
-    let lower_inputs: Vec<String> = noisy_toks.iter().map(|t| kucult(t)).collect();
+    let lower_inputs: Vec<String> = noisy_toks.iter().map(|t| lm_lower_token(t)).collect();
     Some(CachedDeascSent {
         tokens: noisy_toks,
         lower_inputs,
@@ -5350,16 +5566,30 @@ fn train_s4_deasciifier(
         Ok(())
     })?;
 
+    let s2_oov_sents = cached
+        .iter()
+        .filter(|s| {
+            s.all_cands
+                .iter()
+                .any(|cs| cs.iter().any(|c| c.is_oov_harmony))
+        })
+        .count();
     eprintln!(
-        "[Stage 3 S4] cached {} clean-gold deasc training sentences in {:.2}s",
+        "[Stage 3 S4] cached {} clean-gold deasc training sentences ({} with active S2 OOV candidates) in {:.2}s",
         cached.len(),
+        s2_oov_sents,
         t0.elapsed().as_secs_f64()
     );
 
-    // Joint structured MIRA/averaged perceptron for S4 with proximal L2 anchoring toward
-    // `INIT_DEASC_DENSE`, deterministic `BTreeMap` sparse summation, and in-loop domain sign/floor
-    // invariants so dense & sparse weights remain 100% co-calibrated without collinear drift.
+    // Two-phase co-calibrated structured MIRA/averaged perceptron for S4:
+    // - Epoch 0 (dense-only warmup when `s4_epochs >= 2`): calibrates all 23 dense weights
+    //   (`S0`, `S0(root)`, `S1`, `S2` OOV harmony, `secim.kkm1`, `clean_iv`) without sparse
+    //   starvation, then snapshots `w_dense_warmup` and resets averaging counters.
+    // - Epochs 1..s4_epochs (joint dense + residual sparse): enables sparse updates with gentle
+    //   step (`0.35 * alpha`) and proximal L2 anchoring toward `w_dense_warmup`, enforcing only
+    //   true linguistic sign/range invariants (notably `w[15] >= 0.0`) with zero floor pinning.
     let mut w_dense = INIT_DEASC_DENSE;
+    let mut w_dense_anchor = INIT_DEASC_DENSE;
     let mut d_acc = [0.0f64; DEASC_DENSE_DIM];
     let mut w_sparse: HashMap<u64, f32> = HashMap::with_capacity(400_000);
     let mut s_acc: HashMap<u64, (f64, u64)> = HashMap::with_capacity(400_000);
@@ -5369,9 +5599,10 @@ fn train_s4_deasciifier(
     let mut feat_buf: Vec<u64> = Vec::with_capacity(32);
 
     let mira_c = cfg.mira_c_s4;
-    let l2_anchor = 0.025f64;
     let mut order: Vec<usize> = (0..cached.len()).collect();
     for epoch in 0..cfg.s4_epochs {
+        let warmup_dense_only = cfg.s4_epochs >= 2 && epoch == 0;
+        let l2_anchor = if warmup_dense_only { 0.04f64 } else { 0.08f64 };
         rng.shuffle(&mut order);
         let mut tok_total = 0usize;
         let mut tok_err = 0usize;
@@ -5390,9 +5621,9 @@ fn train_s4_deasciifier(
                     errs += 1;
                     let gold_is_id = sent.all_cands[i][g_idx].is_identity;
                     weighted_loss += if sent.is_clean_sent || gold_is_id {
-                        1.6
+                        3.6
                     } else {
-                        1.1
+                        2.6
                     };
                 }
             }
@@ -5429,13 +5660,15 @@ fn train_s4_deasciifier(
                 dot_wd += f64::from(w_dense[k]) * diff_dense[k];
                 norm_sq += diff_dense[k] * diff_dense[k];
             }
-            for (&h, &v) in &diff_sparse {
-                if v.abs() < 1e-9 {
-                    continue;
+            if !warmup_dense_only {
+                for (&h, &v) in &diff_sparse {
+                    if v.abs() < 1e-9 {
+                        continue;
+                    }
+                    let cur = f64::from(w_sparse.get(&h).copied().unwrap_or(0.0));
+                    dot_wd += cur * v;
+                    norm_sq += v * v;
                 }
-                let cur = f64::from(w_sparse.get(&h).copied().unwrap_or(0.0));
-                dot_wd += cur * v;
-                norm_sq += v * v;
             }
             if norm_sq <= 1e-9 {
                 continue;
@@ -5446,58 +5679,88 @@ fn train_s4_deasciifier(
                 continue;
             }
 
-            let alpha_d = alpha * 0.22;
+            let alpha_d = if warmup_dense_only {
+                alpha * 0.25
+            } else {
+                alpha * 0.12
+            };
             let s_prev = (step - 1) as f64;
             for k in 0..DEASC_DENSE_DIM {
                 let old = w_dense[k];
-                let reg = l2_anchor * f64::from(old - INIT_DEASC_DENSE[k]);
+                let reg = l2_anchor * f64::from(old - w_dense_anchor[k]);
                 let delta = alpha_d * (diff_dense[k] - reg);
                 let mut next = old + delta as f32;
-                // In-loop domain sign/floor invariants (co-calibrated with sparse updates):
+                // True linguistic sign/range invariants (preventing collapse to 0.00 or sign flips):
                 next = match k {
-                    0 => next.max(1.80),   // uni_norm
-                    1 => next.max(0.45),   // uni_present
-                    2 => next.max(0.55),   // bi_prev1
-                    4 => next.max(0.05),   // bi_next1
-                    6 => next.max(1.20),   // preserves_tr_diacritics
-                    7 => next.max(0.75),   // clean_iv_exact
-                    9 => next.min(-0.02),  // edit_count
-                    10 => next.max(1.40),  // is_morph_valid
-                    11 => next.max(0.55),  // is_strict_valid
-                    12 => next.max(0.30),  // has_common_pos
-                    13 => next.max(0.50),  // proper_match
-                    14 => next.max(0.05),  // min_morph_feat
-                    16 => next.max(0.45),  // char_harmony_score
-                    17 => next.min(-0.10), // is_oov_harmony
+                    0 => next.clamp(0.80, 6.0),    // uni_norm
+                    1 => next.clamp(0.0, 3.0),     // uni_present
+                    2 => next.clamp(0.20, 3.0),    // bi_prev1
+                    3 => next.clamp(0.0, 1.5),     // bi_prev2
+                    4 => next.clamp(0.0, 1.5),     // bi_next1
+                    6 => next.clamp(0.80, 4.5),    // preserves_tr_diacritics
+                    7 => next.clamp(0.35, 2.5),    // clean_iv_exact
+                    8 => next.clamp(0.0, 1.5),     // clean_iv_exact in diac sent
+                    9 => next.clamp(-0.80, 0.0),   // edit_count
+                    10 => next.clamp(0.40, 4.5),   // is_morph_valid
+                    11 => next.clamp(0.20, 3.0),   // is_strict_valid
+                    12 => next.clamp(0.20, 2.5),   // has_common_pos
+                    13 => next.clamp(0.0, 2.5),    // proper_match
+                    14 => next.clamp(0.0, 1.5),    // min_morph_feat
+                    15 => next.clamp(0.0, 1.5),    // ln(1 + analysis_count): NEVER negative!
+                    16 => next.clamp(0.15, 3.0),   // char_harmony_score
+                    17 => next.clamp(-3.0, -0.35), // is_oov_harmony
+                    20 => next.clamp(0.0, 3.0),    // root_uni_norm
+                    21 => next.clamp(0.0, 3.5),    // oov_surface_root_uni_norm
+                    22 => next.clamp(0.45, 3.5),   // is_secim_preferred
                     _ => next,
                 };
                 let actual = f64::from(next - old);
                 w_dense[k] = next;
                 d_acc[k] += actual * s_prev;
             }
-            for (h, v) in diff_sparse {
-                if v.abs() < 1e-9 {
-                    continue;
+            if !warmup_dense_only {
+                let alpha_s = alpha * 0.22;
+                for (h, v) in diff_sparse {
+                    if v.abs() < 1e-9 {
+                        continue;
+                    }
+                    let delta = (alpha_s * v) as f32;
+                    let cur = w_sparse.entry(h).or_insert(0.0);
+                    let (sum, last) = s_acc.entry(h).or_insert((0.0, 0));
+                    *sum += f64::from(*cur) * ((step - *last) as f64);
+                    *last = step;
+                    *cur = (*cur + delta).clamp(-1.25, 1.25);
+                    let cnt = upd_cnt.entry(h).or_insert(0);
+                    *cnt = cnt.saturating_add(1);
                 }
-                let delta = (alpha * v) as f32;
-                let cur = w_sparse.entry(h).or_insert(0.0);
-                let (sum, last) = s_acc.entry(h).or_insert((0.0, 0));
-                *sum += f64::from(*cur) * ((step - *last) as f64);
-                *last = step;
-                *cur += delta;
-                let cnt = upd_cnt.entry(h).or_insert(0);
-                *cnt = cnt.saturating_add(1);
             }
         }
         let acc = 100.0 * (1.0 - (tok_err as f64) / (tok_total.max(1) as f64));
         eprintln!(
-            "[Stage 3 S4] epoch {}/{}: tok_acc={:.2}% updates={} active_sparse={}",
+            "[Stage 3 S4] epoch {}/{}{}: tok_acc={:.2}% updates={} active_sparse={}",
             epoch + 1,
             cfg.s4_epochs,
+            if warmup_dense_only {
+                " (dense-warmup)"
+            } else {
+                ""
+            },
             acc,
             updates,
             w_sparse.len()
         );
+        if warmup_dense_only {
+            eprintln!(
+                "[Stage 3 S4] post-warmup dense: {:?}",
+                w_dense
+                    .iter()
+                    .map(|x| (x * 1000.0).round() / 1000.0)
+                    .collect::<Vec<_>>()
+            );
+            w_dense_anchor = w_dense;
+            d_acc = [0.0f64; DEASC_DENSE_DIM];
+            step = 0;
+        }
     }
 
     let denom = (step.max(1)) as f64;
@@ -5767,7 +6030,7 @@ fn build_norm_cache_example(
         .filter(|t| t.class == TokenClass::Word)
         .map(|t| t.text)
         .collect();
-    if !is_clean_turkish_gold_words(analyzer, model, &scanned_words) {
+    if !is_clean_turkish_gold_words_with_oov(analyzer, model, &scanned_words, 2) {
         return None;
     }
     let aligned = generate_aligned_synthetic_example(seg_text, seed, Some(analyzer));
@@ -5878,16 +6141,31 @@ fn train_s7_span_normalizer(
         Ok(())
     })?;
 
+    let oov_id_sents = cached
+        .iter()
+        .filter(|s| {
+            s.oracle_path.iter().any(|&(p, a_idx)| {
+                let a = &s.lattice[p][a_idx];
+                a.is_identity && !a.is_strict_valid && s.lattice[p].len() > 1
+            })
+        })
+        .count();
     eprintln!(
-        "[Stage 4 S7] cached {} clean-gold Semi-Markov training lattices in {:.2}s",
+        "[Stage 4 S7] cached {} clean-gold Semi-Markov training lattices ({} with competing unprotected OOV identity arcs) in {:.2}s",
         cached.len(),
+        oov_id_sents,
         t0.elapsed().as_secs_f64()
     );
 
-    // Joint structured MIRA/averaged perceptron for S7 with per-span Hamming loss, deterministic
-    // `BTreeMap` sparse summation, proximal L2 anchoring toward `INIT_NORM_DENSE`, and in-loop
-    // domain sign/floor invariants so every normalization channel stays healthy and co-calibrated.
+    // Two-phase co-calibrated structured MIRA/averaged perceptron for S7:
+    // - Epoch 0 (dense-only warmup when `s7_epochs >= 2`): calibrates all 28 dense weights
+    //   (`S0`, `S1`, `S4` deascii sync, bounded morph validity, modest merge parity) cleanly
+    //   against clean-IV, noisy 7-channel, and unprotected OOV identity examples.
+    // - Epochs 1..s7_epochs (joint dense + residual sparse): enables sparse updates (`0.35 * alpha`)
+    //   with proximal L2 anchoring toward `w_dense_warmup` and sensible bounds (preventing `+9.08`
+    //   morph-validity explosion and `+3.10/+3.20` merge over-firing).
     let mut w_dense = INIT_NORM_DENSE;
+    let mut w_dense_anchor = INIT_NORM_DENSE;
     let mut d_acc = [0.0f64; NORM_DENSE_DIM];
     let mut w_sparse: HashMap<u64, f32> = HashMap::with_capacity(400_000);
     let mut s_acc: HashMap<u64, (f64, u64)> = HashMap::with_capacity(400_000);
@@ -5897,9 +6175,10 @@ fn train_s7_span_normalizer(
     let mut feat_buf: Vec<u64> = Vec::with_capacity(32);
 
     let mira_c = cfg.mira_c_s7;
-    let l2_anchor = 0.025f64;
     let mut order: Vec<usize> = (0..cached.len()).collect();
     for epoch in 0..cfg.s7_epochs {
+        let warmup_dense_only = cfg.s7_epochs >= 2 && epoch == 0;
+        let l2_anchor = if warmup_dense_only { 0.04f64 } else { 0.08f64 };
         rng.shuffle(&mut order);
         let mut sent_ok = 0usize;
         let mut updates = 0usize;
@@ -5912,17 +6191,19 @@ fn train_s7_span_normalizer(
                 continue;
             }
             // Per-span Hamming error count between `pred` and `oracle_path` (balanced clean vs
-            // noisy per-span weights instead of a flat whole-sentence constant).
+            // noisy per-span weights, extra protection for OOV identity preservation).
             let mut span_errs = 0usize;
             let mut weighted_loss = 0.0f64;
             for &(g_pos, g_aidx) in &sent.oracle_path {
                 if !pred.contains(&(g_pos, g_aidx)) {
                     span_errs += 1;
-                    let gold_is_id = sent.lattice[g_pos][g_aidx].is_identity;
-                    weighted_loss += if sent.is_clean_sent || gold_is_id {
-                        1.8
+                    let g_arc = &sent.lattice[g_pos][g_aidx];
+                    weighted_loss += if g_arc.is_identity && !g_arc.is_strict_valid {
+                        4.8
+                    } else if sent.is_clean_sent || g_arc.is_identity {
+                        3.8
                     } else {
-                        1.2
+                        2.8
                     };
                 }
             }
@@ -5959,13 +6240,15 @@ fn train_s7_span_normalizer(
                 dot_wd += f64::from(w_dense[k]) * diff_dense[k];
                 norm_sq += diff_dense[k] * diff_dense[k];
             }
-            for (&h, &v) in &diff_sparse {
-                if v.abs() < 1e-9 {
-                    continue;
+            if !warmup_dense_only {
+                for (&h, &v) in &diff_sparse {
+                    if v.abs() < 1e-9 {
+                        continue;
+                    }
+                    let cur = f64::from(w_sparse.get(&h).copied().unwrap_or(0.0));
+                    dot_wd += cur * v;
+                    norm_sq += v * v;
                 }
-                let cur = f64::from(w_sparse.get(&h).copied().unwrap_or(0.0));
-                dot_wd += cur * v;
-                norm_sq += v * v;
             }
             if norm_sq <= 1e-9 {
                 continue;
@@ -5976,60 +6259,97 @@ fn train_s7_span_normalizer(
                 continue;
             }
 
-            let alpha_d = alpha * 0.20;
+            let alpha_d = if warmup_dense_only {
+                alpha * 0.25
+            } else {
+                alpha * 0.12
+            };
             let s_prev = (step - 1) as f64;
             for k in 0..NORM_DENSE_DIM {
                 let old = w_dense[k];
-                let reg = l2_anchor * f64::from(old - INIT_NORM_DENSE[k]);
+                let reg = l2_anchor * f64::from(old - w_dense_anchor[k]);
                 let delta = alpha_d * (diff_dense[k] - reg);
                 let mut next = old + delta as f32;
-                // In-loop domain sign/floor invariants (100% co-calibrated with sparse updates):
+                // Sensible bounded domain invariants (no `+9.08` OOV collapse, no aggressive
+                // `+3.10/+3.20` merge floors):
                 next = match k {
-                    0 => next.max(1.80),   // mean_uni_norm
-                    1 => next.max(0.50),   // uni_present_ratio
-                    2 => next.max(0.50),   // bi_left
-                    4 => next.max(0.05),   // bi_right
-                    6 => next.max(0.25),   // is_identity (never penalize identity!)
-                    7 => next.max(1.55),   // clean_iv_identity
-                    8 => next.max(0.55),   // clean_iv_identity in diacritic sentence
-                    9 => next.max(1.40),   // is_morph_valid
-                    10 => next.max(0.50),  // is_strict_valid
-                    12 => next.max(1.10),  // proper_casing_bonus
-                    13 => next.max(1.30),  // apostrophe_bonus
-                    16 => next.max(3.10),  // from_s6 (high-precision S6 split & merge)
-                    17 => next.max(0.90),  // from_s5
-                    18 => next.max(3.20), // extra_src_tokens (2->1 merge parity vs 2x clean_iv_identity)
-                    20 => next.min(-3.80), // split_valid_src_penalty
-                    23 => next.max(0.30), // oov_or_circ
+                    0 => next.clamp(0.80, 5.0),     // mean_uni_norm
+                    1 => next.clamp(0.0, 2.5),      // uni_present_ratio
+                    2 => next.clamp(0.20, 2.5),     // bi_left
+                    3 => next.clamp(0.0, 1.5),      // bi_prev2
+                    4 => next.clamp(0.0, 1.5),      // bi_right
+                    5 => next.clamp(0.0, 2.5),      // bi_internal
+                    6 => next.clamp(0.10, 1.5),     // is_identity
+                    7 => next.clamp(0.30, 1.80),    // clean_iv_identity
+                    8 => next.clamp(0.0, 0.90),     // clean_iv_identity in diac sent
+                    9 => next.clamp(0.50, 2.00),    // is_morph_valid (bounded!)
+                    10 => next.clamp(0.20, 1.10),   // is_strict_valid (bounded!)
+                    11 => next.clamp(0.05, 0.80),   // has_common_pos (bounded!)
+                    12 => next.clamp(0.40, 2.20),   // proper_casing_bonus
+                    13 => next.clamp(0.50, 2.40),   // apostrophe_bonus
+                    14 => next.clamp(0.0, 2.0),     // casing_match
+                    15 => next.clamp(-1.50, -0.05), // non_deasc_edit_distance
+                    16 => next.clamp(0.40, 2.40),   // from_s6 (modest bound!)
+                    17 => next.clamp(0.30, 2.20),   // from_s5
+                    18 => next.clamp(0.30, 2.00),   // extra_src_tokens (modest bound!)
+                    19 => next.clamp(-2.0, -0.10),  // merge_src_bi_lift
+                    20 => next.clamp(-6.0, -2.50),  // split_valid_src_penalty
+                    21 => next.clamp(-2.0, 0.0),    // op_prior_cost
+                    22 => next.clamp(0.0, 1.5),     // min_morph_simplicity
+                    23 => next.clamp(0.15, 2.0),    // oov_or_circ
+                    24 => next.clamp(0.55, 2.50),   // deasc_s4_margin
+                    25 => next.clamp(0.35, 2.80),   // deasc_s4_positive
+                    26 => next.clamp(0.40, 2.50),   // preserves_tr_diacritics
+                    27 => next.clamp(-0.30, 0.0),   // deasc_edit_count
                     _ => next,
                 };
                 let actual = f64::from(next - old);
                 w_dense[k] = next;
                 d_acc[k] += actual * s_prev;
             }
-            for (h, v) in diff_sparse {
-                if v.abs() < 1e-9 {
-                    continue;
+            if !warmup_dense_only {
+                let alpha_s = alpha * 0.22;
+                for (h, v) in diff_sparse {
+                    if v.abs() < 1e-9 {
+                        continue;
+                    }
+                    let delta = (alpha_s * v) as f32;
+                    let cur = w_sparse.entry(h).or_insert(0.0);
+                    let (sum, last) = s_acc.entry(h).or_insert((0.0, 0));
+                    *sum += f64::from(*cur) * ((step - *last) as f64);
+                    *last = step;
+                    *cur = (*cur + delta).clamp(-1.50, 1.50);
+                    let cnt = upd_cnt.entry(h).or_insert(0);
+                    *cnt = cnt.saturating_add(1);
                 }
-                let delta = (alpha * v) as f32;
-                let cur = w_sparse.entry(h).or_insert(0.0);
-                let (sum, last) = s_acc.entry(h).or_insert((0.0, 0));
-                *sum += f64::from(*cur) * ((step - *last) as f64);
-                *last = step;
-                *cur += delta;
-                let cnt = upd_cnt.entry(h).or_insert(0);
-                *cnt = cnt.saturating_add(1);
             }
         }
         let exact = 100.0 * (sent_ok as f64) / (cached.len().max(1) as f64);
         eprintln!(
-            "[Stage 4 S7] epoch {}/{}: sent_exact={:.2}% updates={} active_sparse={}",
+            "[Stage 4 S7] epoch {}/{}{}: sent_exact={:.2}% updates={} active_sparse={}",
             epoch + 1,
             cfg.s7_epochs,
+            if warmup_dense_only {
+                " (dense-warmup)"
+            } else {
+                ""
+            },
             exact,
             updates,
             w_sparse.len()
         );
+        if warmup_dense_only {
+            eprintln!(
+                "[Stage 4 S7] post-warmup dense: {:?}",
+                w_dense
+                    .iter()
+                    .map(|x| (x * 1000.0).round() / 1000.0)
+                    .collect::<Vec<_>>()
+            );
+            w_dense_anchor = w_dense;
+            d_acc = [0.0f64; NORM_DENSE_DIM];
+            step = 0;
+        }
     }
 
     let denom = (step.max(1)) as f64;
@@ -6527,7 +6847,8 @@ fn evaluate_on_dev_splits(
                     let Ok(tline) = line_res else {
                         break;
                     };
-                    let h = fnv1a_64(tline.as_bytes());
+                    let norm_t = normalize_curly_apostrophes(&tline);
+                    let h = fnv1a_64(norm_t.as_bytes());
                     if dev_hashes.remove(&h) {
                         train_hits.insert(h);
                         if dev_hashes.is_empty() {
@@ -6555,29 +6876,54 @@ fn evaluate_on_dev_splits(
 
         // 1. Multi-regime Deasciify (100% / 50% / 25% / intra-word partial / Clean-IV 0% / Foreign-keep) on dev_fw2.
         let mut deasc_100_ok = 0usize;
+        let mut deasc_100_nc_ok = 0usize;
         let mut deasc_100_tot = 0usize;
         let mut deasc_50_ok = 0usize;
+        let mut deasc_50_nc_ok = 0usize;
         let mut deasc_50_tot = 0usize;
         let mut deasc_25_ok = 0usize;
+        let mut deasc_25_nc_ok = 0usize;
         let mut deasc_25_tot = 0usize;
         let mut deasc_part_ok = 0usize;
+        let mut deasc_part_nc_ok = 0usize;
         let mut deasc_part_tot = 0usize;
         let mut clean_tok_ok = 0usize;
         let mut clean_tok_tot = 0usize;
+        let mut clean_iv_strict_ok = 0usize;
+        let mut clean_iv_strict_tot = 0usize;
         let mut foreign_ok = 0usize;
         let mut foreign_tot = 0usize;
         let mut oov_ok = 0usize;
         let mut oov_tot = 0usize;
+        let mut norm_clean_ok = 0usize;
+        let mut norm_clean_tot = 0usize;
+        let mut norm_oov_for_ok = 0usize;
+        let mut norm_oov_for_tot = 0usize;
+        let mut norm_oov_for_errs: Vec<(String, String)> = Vec::new();
+        let mut norm_deasc_100_ok = 0usize;
+        let mut norm_deasc_100_tot = 0usize;
+        let mut norm_deasc_standalone_ok = 0usize;
+        let mut norm_vs_stand_errs: Vec<(String, String, String)> = Vec::new();
 
         let mut deasc_errs: Vec<(String, String, String)> = Vec::new();
+        let mut deasc_rank_errs: Vec<(String, String, String, String)> = Vec::new();
+        let mut clean_iv_errs: Vec<(String, String)> = Vec::new();
+        let mut deasc_miss_circ = 0usize;
+        let mut deasc_miss_gold_oov = 0usize;
+        let mut deasc_miss_not_in_cands = 0usize;
+        let mut deasc_miss_rank = 0usize;
         let mut oov_errs: Vec<(String, String, String)> = Vec::new();
         let mut dev_rng = Rng64::new(cfg.seed ^ 0xDE45_C0DE);
-        let t_deasc = Instant::now();
+        let mut deasc_elapsed = std::time::Duration::ZERO;
         let mut deasc_speed_toks = 0usize;
+        let debug_dev = env::var("DEBUG_DEV_ERRORS").ok().as_deref() == Some("1");
+        let deasc_dbg_opts = DeasciifyOptions::default();
         for (idx, line) in dev_lines.iter().enumerate() {
             let folded = fold_diacritics_keep_case(line);
+            let t_d = Instant::now();
             let out_folded = norm.deasciify(&folded);
             let out_clean = norm.deasciify(line);
+            deasc_elapsed += t_d.elapsed();
             deasc_speed_toks += folded.split_whitespace().count();
 
             let g_toks: Vec<&str> = line.split_whitespace().collect();
@@ -6587,14 +6933,83 @@ fn evaluate_on_dev_splits(
                 for (&g, &p) in g_toks.iter().zip(p_fold.iter()) {
                     if has_turkish_diacritic(g) {
                         deasc_100_tot += 1;
+                        if kucult(&strip_circumflex(g)) == kucult(&strip_circumflex(p)) {
+                            deasc_100_nc_ok += 1;
+                        }
                         if kucult(g) == kucult(p) {
                             deasc_100_ok += 1;
-                        } else if deasc_errs.len() < 40 {
-                            deasc_errs.push((
-                                fold_diacritics_keep_case(g),
-                                g.to_owned(),
-                                p.to_owned(),
-                            ));
+                        } else {
+                            if deasc_errs.len() < 40 {
+                                deasc_errs.push((
+                                    fold_diacritics_keep_case(g),
+                                    g.to_owned(),
+                                    p.to_owned(),
+                                ));
+                            }
+                            if debug_dev {
+                                let g_sc = strip_circumflex(g);
+                                let p_sc = strip_circumflex(p);
+                                if kucult(&g_sc) == kucult(&p_sc) {
+                                    deasc_miss_circ += 1;
+                                } else {
+                                    let g_core = g.trim_matches(|c: char| !c.is_alphabetic());
+                                    let p_core = p.trim_matches(|c: char| !c.is_alphabetic());
+                                    let f_core = fold_diacritics_keep_case(g_core);
+                                    let g_strict = !g_core.is_empty()
+                                        && analyzer
+                                            .analyze_with_mode(g_core, AnalysisMode::Strict)
+                                            .iter()
+                                            .any(|a| !analyzer.is_vulgar_analysis(a));
+                                    if !g_strict {
+                                        deasc_miss_gold_oov += 1;
+                                    } else {
+                                        let cands = generate_deasc_candidates(
+                                            analyzer,
+                                            &model,
+                                            &f_core,
+                                            &deasc_dbg_opts,
+                                        );
+                                        let in_c = cands
+                                            .iter()
+                                            .any(|c| kucult(&c.surface) == kucult(g_core));
+                                        if !in_c {
+                                            deasc_miss_not_in_cands += 1;
+                                        } else {
+                                            deasc_miss_rank += 1;
+                                        }
+                                        if deasc_rank_errs.len() < 30 {
+                                            let csum: Vec<String> = cands
+                                                .iter()
+                                                .take(5)
+                                                .map(|c| {
+                                                    let u = model
+                                                        .unigram(&c.lower)
+                                                        .map_or(-1.0, |(lp, _)| lp);
+                                                    format!(
+                                                        "{}(id={} mv={} sv={} cp={} vp={} oov={} sec={} u={:.1} ru={:.2})",
+                                                        c.surface,
+                                                        u8::from(c.is_identity),
+                                                        u8::from(c.is_morph_valid),
+                                                        u8::from(c.is_strict_valid),
+                                                        u8::from(c.has_common_pos),
+                                                        u8::from(c.verified_proper),
+                                                        u8::from(c.is_oov_harmony),
+                                                        u8::from(c.is_secim_preferred),
+                                                        u,
+                                                        c.root_uni_norm,
+                                                    )
+                                                })
+                                                .collect();
+                                            deasc_rank_errs.push((
+                                                f_core,
+                                                g_core.to_owned(),
+                                                p_core.to_owned(),
+                                                format!("in_cands={in_c} [{}]", csum.join(" | ")),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if idx < 2000
                             && g.chars().all(char::is_alphabetic)
@@ -6633,17 +7048,103 @@ fn evaluate_on_dev_splits(
             if g_toks.len() == p_clean.len() {
                 for (&g, &p) in g_toks.iter().zip(p_clean.iter()) {
                     clean_tok_tot += 1;
+                    let g_core = g.trim_matches(|c: char| !c.is_alphabetic());
+                    let is_strict_iv = !g_core.is_empty()
+                        && analyzer
+                            .analyze_with_mode(g_core, AnalysisMode::Strict)
+                            .iter()
+                            .any(|a| !analyzer.is_vulgar_analysis(a));
+                    if is_strict_iv {
+                        clean_iv_strict_tot += 1;
+                        if g == p {
+                            clean_iv_strict_ok += 1;
+                        }
+                    }
                     if g == p {
                         clean_tok_ok += 1;
+                    } else if debug_dev && clean_iv_errs.len() < 25 {
+                        clean_iv_errs.push((g.to_owned(), p.to_owned()));
                     }
                 }
             }
 
-            // Mixed 50%, 25%, and intra-word partial diacritic drop checks on first 1,500 dev lines.
+            // Mixed 50%, 25%, intra-word partial, Normalizer Pure Deascii, Clean-IV, and
+            // Unprotected OOV Foreign-keep (outside S3!) dev tracks on first 1,500 dev lines.
             if idx < 1_500 && has_turkish_diacritic(line) {
-                for (prob, ok_acc, tot_acc) in [
-                    (0.50, &mut deasc_50_ok, &mut deasc_50_tot),
-                    (0.25, &mut deasc_25_ok, &mut deasc_25_tot),
+                let norm_clean_out = norm.normalize(line);
+                let nc_toks: Vec<&str> = norm_clean_out.split_whitespace().collect();
+                if nc_toks.len() == g_toks.len() {
+                    for (&g, &p) in g_toks.iter().zip(nc_toks.iter()) {
+                        let g_lo = lm_lower_token(g);
+                        let g_ascii = ascii_katla(g);
+                        let in_s3 = model.is_foreign_keep(&g_ascii)
+                            || model.canonical_brand(&g_lo).is_some()
+                            || split_apostrophe(g).is_some_and(|(st, _)| {
+                                model.is_foreign_keep(&ascii_katla(st))
+                                    || model.canonical_brand(&lm_lower_token(st)).is_some()
+                            });
+                        let is_strict_iv = analyzer
+                            .analyze_with_mode(g, AnalysisMode::Strict)
+                            .iter()
+                            .any(|a| !analyzer.is_vulgar_analysis(a));
+                        if is_strict_iv {
+                            norm_clean_tot += 1;
+                            if g == p {
+                                norm_clean_ok += 1;
+                            }
+                        } else if !in_s3
+                            && !has_turkish_diacritic(g)
+                            && is_clean_oov_gold_token(analyzer, &model, g, false, true)
+                            && (has_foreign_ortho_cue_word(&g_ascii)
+                                || is_title_case(g)
+                                || split_apostrophe(g).is_some_and(|(st, _)| is_title_case(st)))
+                        {
+                            norm_oov_for_tot += 1;
+                            if kucult(g) == kucult(p) {
+                                norm_oov_for_ok += 1;
+                            } else if norm_oov_for_errs.len() < 25 {
+                                norm_oov_for_errs.push((g.to_owned(), p.to_owned()));
+                            }
+                        }
+                    }
+                }
+                let norm_folded_out = norm.normalize(&folded);
+                let nf_toks: Vec<&str> = norm_folded_out.split_whitespace().collect();
+                if nf_toks.len() == g_toks.len() && p_fold.len() == g_toks.len() {
+                    for ((&g, &pn), &pd) in g_toks.iter().zip(nf_toks.iter()).zip(p_fold.iter()) {
+                        if has_turkish_diacritic(g) {
+                            norm_deasc_100_tot += 1;
+                            let n_ok = kucult(g) == kucult(pn);
+                            let d_ok = kucult(g) == kucult(pd);
+                            if n_ok {
+                                norm_deasc_100_ok += 1;
+                            }
+                            if d_ok {
+                                norm_deasc_standalone_ok += 1;
+                            }
+                            if d_ok && !n_ok && norm_vs_stand_errs.len() < 25 {
+                                norm_vs_stand_errs.push((
+                                    fold_diacritics_keep_case(g),
+                                    g.to_owned(),
+                                    pn.to_owned(),
+                                ));
+                            }
+                        }
+                    }
+                }
+                for (prob, ok_acc, nc_acc, tot_acc) in [
+                    (
+                        0.50,
+                        &mut deasc_50_ok,
+                        &mut deasc_50_nc_ok,
+                        &mut deasc_50_tot,
+                    ),
+                    (
+                        0.25,
+                        &mut deasc_25_ok,
+                        &mut deasc_25_nc_ok,
+                        &mut deasc_25_tot,
+                    ),
                 ] {
                     let mut mixed_toks = Vec::with_capacity(g_toks.len());
                     let mut dropped_mask = Vec::with_capacity(g_toks.len());
@@ -6666,6 +7167,9 @@ fn evaluate_on_dev_splits(
                                 *tot_acc += 1;
                                 if kucult(g) == kucult(p) {
                                     *ok_acc += 1;
+                                }
+                                if kucult(&strip_circumflex(g)) == kucult(&strip_circumflex(p)) {
+                                    *nc_acc += 1;
                                 }
                             }
                         }
@@ -6694,13 +7198,16 @@ fn evaluate_on_dev_splits(
                                 if kucult(g) == kucult(p) {
                                     deasc_part_ok += 1;
                                 }
+                                if kucult(&strip_circumflex(g)) == kucult(&strip_circumflex(p)) {
+                                    deasc_part_nc_ok += 1;
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        let deasc_tps = (deasc_speed_toks as f64) / t_deasc.elapsed().as_secs_f64().max(1e-9) * 2.0;
+        let deasc_tps = (deasc_speed_toks as f64) / deasc_elapsed.as_secs_f64().max(1e-9) * 2.0;
 
         // 2. 7-channel synthetic Normalizer eval on dev_fw2 with fresh Analyzer (honest cold-cache
         //    throughput!) and per-channel accuracy breakdown.
@@ -6815,26 +7322,25 @@ fn evaluate_on_dev_splits(
             dedup_removed,
         );
         println!(
-            "  Deasciify 100% CI   : {:6.2}% ({}/{}) | Clean-IV CS: {:6.2}% ({}/{}) | Speed: {:.0} tok/s",
+            "  Deasciify 100% CI   : {:6.2}% ({}/{}) [no-circ {:6.2}%] | Clean-IV CS: {:6.2}% ({}/{}) [all-raw {:6.2}%] | Speed: {:.0} tok/s",
             100.0 * (deasc_100_ok as f64) / (deasc_100_tot.max(1) as f64),
             deasc_100_ok,
             deasc_100_tot,
+            100.0 * (deasc_100_nc_ok as f64) / (deasc_100_tot.max(1) as f64),
+            100.0 * (clean_iv_strict_ok as f64) / (clean_iv_strict_tot.max(1) as f64),
+            clean_iv_strict_ok,
+            clean_iv_strict_tot,
             100.0 * (clean_tok_ok as f64) / (clean_tok_tot.max(1) as f64),
-            clean_tok_ok,
-            clean_tok_tot,
             deasc_tps,
         );
         println!(
-            "  Deasciify Mixed CI  : 50%={:6.2}% ({}/{}) | 25%={:6.2}% ({}/{}) | Partial={:6.2}% ({}/{})",
+            "  Deasciify Mixed CI  : 50%={:6.2}% [nc {:6.2}%] | 25%={:6.2}% [nc {:6.2}%] | Partial={:6.2}% [nc {:6.2}%]",
             100.0 * (deasc_50_ok as f64) / (deasc_50_tot.max(1) as f64),
-            deasc_50_ok,
-            deasc_50_tot,
+            100.0 * (deasc_50_nc_ok as f64) / (deasc_50_tot.max(1) as f64),
             100.0 * (deasc_25_ok as f64) / (deasc_25_tot.max(1) as f64),
-            deasc_25_ok,
-            deasc_25_tot,
+            100.0 * (deasc_25_nc_ok as f64) / (deasc_25_tot.max(1) as f64),
             100.0 * (deasc_part_ok as f64) / (deasc_part_tot.max(1) as f64),
-            deasc_part_ok,
-            deasc_part_tot,
+            100.0 * (deasc_part_nc_ok as f64) / (deasc_part_tot.max(1) as f64),
         );
         if foreign_tot > 0 {
             println!(
@@ -6850,6 +7356,34 @@ fn evaluate_on_dev_splits(
                 100.0 * (oov_ok as f64) / (oov_tot as f64),
                 oov_ok,
                 oov_tot,
+            );
+        }
+        if norm_clean_tot > 0 {
+            println!(
+                "  Normalizer Clean-IV : {:6.2}% CS ({}/{})",
+                100.0 * (norm_clean_ok as f64) / (norm_clean_tot as f64),
+                norm_clean_ok,
+                norm_clean_tot,
+            );
+        }
+        if norm_oov_for_tot > 0 {
+            println!(
+                "  Norm Unprot OOV For : {:6.2}% CI ({}/{}) [outside S3]",
+                100.0 * (norm_oov_for_ok as f64) / (norm_oov_for_tot as f64),
+                norm_oov_for_ok,
+                norm_oov_for_tot,
+            );
+        }
+        if norm_deasc_100_tot > 0 {
+            let norm_p = 100.0 * (norm_deasc_100_ok as f64) / (norm_deasc_100_tot as f64);
+            let stand_p = 100.0 * (norm_deasc_standalone_ok as f64) / (norm_deasc_100_tot as f64);
+            println!(
+                "  Norm Pure Deascii   : {:6.2}% CI ({}/{}) vs Standalone {:6.2}% (delta {:+.2} pp)",
+                norm_p,
+                norm_deasc_100_ok,
+                norm_deasc_100_tot,
+                stand_p,
+                norm_p - stand_p,
             );
         }
         println!(
@@ -6870,14 +7404,34 @@ fn evaluate_on_dev_splits(
                 100.0 * (*ex_ci as f64) / ((*sn).max(1) as f64),
             );
         }
-        if env::var("DEBUG_DEV_ERRORS").ok().as_deref() == Some("1") {
-            println!("  [DEBUG] Sample dev_fw2 Deasciify errors:");
-            for (inp, gold, pred) in &deasc_errs {
-                println!("    in={inp:?} gold={gold:?} pred={pred:?}");
+        if debug_dev {
+            println!(
+                "  [DEBUG] dev_fw2 Deasciify 100% miss breakdown: circ_only={} gold_not_strict={} not_in_cands={} s4_rank_miss={}",
+                deasc_miss_circ, deasc_miss_gold_oov, deasc_miss_not_in_cands, deasc_miss_rank
+            );
+            println!("  [DEBUG] Sample dev_fw2 Deasciify S4 rank/cand misses (Strict gold):");
+            for (inp, gold, pred, info) in &deasc_rank_errs {
+                println!("    in={inp:?} gold={gold:?} pred={pred:?} :: {info}");
+            }
+            println!("  [DEBUG] Sample dev_fw2 Deasciify Clean-IV diffs:");
+            for (gold, pred) in &clean_iv_errs {
+                println!("    gold={gold:?} -> pred={pred:?}");
             }
             println!("  [DEBUG] Sample dev_fw2 S2 OOV errors:");
             for (inp, gold, pred) in &oov_errs {
                 println!("    in={inp:?} gold={gold:?} pred={pred:?}");
+            }
+            if !norm_oov_for_errs.is_empty() {
+                println!("  [DEBUG] Sample dev_fw2 Unprotected OOV Foreign-keep errors:");
+                for (gold, pred) in &norm_oov_for_errs {
+                    println!("    gold={gold:?} -> pred={pred:?}");
+                }
+            }
+            if !norm_vs_stand_errs.is_empty() {
+                println!("  [DEBUG] Sample dev_fw2 Norm Pure Deascii misses (Standalone OK):");
+                for (inp, gold, pred) in &norm_vs_stand_errs {
+                    println!("    in={inp:?} gold={gold:?} norm_pred={pred:?}");
+                }
             }
         }
     }
@@ -7464,6 +8018,17 @@ fn compile_and_seal(
     let model = Arc::new(
         NormalizationModel::from_vec(bytes).map_err(|e| format!("load compiled model: {e}"))?,
     );
+    println!(
+        "=== Binary Purge & Brand Integrity Check ===\n  S0[simdi]={} S0[aksam]={} S0[herşey]={} | S3[abd]={:?} S3[ab]={:?} S3[gs]={:?} S3[fb]={:?} S3[yök]={:?}",
+        model.unigram("simdi").is_some(),
+        model.unigram("aksam").is_some(),
+        model.unigram("herşey").is_some(),
+        model.canonical_brand("abd"),
+        model.canonical_brand("ab"),
+        model.canonical_brand("gs"),
+        model.canonical_brand("fb"),
+        model.canonical_brand("yök"),
+    );
     print_quant_fidelity_report(input, &model);
     if cfg.dev_path.is_some() || !trmor_dev_sents.is_empty() {
         evaluate_on_dev_splits(
@@ -7705,6 +8270,8 @@ fn run_cli(args: &[String]) -> Result<ExitCode, String> {
         );
         stage2_input
     };
+    build_input.deasc_schema_hash = DEASC_SCHEMA_HASH;
+    build_input.norm_schema_hash = NORM_SCHEMA_HASH;
     build_input.deasc_dense = INIT_DEASC_DENSE.to_vec();
     build_input.deasc_sparse.clear();
     build_input.norm_dense = INIT_NORM_DENSE.to_vec();
@@ -8057,8 +8624,9 @@ mod tests {
             "typo generator must emit Turkish voicing swaps"
         );
 
-        // 3. BOS bare proper-noun lowercasing + fused 2-word OOV splits + curly normalization.
-        let mut saw_bos_proper_lower = false;
+        // 3. BOS apostrophe & bare proper-noun lowercasing + fused 2-word OOV splits + curly normalization.
+        let mut saw_bos_apos_proper_lower = false;
+        let mut saw_bare_bos_proper_lower = false;
         let mut saw_oov_fuse = false;
         let mut saw_partial_sent = false;
         for step in 0..400 {
@@ -8067,7 +8635,7 @@ mod tests {
             if ex1.spans.iter().any(|sp| sp.gold_target == "İstanbul'da")
                 && ex1.noisy_tokens.iter().any(|t| t == "istanbulda")
             {
-                saw_bos_proper_lower = true;
+                saw_bos_apos_proper_lower = true;
             }
             if ex1
                 .noisy_tokens
@@ -8089,7 +8657,7 @@ mod tests {
             if ex2.noisy_tokens.first().map(String::as_str) == Some("istanbul")
                 && ex2.spans.first().map(|s| s.gold_target.as_str()) == Some("İstanbul")
             {
-                saw_bos_proper_lower = true;
+                saw_bare_bos_proper_lower = true;
             }
             if ex2
                 .spans
@@ -8100,8 +8668,12 @@ mod tests {
             }
         }
         assert!(
-            saw_bos_proper_lower,
-            "Channel 7 must lowercase BOS bare/apostrophe proper nouns with ASCII apostrophe gold"
+            saw_bos_apos_proper_lower,
+            "Channel 7 must lowercase BOS apostrophe proper nouns with ASCII apostrophe gold"
+        );
+        assert!(
+            saw_bare_bos_proper_lower,
+            "Channel 7 must independently lowercase bare BOS proper nouns"
         );
         assert!(
             saw_oov_fuse,
@@ -8111,5 +8683,123 @@ mod tests {
             saw_partial_sent,
             "Channel 1 must emit intra-word partial diacritic drops"
         );
+    }
+
+    #[test]
+    fn stage1a_purges_strict_web_noise_and_clean_oov_retention_works() {
+        let analyzer = Analyzer::new();
+        let seed_split_keys: HashSet<&str> = SEED_TDK_SPLITS.iter().map(|&(k, _)| k).collect();
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        counts.insert("herşey".into(), 10_000);
+        counts.insert("simdi".into(), 1_000);
+        counts.insert("şimdi".into(), 105_000);
+        counts.insert("aksam".into(), 1_000);
+        counts.insert("akşam".into(), 49_000);
+        counts.insert("yas".into(), 1_000);
+        counts.insert("yaş".into(), 20_500);
+        counts.insert("kar".into(), 10_000);
+        counts.insert("kâr".into(), 2_000);
+        counts.insert("tur".into(), 10_000);
+        counts.insert("tür".into(), 57_000);
+
+        // `herşey` (checked before Strict), `simdi` (105x), and `aksam` (49x) MUST be purged.
+        assert!(should_purge_web_noise_token(
+            &analyzer,
+            "herşey",
+            10_000,
+            false,
+            false,
+            &seed_split_keys,
+            &counts
+        ));
+        assert!(should_purge_web_noise_token(
+            &analyzer,
+            "simdi",
+            1_000,
+            false,
+            false,
+            &seed_split_keys,
+            &counts
+        ));
+        assert!(should_purge_web_noise_token(
+            &analyzer,
+            "aksam",
+            1_000,
+            false,
+            false,
+            &seed_split_keys,
+            &counts
+        ));
+        // Real Turkish homographs (`yas`/`yaş` 20.5x, `kar`/`kâr` circumflex, `tur`/`tür` 5.7x) STAY.
+        assert!(!should_purge_web_noise_token(
+            &analyzer,
+            "yas",
+            1_000,
+            false,
+            false,
+            &seed_split_keys,
+            &counts
+        ));
+        assert!(!should_purge_web_noise_token(
+            &analyzer,
+            "kar",
+            10_000,
+            false,
+            false,
+            &seed_split_keys,
+            &counts
+        ));
+        assert!(!should_purge_web_noise_token(
+            &analyzer,
+            "tur",
+            10_000,
+            false,
+            false,
+            &seed_split_keys,
+            &counts
+        ));
+
+        // Clean OOV retention in `S4`/`S7` admits unprotected foreign/proper OOV & diacritic OOV,
+        // while rejecting ASCII-folded web typos (`guzel` when `güzel` is in S0).
+        let mut bi = Kkn1BuildInput::default();
+        bi.unigrams.push(UnigramInput {
+            word: "güzel".into(),
+            logp: -4.0,
+            casing_role: 0,
+        });
+        let bytes = build_kkn1_bytes(&bi).expect("build model");
+        let model = NormalizationModel::from_vec(bytes).expect("load model");
+
+        assert!(is_clean_turkish_gold_words_with_oov(
+            &analyzer,
+            &model,
+            &["Krasic", "bugün", "güzel", "oynadı"],
+            2,
+        ));
+        assert!(is_clean_turkish_gold_words_with_oov(
+            &analyzer,
+            &model,
+            &["Twitter'da", "bugün", "güzel", "haber", "var"],
+            2,
+        ));
+        assert!(is_clean_turkish_gold_words_with_oov(
+            &analyzer,
+            &model,
+            &["Bugün", "panpişler", "güzel", "geldi"],
+            2,
+        ));
+        assert!(!is_clean_turkish_gold_words_with_oov(
+            &analyzer,
+            &model,
+            &["Bugün", "guzel", "hava", "var"],
+            2,
+        ));
+        // Partially-diacriticized FineWeb-2 web typo (`geçmis` -> Flexible `geçmiş`) MUST be rejected!
+        assert!(!is_clean_turkish_gold_words_with_oov(
+            &analyzer,
+            &model,
+            &["Bugün", "geçmis", "güzel", "gün"],
+            2,
+        ));
     }
 }

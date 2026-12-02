@@ -9,11 +9,12 @@ publish = false
 [features]
 default = []
 ud = ["kokek-core/ud"]
-train = ["ud", "kokek-core/train-hooks", "dep:kokek-norm", "kokek-norm/train-hooks", "dep:kokek-compiler"]
+train-offline = ["ud", "kokek-core/train-hooks", "dep:kokek-norm", "kokek-norm/train-hooks", "dep:kokek-compiler"]
+train = ["train-offline", "kokek-norm/embedded-model"]
 
 [dependencies]
 kokek-core = { path = "../kokek-core", default-features = false }
-kokek-norm = { path = "../kokek-norm", optional = true }
+kokek-norm = { path = "../kokek-norm", default-features = false, optional = true }
 kokek-compiler = { path = "../kokek-compiler", optional = true }
 
 [[bin]]
@@ -72,4 +73,4 @@ required-features = ["train"]
 
 [[bin]]
 name = "egit_norm"
-required-features = ["train"]
+required-features = ["train-offline"]

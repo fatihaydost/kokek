@@ -39,12 +39,13 @@ pub const CHAR_TRANSITION_COUNT: usize = CHAR_HARMONY_STATES * CHAR_HARMONY_STAT
 /// Canonical initial v1 schema hash for S2 char-harmony features.
 pub const CHAR_SCHEMA_HASH: u64 =
     fnv1a_64(b"kokek:kkn1:char-harmony:v1|states=8|trans=64|hash=fnv1a64|quant=i16");
-/// Canonical initial v1 schema hash for S4 deasciifier perceptron features.
-pub const DEASC_SCHEMA_HASH: u64 =
-    fnv1a_64(b"kokek:kkn1:deasc-perceptron:v1|hash=fnv1a64|quant=i16+f32dense");
-/// Canonical initial v1 schema hash for S7 span-lattice normalizer features.
+/// Canonical v2 schema hash for S4 deasciifier perceptron features (`DEASC_DENSE_DIM = 23`).
+pub const DEASC_SCHEMA_HASH: u64 = fnv1a_64(
+    b"kokek:kkn1:deasc-perceptron:v2|dim=23|root_uni=1|secim=1|hash=fnv1a64|quant=i16+f32dense",
+);
+/// Canonical v2 schema hash for S7 span-lattice normalizer features (`NORM_DENSE_DIM = 28`).
 pub const NORM_SCHEMA_HASH: u64 =
-    fnv1a_64(b"kokek:kkn1:norm-lattice:v1|hash=fnv1a64|quant=i16+f32dense");
+    fnv1a_64(b"kokek:kkn1:norm-lattice:v2|dim=28|s4_sync=1|hash=fnv1a64|quant=i16+f32dense");
 
 // `CasingRole` flag bits (matching `kokek_norm::kkn1::CasingRole`).
 pub const CASING_FLAG_FOREIGN_KEEP: u16 = 1 << 12;

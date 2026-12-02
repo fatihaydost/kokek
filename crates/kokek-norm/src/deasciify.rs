@@ -12,8 +12,8 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use kokek_core::phonology::{ascii_katla, kucult};
-use kokek_core::{AnalysisMode, Analyzer, Pos};
+use kokek_core::phonology::ascii_katla;
+use kokek_core::{Analysis, AnalysisMode, Analyzer, Pos};
 
 use crate::char_harmony::{decode_oov_harmony, has_ascii_ambiguous_letter, score_word_harmony};
 use crate::circumflex::{
@@ -23,6 +23,7 @@ use crate::circumflex::{
 pub use crate::kkn1::DEASC_SCHEMA_HASH;
 use crate::kkn1::{FLAG_BOOTSTRAP, NormalizationModel, fnv1a_64};
 use crate::protect::{TokenClass, scan_protected_tokens, splice_tokens};
+use crate::span_norm::lm_lower_token;
 
 /// Number of dense `f32` perceptron features scored by the `S4` deasciifier decoder.
 ///
@@ -48,7 +49,10 @@ use crate::protect::{TokenClass, scan_protected_tokens, splice_tokens};
 /// - `17`: Candidate originated solely from `S2` OOV char-harmony fallback (`is_oov_harmony`)
 /// - `18`: Circumflex difference indicator relative to input surface (`has_circumflex_diff`)
 /// - `19`: `S0` [`crate::kkn1::CasingRole`] compatibility bucket normalized to `[0.0, 1.0]`
-pub const DEASC_DENSE_DIM: usize = 20;
+/// - `20`: Normalized `S0` root/stem/verb-infinitive unigram prior in `[0.0, 1.0]` (`0.0` on miss)
+/// - `21`: OOV-surface `S0` root/stem/verb-infinitive fallback prior (`root_uni_norm` when `uni_present == 0.0`)
+/// - `22`: `kokek-core` `secim.kkm1` morphological preference indicator when `>= 2` morph surfaces compete
+pub const DEASC_DENSE_DIM: usize = 23;
 
 /// Calibrated fallback dense weights used when `model` carries [`FLAG_BOOTSTRAP`] or lacks a
 /// trained `DEASC_DENSE_DIM`-length `S4` dense vector.
@@ -60,19 +64,22 @@ const DEFAULT_DEASC_DENSE: [f32; DEASC_DENSE_DIM] = [
     0.25,  // 4: S1 right bigram lookahead (next1)
     0.15,  // 5: is_identity
     2.5,   // 6: identity with explicit Turkish diacritics in input
-    0.85,  // 7: clean-IV strict identity guard
-    0.55,  // 8: sentence-has-diacritics clean identity guard
-    -0.15, // 9: diacritic edit count
-    2.8,   // 10: non-vulgar morphological validity
+    0.75,  // 7: clean-IV strict identity guard
+    0.45,  // 8: sentence-has-diacritics clean identity guard
+    -0.12, // 9: diacritic edit count
+    2.4,   // 10: non-vulgar morphological validity
     0.6,   // 11: strict orthographic validity
-    0.8,   // 12: common (non-proper) POS support
+    0.7,   // 12: common (non-proper) POS support
     1.1,   // 13: capitalized/verified proper-noun support
     0.35,  // 14: inverse min_morphemes simplicity
-    0.15,  // 15: ln(1 + analysis_count)
+    0.18,  // 15: ln(1 + analysis_count)
     1.0,   // 16: relative S2 char-harmony gain over identity
     -0.35, // 17: OOV char-harmony change threshold
     -0.25, // 18: circumflex change prior
     0.35,  // 19: CasingRole compatibility
+    0.65,  // 20: normalized S0 root/verb-infinitive unigram prior
+    1.35,  // 21: OOV-surface S0 root/verb-infinitive fallback prior
+    1.80,  // 22: kokek-core secim.kkm1 morphological preference
 ];
 
 const BEAM_WIDTH: usize = 8;
@@ -140,6 +147,16 @@ mod candidate_model {
         pub analysis_count: u16,
         /// Relative `S2` char-harmony score margin over identity (`0.0` for non-OOV candidates).
         pub char_harmony_score: f32,
+        /// Normalized `S0` unigram prior of the best supporting morphological root/stem/infinitive
+        /// in `[0.0, 1.0]` (`0.0` on miss or OOV).
+        pub root_uni_norm: f32,
+        /// `true` when `>= 2` morph surfaces compete and `kokek-core`'s `secim.kkm1` disambiguator
+        /// selected this candidate's surface.
+        pub is_secim_preferred: bool,
+        /// `true` when no morphological candidate for this token has an `S0` surface unigram entry,
+        /// activating `oov_surface_root_uni_norm` fairly across competing OOV inflections without
+        /// ever penalizing an `S0`-attested surface relative to an unattested ASCII decoy.
+        pub all_morph_oov: bool,
     }
 }
 
@@ -177,7 +194,7 @@ const fn is_explicit_turkish_diacritic(c: char) -> bool {
 }
 
 #[inline]
-fn has_explicit_turkish_diacritic(s: &str) -> bool {
+pub(crate) fn has_explicit_turkish_diacritic(s: &str) -> bool {
     s.chars().any(is_explicit_turkish_diacritic)
 }
 
@@ -220,6 +237,24 @@ fn is_all_uppercase(s: &str) -> bool {
         }
     }
     saw_alpha
+}
+
+#[inline]
+fn is_mixed_case_word(s: &str) -> bool {
+    let mut has_upper = false;
+    let mut has_lower = false;
+    let mut upper_after_first = false;
+    for (idx, c) in s.chars().enumerate() {
+        if c.is_uppercase() {
+            has_upper = true;
+            if idx > 0 {
+                upper_after_first = true;
+            }
+        } else if c.is_lowercase() {
+            has_lower = true;
+        }
+    }
+    has_upper && has_lower && upper_after_first
 }
 
 #[inline]
@@ -276,13 +311,21 @@ fn fold_circumflex_char(c: char) -> char {
 }
 
 #[inline]
-fn preserves_explicit_tr_diacritics(surface: &str, cand_surface: &str) -> bool {
+fn is_acronym_form(s: &str) -> bool {
+    is_all_uppercase(s)
+        || split_apostrophe_parts(s)
+            .is_some_and(|(stem, _)| stem.chars().count() >= 2 && is_all_uppercase(stem))
+}
+
+#[inline]
+pub(crate) fn preserves_explicit_tr_diacritics(surface: &str, cand_surface: &str) -> bool {
     let mut isrc = surface.chars();
     let mut icnd = cand_surface.chars();
     loop {
         match (isrc.next(), icnd.next()) {
             (Some(sc), Some(cc)) => {
-                if is_explicit_turkish_diacritic(sc)
+                if (is_explicit_turkish_diacritic(sc)
+                    || matches!(sc, 'â' | 'Â' | 'î' | 'Î' | 'û' | 'Û'))
                     && fold_circumflex_char(cc) != fold_circumflex_char(sc)
                 {
                     return false;
@@ -317,20 +360,25 @@ fn circumflex_differs(a: &str, b: &str) -> bool {
 }
 
 #[inline]
-fn split_apostrophe_stem(surface: &str) -> Option<&str> {
-    surface
-        .find(['\'', '’'])
-        .filter(|&idx| idx > 0)
-        .map(|idx| &surface[..idx])
+fn split_apostrophe_parts(surface: &str) -> Option<(&str, &str)> {
+    let idx = surface.find(['\'', '’'])?;
+    if idx == 0 {
+        return None;
+    }
+    let sep_len = surface[idx..].chars().next()?.len_utf8();
+    let stem = &surface[..idx];
+    let tail = &surface[idx + sep_len..];
+    Some((stem, tail))
 }
 
 #[inline]
-fn is_model_foreign_or_brand(model: &NormalizationModel, lower_ascii: &str) -> bool {
-    model.is_foreign_keep(lower_ascii)
+fn is_model_foreign_or_brand(model: &NormalizationModel, lower_key: &str, ascii_key: &str) -> bool {
+    model.is_foreign_keep(ascii_key)
         || model
-            .unigram(lower_ascii)
+            .unigram(ascii_key)
             .is_some_and(|(_, role)| role.is_foreign_keep())
-        || model.canonical_brand(lower_ascii).is_some()
+        || model.canonical_brand(lower_key).is_some()
+        || (ascii_key != lower_key && model.canonical_brand(ascii_key).is_some())
 }
 
 fn is_foreign_or_acronym_protected(
@@ -338,36 +386,91 @@ fn is_foreign_or_acronym_protected(
     model: &NormalizationModel,
     surface: &str,
 ) -> bool {
+    let lower_tok = lm_lower_token(surface);
     let lower_ascii = ascii_katla(surface);
-    if is_model_foreign_or_brand(model, &lower_ascii) {
+    if is_model_foreign_or_brand(model, &lower_tok, &lower_ascii) {
         return true;
     }
-    if let Some(stem) = split_apostrophe_stem(surface) {
+    let mut acronym_stem = surface;
+    let mut apos_tail: Option<&str> = None;
+    if let Some((stem, tail)) = split_apostrophe_parts(surface) {
+        let stem_lo = lm_lower_token(stem);
         let stem_ascii = ascii_katla(stem);
-        if is_model_foreign_or_brand(model, &stem_ascii) {
-            return true;
+        let tail_has_ambig = has_ascii_ambiguous_letter(tail);
+        if model.is_foreign_keep(&stem_ascii)
+            || model
+                .unigram(&stem_ascii)
+                .is_some_and(|(_, role)| role.is_foreign_keep())
+        {
+            return !tail_has_ambig;
         }
+        let stem_is_brand = model.canonical_brand(&stem_lo).is_some()
+            || (stem_ascii != stem_lo && model.canonical_brand(&stem_ascii).is_some());
+        if stem_is_brand {
+            // Protect canonical brand/acronym stems when the suffix has no ambiguous letters,
+            // is consonant-only ALL-CAPS (`GS'li`, `FB'li`, `BM'ye`), or already parses cleanly as
+            // a `Strict` abbreviation (`ABD'li`, `AB'nin`, `MİT'in`, `YÖK'ün`). Allow ASCII-folded
+            // suffixes on vowel-bearing acronyms (`AFAD'in` -> `AFAD'ın`) to deasciify.
+            let stem_consonant_only = stem.len() >= 2
+                && stem.bytes().all(|b| b.is_ascii_uppercase())
+                && !stem
+                    .bytes()
+                    .any(|b| matches!(b, b'A' | b'E' | b'I' | b'O' | b'U'));
+            if !tail_has_ambig
+                || stem_consonant_only
+                || analyzer
+                    .analyze_with_mode(surface, AnalysisMode::Strict)
+                    .iter()
+                    .any(|a| !analyzer.is_vulgar_analysis(a) && a.pos == Pos::Abbreviation)
+            {
+                return true;
+            }
+        }
+        acronym_stem = stem;
+        apos_tail = Some(tail);
     }
 
-    // All-caps ASCII acronym guard (length >= 2): protect consonant-only acronyms (`HTTP`, `SQL`,
-    // `TBMM`, `CPU`, `PDF`) and lexicon-recognized abbreviations (`NATO`, `ABD`, `UNESCO`), while
-    // still allowing normal uppercase Turkish words (`AKSAM`, `TURKIYE`, `ISTANBUL`).
-    if surface.len() >= 2 && surface.bytes().all(|b| b.is_ascii_uppercase()) {
-        let has_ascii_vowel = surface
-            .bytes()
-            .any(|b| matches!(b, b'A' | b'E' | b'I' | b'O' | b'U'));
-        if !has_ascii_vowel {
-            return true;
+    // All-caps acronym guard (bare or apostrophized stem, length >= 2): protect consonant-only
+    // acronyms (`HTTP`, `SQL`, `TBMM`, `BM'ye`, `GS'li`, `FB'li`) and lexicon-recognized
+    // abbreviations (`NATO`, `ABD'li`, `AB'nin`, `MİT'in`, `YÖK'ün`), while still allowing normal
+    // uppercase Turkish words (`AKSAM`, `TURKIYE`, `ISTANBUL`, `ISTANBUL'da`) and ASCII-folded
+    // suffixes on vowel-bearing acronyms (`ANAP'in` -> `ANAP'ın`).
+    let has_lower_apos_tail = apos_tail.is_some_and(|t| !t.is_empty() && is_all_lowercase(t));
+    let tail_has_ambig = apos_tail.is_some_and(has_ascii_ambiguous_letter);
+    let stem_is_ascii_upper =
+        acronym_stem.len() >= 2 && acronym_stem.bytes().all(|b| b.is_ascii_uppercase());
+    let stem_is_tr_upper =
+        !stem_is_ascii_upper && acronym_stem.chars().count() >= 2 && is_all_uppercase(acronym_stem);
+    if stem_is_ascii_upper || (stem_is_tr_upper && has_lower_apos_tail) {
+        if stem_is_ascii_upper {
+            let has_ascii_vowel = acronym_stem
+                .bytes()
+                .any(|b| matches!(b, b'A' | b'E' | b'I' | b'O' | b'U'));
+            if !has_ascii_vowel {
+                return true;
+            }
         }
-        let strict = analyzer.analyze_with_mode(surface, AnalysisMode::Strict);
+        let strict = analyzer.analyze_with_mode(acronym_stem, AnalysisMode::Strict);
         let is_abbrev = strict
             .iter()
             .any(|a| !analyzer.is_vulgar_analysis(a) && a.pos == Pos::Abbreviation);
         let has_common = strict.iter().any(|a| {
             !analyzer.is_vulgar_analysis(a) && !matches!(a.pos, Pos::ProperNoun | Pos::Abbreviation)
         });
-        if is_abbrev && !has_common {
-            return true;
+        if is_abbrev && (!has_common || has_lower_apos_tail) {
+            if !tail_has_ambig {
+                return true;
+            }
+            // For apostrophized vowel-bearing acronyms with ambiguous suffix letters (`ABD'li` vs
+            // `ANAP'in`), freeze only when the whole surface ALREADY parses as `Strict`
+            // `Pos::Abbreviation` (`ABD'li`, `AB'nin`, `NATO'nun`, `MİT'in`, `YÖK'ün`).
+            if analyzer
+                .analyze_with_mode(surface, AnalysisMode::Strict)
+                .iter()
+                .any(|a| !analyzer.is_vulgar_analysis(a) && a.pos == Pos::Abbreviation)
+            {
+                return true;
+            }
         }
     }
 
@@ -375,10 +478,88 @@ fn is_foreign_or_acronym_protected(
 }
 
 #[inline]
+fn verb_infinitive_uni(model: &NormalizationModel, root: &str) -> Option<f32> {
+    let mut last_vowel = None;
+    for ch in root.chars().rev() {
+        if matches!(
+            ch,
+            'a' | 'ı' | 'o' | 'u' | 'e' | 'i' | 'ö' | 'ü' | 'â' | 'î' | 'û'
+        ) {
+            last_vowel = Some(ch);
+            break;
+        }
+    }
+    let suffix = match last_vowel {
+        Some('a' | 'ı' | 'o' | 'u' | 'â' | 'û') => "mak",
+        Some(_) => "mek",
+        None => return None,
+    };
+    let mut inf = String::with_capacity(root.len() + 3);
+    inf.push_str(root);
+    inf.push_str(suffix);
+    model.unigram(&inf).map(|(lp, _)| lp)
+}
+
+#[inline]
+fn norm_uni_lp(model: &NormalizationModel, lp: f32) -> f32 {
+    let hdr = model.header();
+    let uni_span = (hdr.uni_logp_max - hdr.uni_logp_min).max(1.0);
+    ((lp - hdr.uni_logp_min) / uni_span).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn lookup_root_uni_norm(model: &NormalizationModel, root: &str, pos_tag: u8) -> f32 {
+    if root.is_empty() {
+        return 0.0;
+    }
+    let lp = if pos_tag == pos_to_tag(Pos::Verb) {
+        verb_infinitive_uni(model, root).or_else(|| model.unigram(root).map(|(lp, _)| lp))
+    } else {
+        model.unigram(root).map(|(lp, _)| lp)
+    };
+    lp.map_or(0.0, |v| norm_uni_lp(model, v))
+}
+
+#[inline]
+fn analysis_root_uni_norm(
+    model: &NormalizationModel,
+    analysis: &Analysis,
+    work_surface: &str,
+    verified_proper: bool,
+) -> f32 {
+    if analysis.pos == Pos::ProperNoun && !verified_proper && !starts_uppercase(work_surface) {
+        return 0.0;
+    }
+    if analysis.pos == Pos::Abbreviation && !is_acronym_form(work_surface) {
+        return 0.0;
+    }
+    let mut best_lp: Option<f32> = if analysis.pos == Pos::Verb {
+        verb_infinitive_uni(model, &analysis.root)
+            .or_else(|| model.unigram(&analysis.root).map(|(lp, _)| lp))
+    } else {
+        model.unigram(&analysis.root).map(|(lp, _)| lp)
+    };
+    if !analysis.morphemes.is_empty() {
+        let stem = analysis.stem();
+        if !stem.is_empty() && stem != analysis.root {
+            let stem_lp = if analysis.pos == Pos::Verb {
+                verb_infinitive_uni(model, &stem)
+            } else {
+                model.unigram(&stem).map(|(lp, _)| lp)
+            };
+            if let Some(slp) = stem_lp {
+                best_lp = Some(best_lp.map_or(slp, |b| b.max(slp)));
+            }
+        }
+    }
+    best_lp.map_or(0.0, |v| norm_uni_lp(model, v))
+}
+
+#[inline]
 fn identity_candidate(surface: &str) -> DeascCandidate {
     DeascCandidate {
         surface: surface.to_owned(),
-        lower: kucult(surface),
+        lower: lm_lower_token(surface),
         root: String::new(),
         pos_tag: 0,
         is_identity: true,
@@ -393,6 +574,9 @@ fn identity_candidate(surface: &str) -> DeascCandidate {
         min_morphemes: u8::MAX,
         analysis_count: 0,
         char_harmony_score: 0.0,
+        root_uni_norm: 0.0,
+        is_secim_preferred: false,
+        all_morph_oov: false,
     }
 }
 
@@ -464,6 +648,23 @@ pub(crate) fn generate_deasc_candidates_inner(
     let mut cands: Vec<DeascCandidate> = Vec::with_capacity(8);
     cands.push(identity_candidate(work_surface));
 
+    // Preserve 1-char apostrophe stems (`O'nu`, `O'na`, `O'nun`, `A'dan`) verbatim so `"O'nu"`
+    // never flips to `"Ö'nü"`, and preserve ALL-CAPS abbreviation stems (`ANAP'in` -> `ANAP'ın`).
+    let orig_apos_stem_lock: Option<&str> =
+        split_apostrophe_parts(work_surface).and_then(|(st, tail)| {
+            let lock = st.chars().count() == 1
+                || (st.chars().count() >= 2
+                    && is_all_uppercase(st)
+                    && !tail.is_empty()
+                    && is_all_lowercase(tail)
+                    && analyzer
+                        .analyze_with_mode(st, AnalysisMode::Strict)
+                        .iter()
+                        .any(|a| !analyzer.is_vulgar_analysis(a) && a.pos == Pos::Abbreviation));
+            lock.then_some(st)
+        });
+    let work_is_acronym = is_acronym_form(work_surface);
+
     let analyses = analyzer.analyze_with_mode(work_surface, AnalysisMode::Flexible);
     let mut has_exact_vulgar = false;
     let mut has_any_clean_morph = false;
@@ -476,7 +677,6 @@ pub(crate) fn generate_deasc_candidates_inner(
             }
             continue;
         }
-        has_any_clean_morph = true;
 
         let final_surface = apply_circumflex_policy(
             surface,
@@ -484,10 +684,16 @@ pub(crate) fn generate_deasc_candidates_inner(
             &analysis.dictionary_form,
             opts.circumflex,
         );
+        if let Some(locked_stem) = orig_apos_stem_lock
+            && split_apostrophe_parts(&final_surface).is_none_or(|(cs, _)| cs != locked_stem)
+        {
+            continue;
+        }
         let morph_len = analysis.morphemes.len().min(u8::MAX as usize) as u8;
         let is_common = !matches!(analysis.pos, Pos::ProperNoun | Pos::Abbreviation);
         let is_proper = analysis.pos == Pos::ProperNoun;
         let pos_tag = pos_to_tag(analysis.pos);
+        let work_starts_upper = starts_uppercase(work_surface);
 
         if let Some(existing) = cands.iter_mut().find(|c| c.surface == final_surface) {
             existing.is_morph_valid = true;
@@ -498,10 +704,24 @@ pub(crate) fn generate_deasc_candidates_inner(
                     .proper_headword(&analysis.root)
                     .is_some_and(|info| info.verified);
             }
+            let rn =
+                analysis_root_uni_norm(model, analysis, work_surface, existing.verified_proper);
+            if rn > existing.root_uni_norm {
+                existing.root_uni_norm = rn;
+            }
+            let attested_upper_proper = is_proper
+                && work_starts_upper
+                && (existing.verified_proper
+                    || model.unigram(&existing.lower).is_some()
+                    || existing.root_uni_norm > 0.0);
             let is_verified_strict = is_common
                 || existing.verified_proper
-                || (analysis.pos == Pos::Abbreviation && is_all_uppercase(work_surface));
+                || attested_upper_proper
+                || (analysis.pos == Pos::Abbreviation && work_is_acronym);
             existing.is_strict_valid |= is_verified_strict;
+            if is_verified_strict {
+                has_any_clean_morph = true;
+            }
             existing.analysis_count = existing.analysis_count.saturating_add(1);
             if morph_len < existing.min_morphemes {
                 existing.min_morphemes = morph_len;
@@ -513,15 +733,24 @@ pub(crate) fn generate_deasc_candidates_inner(
                 && analyzer
                     .proper_headword(&analysis.root)
                     .is_some_and(|info| info.verified);
+            let rn = analysis_root_uni_norm(model, analysis, work_surface, verified_proper);
+            let cand_lower = lm_lower_token(&final_surface);
+            let attested_upper_proper = is_proper
+                && work_starts_upper
+                && (verified_proper || model.unigram(&cand_lower).is_some() || rn > 0.0);
             let is_verified_strict = is_common
                 || verified_proper
-                || (analysis.pos == Pos::Abbreviation && is_all_uppercase(work_surface));
+                || attested_upper_proper
+                || (analysis.pos == Pos::Abbreviation && work_is_acronym);
+            if is_verified_strict {
+                has_any_clean_morph = true;
+            }
             let restore_circ_exact = opts.circumflex == CircumflexPolicy::Restore
                 && has_circumflex(&final_surface)
                 && strip_circumflex(&final_surface) == work_surface;
             let is_exact_surface = final_surface == work_surface || restore_circ_exact;
             cands.push(DeascCandidate {
-                lower: kucult(&final_surface),
+                lower: cand_lower,
                 root: analysis.root.clone(),
                 pos_tag,
                 is_identity: is_exact_surface,
@@ -541,17 +770,82 @@ pub(crate) fn generate_deasc_candidates_inner(
                 min_morphemes: morph_len,
                 analysis_count: 1,
                 char_harmony_score: 0.0,
+                root_uni_norm: rn,
+                is_secim_preferred: false,
+                all_morph_oov: false,
                 surface: final_surface,
             });
         }
     }
 
-    // OOV `S2` char-harmony fallback: ONLY when lexicon produced 0 non-vulgar candidates,
-    // `!opts.known_words_only`, and input is NOT an exact vulgar word without a clean twin.
-    if !has_any_clean_morph && !has_exact_vulgar && !opts.known_words_only && has_ambig {
+    // Check whether ANY morphological candidate surface is attested in `S0`. When NO morph surface
+    // hits `S0` (`all_morph_oov`), activate token-level root-unigram fallback (`f[21]`) fairly
+    // across all morph candidates AND query `kokek-core`'s built-in `secim.kkm1` disambiguator to
+    // break rare-Strict decoys (`bol+un+sun` vs `böl+ün+sün`, `sultani+miz+in` vs `sultan+ımız+ın`,
+    // `es+ler+i+nde` vs `eş+ler+i+nde`) without ever penalizing an `S0`-attested Turkish surface
+    // (`elçisine`, `yaşarsak`, `eşinde`, `köylüsünü`, `Kiramı`) against an unattested ASCII decoy.
+    let morph_valid_count = cands.iter().filter(|c| c.is_morph_valid).count();
+    let any_morph_in_s0 = cands
+        .iter()
+        .any(|c| c.is_morph_valid && model.unigram(&c.lower).is_some());
+    if !any_morph_in_s0 {
+        for c in &mut cands {
+            if c.is_morph_valid {
+                c.all_morph_oov = true;
+            }
+        }
+    }
+    if morph_valid_count >= 2 && !any_morph_in_s0 {
+        let flex_az = analyzer.with_mode(AnalysisMode::Flexible);
+        if let Some(Some(winner)) = flex_az.disambiguate(&[work_surface]).into_iter().next()
+            && !analyzer.is_vulgar_analysis(&winner)
+        {
+            let rendered_win = analyzer.render_analysis_surface(work_surface, &winner);
+            let win_surface = apply_circumflex_policy(
+                surface,
+                &rendered_win,
+                &winner.dictionary_form,
+                opts.circumflex,
+            );
+            if let Some(c) = cands
+                .iter_mut()
+                .find(|c| c.is_morph_valid && c.surface == win_surface)
+            {
+                c.is_secim_preferred = true;
+            }
+        }
+    }
+
+    // OOV `S2` char-harmony fallback: ONLY when lexicon produced 0 verified/common non-vulgar
+    // candidates, `!opts.known_words_only`, input is NOT an exact vulgar word without a clean twin,
+    // does NOT already carry explicit circumflexes (`Sahâbîler`), is NOT mixed-case (`eYunan`),
+    // is NOT a locked apostrophe stem, and is NOT an `S0`-attested short/capitalized loanword
+    // (`bi`, `Allahu`).
+    let work_lo = lm_lower_token(work_surface);
+    let s0_protected_oov_s2 = (work_surface.chars().count() <= 2 || starts_uppercase(work_surface))
+        && model.unigram(&work_lo).is_some();
+    if !has_any_clean_morph
+        && !has_exact_vulgar
+        && !opts.known_words_only
+        && has_ambig
+        && !has_circumflex(work_surface)
+        && !is_mixed_case_word(work_surface)
+        && !s0_protected_oov_s2
+        && orig_apos_stem_lock.is_none()
+    {
         let id_s2_score = score_word_harmony(model, work_surface, work_surface);
+        let norm_div = (work_surface.chars().count().max(1) as f32).sqrt();
         for (oov_surf, oov_score) in decode_oov_harmony(model, work_surface, OOV_TOP_K) {
-            if oov_surf == work_surface || cands.iter().any(|c| c.surface == oov_surf) {
+            if oov_surf == work_surface {
+                continue;
+            }
+            let rel_margin = ((oov_score - id_s2_score) / norm_div).clamp(-4.0, 4.0);
+            if let Some(existing) = cands.iter_mut().find(|c| c.surface == oov_surf) {
+                // Attach positive S2 harmony evidence onto unverified Tier-1 candidates without
+                // slapping the `is_oov_harmony` OOV penalty onto an already morph-valid candidate.
+                if !existing.is_strict_valid && !existing.is_identity {
+                    existing.char_harmony_score = rel_margin;
+                }
                 continue;
             }
             // Always-on vulgar guard: never let S2 synthesize a Vulgar-flagged Turkish word.
@@ -559,9 +853,8 @@ pub(crate) fn generate_deasc_candidates_inner(
             if strict_check.iter().any(|a| analyzer.is_vulgar_analysis(a)) {
                 continue;
             }
-            let rel_margin = oov_score - id_s2_score;
             cands.push(DeascCandidate {
-                lower: kucult(&oov_surf),
+                lower: lm_lower_token(&oov_surf),
                 root: String::new(),
                 pos_tag: 0,
                 is_identity: false,
@@ -576,6 +869,9 @@ pub(crate) fn generate_deasc_candidates_inner(
                 min_morphemes: u8::MAX,
                 analysis_count: 0,
                 char_harmony_score: rel_margin,
+                root_uni_norm: 0.0,
+                is_secim_preferred: false,
+                all_morph_oov: false,
                 surface: oov_surf,
             });
         }
@@ -585,13 +881,15 @@ pub(crate) fn generate_deasc_candidates_inner(
     if cands.len() > MAX_CANDS_PER_TOKEN {
         let id = cands.remove(0);
         cands.sort_by(|a, b| {
-            b.has_common_pos
-                .cmp(&a.has_common_pos)
+            b.is_secim_preferred
+                .cmp(&a.is_secim_preferred)
+                .then_with(|| b.has_common_pos.cmp(&a.has_common_pos))
                 .then_with(|| {
                     let la = model.lm().unigram_logp(&a.lower);
                     let lb = model.lm().unigram_logp(&b.lower);
                     lb.total_cmp(&la)
                 })
+                .then_with(|| b.root_uni_norm.total_cmp(&a.root_uni_norm))
                 .then_with(|| a.min_morphemes.cmp(&b.min_morphemes))
                 .then_with(|| a.surface.cmp(&b.surface))
         });
@@ -661,14 +959,16 @@ pub(crate) fn compute_dense_features(
         model.bigram_lift(&cand.lower, next1_lower)
     };
 
-    let input_has_tr = has_explicit_turkish_diacritic(surface);
+    let input_has_tr = has_any_turkish_letter(surface);
     let preserves_tr_diacritics = input_has_tr
         && cand.is_strict_valid
         && preserves_explicit_tr_diacritics(surface, &cand.surface);
     let input_upper = starts_uppercase(surface);
     let clean_iv_exact = cand.is_identity
         && cand.is_strict_valid
-        && (cand.has_common_pos || (cand.has_proper_pos && cand.verified_proper && input_upper));
+        && (cand.has_common_pos
+            || (cand.has_proper_pos && cand.verified_proper && input_upper)
+            || is_acronym_form(surface));
     let proper_match = if cand.has_proper_pos && input_upper {
         if cand.verified_proper {
             1.0
@@ -687,6 +987,17 @@ pub(crate) fn compute_dense_features(
     };
     let morph_cnt_feat = if cand.is_morph_valid {
         (1.0 + f32::from(cand.analysis_count)).ln()
+    } else {
+        0.0
+    };
+    let root_uni_norm = if cand.is_morph_valid {
+        cand.root_uni_norm
+            .max(lookup_root_uni_norm(model, &cand.root, cand.pos_tag))
+    } else {
+        0.0
+    };
+    let oov_surface_root_uni_norm = if cand.all_morph_oov {
+        root_uni_norm
     } else {
         0.0
     };
@@ -716,6 +1027,9 @@ pub(crate) fn compute_dense_features(
         if cand.is_oov_harmony { 1.0 } else { 0.0 },
         if cand.has_circumflex_diff { 1.0 } else { 0.0 },
         casing_match,
+        root_uni_norm,
+        oov_surface_root_uni_norm,
+        if cand.is_secim_preferred { 1.0 } else { 0.0 },
     ]
 }
 
@@ -916,7 +1230,7 @@ pub fn extract_deasc_sparse_features(
     cand: &DeascCandidate,
     out: &mut Vec<u64>,
 ) {
-    let surface_lower = kucult(surface);
+    let surface_lower = lm_lower_token(surface);
     for_each_sparse_feature(
         &surface_lower,
         prev2_lower,
@@ -984,6 +1298,35 @@ fn score_step(
     score
 }
 
+/// Scores a single [`DeascCandidate`] with the active `S4` model (`deasc_dense` + `deasc_sparse`)
+/// so `span_norm.rs` can consume `S4`'s trained deasciification margin with zero code duplication.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_deasc_candidate(
+    model: &NormalizationModel,
+    surface: &str,
+    surface_lower: &str,
+    prev2_lower: &str,
+    prev1_lower: &str,
+    next1_lower: &str,
+    sent_has_diacritics: bool,
+    cand: &DeascCandidate,
+) -> f32 {
+    let dense_weights = active_dense_weights(model);
+    let use_sparse = (model.header().flags & FLAG_BOOTSTRAP) == 0
+        && model.deasc_dense().len() == DEASC_DENSE_DIM
+        && model.header().deasc_sparse_count > 0;
+    let ctx = StepContext {
+        surface,
+        surface_lower,
+        prev2_lower,
+        prev1_lower,
+        next1_lower,
+        sent_has_diacritics,
+    };
+    score_step(model, dense_weights, use_sparse, ctx, cand)
+}
+
 #[derive(Clone, Copy)]
 struct BeamHyp {
     score: f32,
@@ -1014,7 +1357,7 @@ pub fn deasciify_sentence(
     }
 
     let sent_has_diacritics = tokens.iter().any(|t| has_any_turkish_letter(t));
-    let lower_inputs: Vec<String> = tokens.iter().map(|t| kucult(t)).collect();
+    let lower_inputs: Vec<String> = tokens.iter().map(|t| lm_lower_token(t)).collect();
     let all_cands: Vec<Vec<DeascCandidate>> = tokens
         .iter()
         .map(|t| generate_deasc_candidates_inner(analyzer, model, t, opts))

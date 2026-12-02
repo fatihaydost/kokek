@@ -1158,3 +1158,136 @@ fn clean_formal_protects_acronyms_spaced_apostrophes_and_oov_harmony_names() {
     // 3. Tight single-quoted ASCII word (`'buyuk'`) STILL deasciifies normally.
     assert_eq!(norm.normalize("'buyuk' karar"), "'büyük' karar");
 }
+
+#[test]
+fn run3_unprotected_oov_foreign_deasc_sync_acronyms_short_splits_and_sparse_parity() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Deliberately leave `Krasic`, `Twitter`, `Barbie` OUT of `foreign_keep` & `brands`!
+    input.unigrams = vec![
+        uni("yaş", -3.9, 14, 1, 0, 0),
+        uni("yas", -6.5, 14, 1, 0, 0),
+        uni("akşam", -4.1, 14, 1, 0, 0),
+        uni("şimdi", -3.2, 14, 1, 0, CasingRole::FLAG_STOPWORD),
+        uni("bölmek", -4.7, 14, 1, 0, 0),
+        uni("bol", -4.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("geldi", -3.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("gün", -3.6, 14, 1, 0, 0),
+        uni("çok", -3.0, 14, 1, 0, 0),
+        uni("az", -4.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ne", -2.8, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("var", -3.1, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("karar", -3.9, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("aldı", -3.6, 14, 1, 0, 0),
+        uni("yeni", -3.5, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("oyun", -4.2, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("ağa", -5.2, 7, 7, 1, 0),
+        uni("yüzmek", -4.6, 14, 1, 0, 0),
+        uni("yazmak", -3.9, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("yolcuları", -5.1, 14, 1, 0, 0),
+        uni("yolcular", -4.0, 14, 1, 0, CasingRole::FLAG_ASCII_CLEAN),
+        uni("teşekkür", -4.1, 14, 1, 0, 0),
+        uni("vın", -8.8, 2, 1, 12, 0),
+        uni("vin", -6.8, 2, 12, 1, CasingRole::FLAG_APOSTROPHE_PROPER),
+        uni(
+            "krasic",
+            -8.2,
+            0,
+            15,
+            0,
+            CasingRole::FLAG_APOSTROPHE_PROPER | CasingRole::FLAG_ASCII_CLEAN,
+        ),
+        uni("openai", -5.0, 0, 15, 0, CasingRole::FLAG_ASCII_CLEAN),
+    ];
+    input.bigrams = vec![
+        bi("ne", "var", 2.9),
+        bi("çok", "az", 2.6),
+        bi("bu", "akşam", 2.5),
+    ];
+    input.consonant_skeletons = vec![
+        ("yzmk".to_string(), vec!["yazmak".to_string()]),
+        ("ylclr".to_string(), vec!["yolcular".to_string()]),
+        ("tskr".to_string(), vec!["teşekkür".to_string()]),
+    ];
+    let model = compile_model(&input);
+    let norm = Normalizer::with_model(&analyzer, model.clone());
+
+    // 1. Unprotected OOV foreign words NOT in S3 (`Krasic`, `Twitter'da`, `Barbie`) stay verbatim.
+    for clean_foreign in [
+        "Krasic yeni oyun aldı",
+        "Twitter'da yeni karar aldı",
+        "Barbie yeni oyun aldı",
+        "Vin yeni karar aldı",
+        "AGA yeni karar aldı",
+        "ABD'li yeni karar aldı",
+        "AB'nin yeni kararı",
+    ] {
+        assert_eq!(
+            norm.normalize(clean_foreign),
+            clean_foreign,
+            "unprotected OOV foreign/acronym altered: {clean_foreign:?}"
+        );
+    }
+
+    // 2. Normalizer matches Deasciifier on valid-ASCII homographs & rare-Strict decoys, and S5
+    //    never hallucinates vowel substitutions (`yuzmek` -> `yazmak`, `yolculari` -> `yolcular`)
+    //    while still recovering genuine geminate vowel drops (`tskr` -> `teşekkür`).
+    for phrase in [
+        "simdi geldi",
+        "aksam geldi",
+        "yas gun",
+        "bolunsun",
+        "yuzmek",
+        "yolculari",
+    ] {
+        assert_eq!(
+            norm.normalize(phrase),
+            norm.deasciify(phrase),
+            "Normalizer lagged Deasciifier on {phrase:?}"
+        );
+    }
+    assert_eq!(norm.normalize("simdi geldi"), "şimdi geldi");
+    assert_eq!(norm.normalize("aksam geldi"), "akşam geldi");
+    assert_eq!(norm.normalize("bolunsun"), "bölünsün");
+    assert_eq!(norm.normalize("yuzmek"), "yüzmek");
+    assert_eq!(norm.normalize("yolculari"), "yolcuları");
+    assert_eq!(norm.normalize("tskr"), "teşekkür");
+
+    // 3. 4-5 char high-PMI lowercase OOV split (`nevar` -> `ne var`, `cokaz` -> `çok az`)
+    //    vs TitleCase formal non-split (low-PMI TitleCase token stays unsplit).
+    assert_eq!(norm.normalize("nevar"), "ne var");
+    assert_eq!(norm.normalize("cokaz"), "çok az");
+    assert_eq!(
+        norm.normalize("Geldikarar yeni oyun"),
+        "Geldikarar yeni oyun"
+    );
+
+    // 4. Mixed-case `'I'` `extract_norm_sparse_features` parity with `decode_segment`.
+    #[cfg(feature = "train-hooks")]
+    {
+        use kokek_norm::span_norm::{
+            NORM_DENSE_DIM, build_sentence_lattice, extract_norm_sparse_features,
+        };
+        let lattice = build_sentence_lattice(
+            &analyzer,
+            &model,
+            &["OpenAI", "yeni"],
+            &NormalizeOptions::default(),
+        );
+        let id_arc = &lattice[0][0];
+        let mut feats = Vec::new();
+        extract_norm_sparse_features("", "", "yeni", id_arc, &mut feats);
+        // Verify NS:op key uses ASCII-lowered `"openai"` (NOT Turkish-lowered `"openaı"`!).
+        let mut expected_op = Vec::from(&b"NS:op"[..]);
+        expected_op.push(0x1F);
+        expected_op.push(0u8);
+        expected_op.push(0x1F);
+        expected_op.extend_from_slice(b"openai");
+        let expected_hash = kokek_norm::kkn1::fnv1a_64(&expected_op);
+        assert!(
+            feats.contains(&expected_hash),
+            "extract_norm_sparse_features must use lm_lower_token(\"OpenAI\") == \"openai\""
+        );
+        assert_eq!(NORM_DENSE_DIM, 28);
+    }
+}

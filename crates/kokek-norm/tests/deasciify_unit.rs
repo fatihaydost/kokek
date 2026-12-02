@@ -527,7 +527,7 @@ fn oov_char_harmony_fallback_recovers_panpisler_and_respects_known_words_only() 
 
 #[test]
 fn fast_path_invariance_preserves_unambiguous_words() {
-    assert_eq!(DEASC_DENSE_DIM, 20);
+    assert_eq!(DEASC_DENSE_DIM, 23);
     let analyzer = Analyzer::new();
     let model = compile_model(&base_kkn1_input());
     let opts = DeasciifyOptions::default();
@@ -708,6 +708,123 @@ fn partially_diacriticized_oov_words_restore_cleanly() {
             (f_fix[6] - 1.0).abs() < 1e-6,
             "valid restoration preserving explicit 'ç' must get preserves_tr_diacritics=1.0, got {}",
             f_fix[6]
+        );
+    }
+}
+
+#[test]
+fn root_unigram_secim_rescue_apostrophized_acronyms_and_tier1_s2_oov() {
+    let analyzer = Analyzer::new();
+    let mut input = base_kkn1_input();
+    // Populate root/verb-infinitive unigrams ONLY (inflected surfaces `bölünsün`, `Sultanımızın`,
+    // `eşlerinde`, `yaşlıysa`, `aşklarından` deliberately ABSENT from S0!).
+    input.unigrams = vec![
+        uni("bol", -4.2, CasingRole::FLAG_ASCII_CLEAN),
+        uni("bölmek", -4.8, 0),
+        uni("sultan", -4.1, 0),
+        uni("sultani", -8.5, 0),
+        uni("eş", -4.0, 0),
+        uni("es", -7.8, 0),
+        uni("yaş", -3.9, 0),
+        uni("yaşlı", -4.4, 0),
+        uni("yas", -6.8, 0),
+        uni("aşk", -4.0, 0),
+        uni("ask", -8.8, 0),
+    ];
+    let model = compile_model(&input);
+    let opts = DeasciifyOptions::default();
+
+    // 1. Root-unigram + secim.kkm1 rescues inflected rare-Strict decoys even when surfaces miss S0.
+    for (src, expected) in [
+        ("bolunsun", "bölünsün"),
+        ("Sultanimizin", "Sultanımızın"),
+        ("eslerinde", "eşlerinde"),
+        ("yasliysa", "yaşlıysa"),
+        ("asklarindan", "aşklarından"),
+    ] {
+        assert_eq!(
+            deasciify_text(&analyzer, &model, src, &opts),
+            expected,
+            "root-unigram/secim rescue failed on {src:?}"
+        );
+    }
+
+    // 2. Apostrophized ALL-CAPS acronyms (`ABD'li`, `AB'nin`, `BM'ye`, `GS'li`, `FB'li`) stay
+    //    protected verbatim even when `S3` is completely empty, while ASCII-folded suffixes on
+    //    vowel-bearing acronyms (`ANAP'in` -> `ANAP'ın`) still deasciify and 1-char stems
+    //    (`O'nu`) or explicit circumflexes (`İslamî`) stay intact!
+    for acronym in [
+        "ABD'li", "AB'nin", "BM'ye", "GS'li", "FB'li", "O'nu", "İslamî",
+    ] {
+        assert_eq!(
+            deasciify_text(&analyzer, &model, acronym, &opts),
+            acronym,
+            "apostrophized acronym/1-char stem/circumflex must stay verbatim: {acronym:?}"
+        );
+    }
+    assert_eq!(
+        deasciify_text(&analyzer, &model, "ANAP'in", &opts),
+        "ANAP'ın",
+        "vowel-bearing acronym with ASCII-folded suffix must deasciify suffix while keeping stem"
+    );
+
+    // 3. Lowercase abbreviation / Tier-1-only parse does NOT suppress `S2` OOV char-harmony
+    //    fallback (`deasciify.rs:479` fix). `"varmi"` has an unverified Tier-1 ProperNoun parse
+    //    (`Varmı`) only, so `has_any_clean_morph` stays false and S2 OOV candidates are generated.
+    #[cfg(feature = "train-hooks")]
+    {
+        use kokek_norm::char_harmony::extract_char_features;
+        use kokek_norm::deasciify::{extract_deasc_dense_features, generate_deasc_candidates};
+
+        // Tier-1-only lowercase token (`"varmi"` has Tier-1 proper parse `"Varmı"` only) and
+        // lowercase abbreviation (`"cs"`) must NOT suppress `S2` OOV char-harmony fallback.
+        let mut s2_in = base_kkn1_input();
+        let mut feats = Vec::new();
+        for (word, pos, target) in [("varmi", 4usize, 'ı'), ("cs", 0usize, 'ç')] {
+            let chars: Vec<char> = word.chars().collect();
+            extract_char_features(&chars, pos, target, &mut feats);
+        }
+        s2_in.char_weights = feats.into_iter().map(|h| (h, 0.8)).collect();
+        let s2_model = compile_model(&s2_in);
+
+        // Verify `extract_deasc_dense_features` populates root-unigram features [20..=22].
+        let cands = generate_deasc_candidates(&analyzer, &model, "Sultanimizin", &opts);
+        let good = match cands.iter().find(|c| c.surface == "Sultanımızın") {
+            Some(c) => c,
+            None => panic!("expected 'Sultanımızın' candidate"),
+        };
+        let decoy = match cands.iter().find(|c| c.surface == "Sultanimizin") {
+            Some(c) => c,
+            None => panic!("expected 'Sultanimizin' decoy"),
+        };
+        let fg = extract_deasc_dense_features(&model, "Sultanimizin", "", "", "", good, false);
+        let fd = extract_deasc_dense_features(&model, "Sultanimizin", "", "", "", decoy, false);
+        assert!(
+            fg[20] > fd[20] && fg[21] > fd[21],
+            "expected root_uni_norm ({} vs {}) and oov_surface_root_uni_norm ({} vs {}) to favor Sultanımızın",
+            fg[20],
+            fd[20],
+            fg[21],
+            fd[21]
+        );
+        assert!(
+            (fg[22] - 1.0).abs() < 1e-6 && fd[22].abs() < 1e-6,
+            "expected secim preference on Sultanımızın (fg[22]={}, fd[22]={})",
+            fg[22],
+            fd[22]
+        );
+
+        let tier1_cands = generate_deasc_candidates(&analyzer, &s2_model, "varmi", &opts);
+        assert!(
+            tier1_cands
+                .iter()
+                .any(|c| c.surface == "varmı" && c.char_harmony_score > 0.0),
+            "Tier-1-only parse must NOT suppress S2 char-harmony scoring: {tier1_cands:?}"
+        );
+        let abbrev_cands = generate_deasc_candidates(&analyzer, &s2_model, "cs", &opts);
+        assert!(
+            abbrev_cands.iter().any(|c| c.is_oov_harmony),
+            "lowercase abbreviation must NOT suppress S2 OOV candidates: {abbrev_cands:?}"
         );
     }
 }
