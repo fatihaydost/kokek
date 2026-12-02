@@ -5,6 +5,16 @@ name: Python Tekerlekleri
 
 "on":
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "crates/kokek-core/**"
+      - "crates/kokek-ud-data/**"
+      - "crates/kokek-norm/**"
+      - "python/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/tekerlekler.yml"
   push:
     tags:
       - "v*"

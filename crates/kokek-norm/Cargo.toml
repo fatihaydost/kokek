@@ -1,15 +1,17 @@
 [package]
 name = "kokek-norm"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 description = "Türkçe metin normalizasyonu, deasciifier ve imla çekirdeği: sıfır dış bağımlılık"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fatihaydost/kokek"
 homepage = "https://fatihaydost.github.io/kokek/"
+readme = "README.md"
 keywords = ["turkish", "nlp", "normalization", "deasciifier", "spelling"]
 categories = ["text-processing", "algorithms"]
 include = [
     "Cargo.toml",
+    "README.md",
     "src/**",
     "data/norm.kkn1",
     "data/NORM.sha256",
@@ -22,7 +24,7 @@ serde = ["dep:serde", "kokek-core/serde"]
 train-hooks = []
 
 [dependencies]
-kokek-core = { version = "0.1.0", path = "../kokek-core", default-features = false }
+kokek-core = { version = "0.5.0", path = "../kokek-core", default-features = false }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]

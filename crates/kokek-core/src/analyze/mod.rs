@@ -591,8 +591,8 @@ impl Analyzer {
         crate::normalize::suggest::suggest_with_budget(self, word, max_results, budget)
     }
 
-    /// Returns up to `max_results` spelling suggestions for `word` using custom [`SuggestBudget`]
-    /// search bounds and early-exit controls.
+    /// Returns up to `max_results` spelling suggestions for `word` using custom
+    /// [`crate::SuggestBudget`] search bounds and early-exit controls.
     pub fn suggest_with_budget(
         &self,
         word: &str,

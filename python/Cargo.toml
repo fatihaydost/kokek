@@ -1,6 +1,6 @@
 [package]
 name = "kokek-py"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 description = "kokek için Python bağlayıcısı"
 # Python bağlayıcısı tam okuma (lemma + UPOS) için `kokek/ud` (CC BY-SA 4.0) ağırlıklarını gömer.

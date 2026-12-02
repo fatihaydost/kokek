@@ -1,6 +1,7 @@
 # kokek sürekli entegrasyon iş akışı:
-# Rust çalışma alanı (biçim, clippy, rustdoc, ikili doğrulama, sıfır bağımlılık, testler, Tantivy),
-# WebAssembly (WASM/Node), Python (PyO3) ve Miri (WASM C ABI bellek güvenliği) kanallarını paralel doğrular.
+# Rust çalışma alanı (biçim, clippy, rustdoc, ikili doğrulama, sıfır bağımlılık, testler, Tantivy, paketleme),
+# WebAssembly (WASM/Node + slim boyut bütçesi), Python (PyO3) ve Miri (WASM C ABI bellek güvenliği)
+# kanallarını paralel doğrular.
 name: Sürekli Entegrasyon (CI)
 
 "on":
@@ -21,7 +22,7 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust Çekirdek ve Çalışma Alanı
+    name: Rust Çekirdek, Norm ve Çalışma Alanı
     runs-on: ubuntu-latest
     steps:
       - name: Kaynak kodunu indir
@@ -36,52 +37,72 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Kod biçimini denetle (rustfmt)
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path python/Cargo.toml -- --check
 
       - name: Statik denetimleri çalıştır (clippy)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo clippy --workspace --all-targets --features ud -- -D warnings
+          cargo clippy --features norm --all-targets -- -D warnings
           cargo clippy -p kokek-core -p kokek-cli -p kokek-wasm --all-targets --features slim -- -D warnings
-          cargo clippy -p kokek-core -p kokek-train --all-targets --all-features -- -D warnings
-          cargo clippy -p kokek-core -p kokek-compiler -p kokek-tantivy -p kokek-wasm --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-core -p kokek-norm -p kokek-train --all-targets --all-features -- -D warnings
+          cargo clippy -p kokek-core -p kokek-ud-data -p kokek-norm -p kokek-cli -p kokek-compiler -p kokek-tantivy -p kokek-wasm --lib --bins -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
           cargo clippy -p kokek-core --lib --features ud -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
           cargo clippy -p kokek-core -p kokek-wasm --lib --features slim -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
-          cargo clippy -p kokek-cli --bins -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-norm --no-default-features --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-cli --no-default-features --bins -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
           cargo clippy -p kokek-cli --bins --features slim -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
           cargo clippy -p kokek-cli --bins --features ud -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+          cargo clippy -p kokek-wasm --features norm-engine --lib -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 
       - name: Belge üretimini denetle (rustdoc)
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
+        run: |
+          cargo doc --workspace --no-deps
+          cargo doc -p kokek-norm --no-default-features --no-deps
 
-      - name: kokek-core ve kokek-cli sıfır dış bağımlılığını doğrula
+      - name: Sıfır dış çalışma zamanı bağımlılığını doğrula (cargo tree)
         run: |
           set -euo pipefail
-          for extra in "" "--features ud" "--features slim"; do
+          for extra in "" "--features slim"; do
             # shellcheck disable=SC2086
             deps="$(cargo tree -p kokek-core --edges normal --depth 1 $extra)"
             printf 'kokek-core (%s):\n%s\n' "${extra:-default}" "$deps"
             test "$(printf '%s\n' "$deps" | wc -l)" -eq 1
           done
-          cli_deps="$(cargo tree -p kokek-cli --edges normal --depth 1)"
-          printf 'kokek-cli:\n%s\n' "$cli_deps"
-          test "$(printf '%s\n' "$cli_deps" | wc -l)" -eq 2
-          printf '%s\n' "$cli_deps" | grep -q 'kokek-core'
 
-      - name: Derlenmiş ikili varlıkları doğrula (SHA-256 ve kokek-compiler verify)
+          core_ud="$(cargo tree -p kokek-core --edges normal --depth 1 --features ud)"
+          printf 'kokek-core (--features ud):\n%s\n' "$core_ud"
+          test "$(printf '%s\n' "$core_ud" | wc -l)" -eq 2
+          printf '%s\n' "$core_ud" | grep -q 'kokek-ud-data'
+
+          ud_deps="$(cargo tree -p kokek-ud-data --edges normal --depth 1)"
+          printf 'kokek-ud-data:\n%s\n' "$ud_deps"
+          test "$(printf '%s\n' "$ud_deps" | wc -l)" -eq 1
+
+          norm_deps="$(cargo tree -p kokek-norm --edges normal --depth 1)"
+          printf 'kokek-norm:\n%s\n' "$norm_deps"
+          test "$(printf '%s\n' "$norm_deps" | wc -l)" -eq 2
+          printf '%s\n' "$norm_deps" | grep -q 'kokek-core'
+
+          cli_deps="$(cargo tree -p kokek-cli --edges normal --depth 1)"
+          printf 'kokek-cli (default):\n%s\n' "$cli_deps"
+          test "$(printf '%s\n' "$cli_deps" | wc -l)" -eq 3
+          printf '%s\n' "$cli_deps" | grep -q 'kokek-core'
+          printf '%s\n' "$cli_deps" | grep -q 'kokek-norm'
+
+          cli_min="$(cargo tree -p kokek-cli --edges normal --depth 1 --no-default-features)"
+          printf 'kokek-cli (--no-default-features):\n%s\n' "$cli_min"
+          test "$(printf '%s\n' "$cli_min" | wc -l)" -eq 2
+          printf '%s\n' "$cli_min" | grep -q 'kokek-core'
+
+      - name: Derlenmiş KKL1/KKM1 ve KKN1 ikili varlıklarını doğrula (--verify-only)
         run: |
-          set -euo pipefail
-          sha256sum -c data/BINARY.sha256
-          sha256sum -c data/MODELLER.sha256
-          sha256sum -c data/SLIM.sha256
-          cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon.kkl1
-          cargo run --release -p kokek-compiler -- verify --kkl1 data/lexicon_slim.kkl1
-          cargo run --release -p kokek-compiler -- verify --kkm1 data/secim.kkm1 --kind analysis --verify-accuracy data/secim.bin
-          cargo run --release -p kokek-compiler -- verify --kkm1 data/secim_slim.kkm1 --kind analysis
-          cargo run --release -p kokek-compiler -- verify --kkm1 data/lemma.kkm1 --kind lemma --verify-accuracy data/lemma.bin
-          cargo run --release -p kokek-compiler -- verify --kkm1 data/upos.kkm1 --kind upos --verify-accuracy data/upos.bin
+          ./tools/modelleri-egit.sh --verify-only
+          ./tools/norm-egit.sh --verify-only
 
       - name: kokek-compiler testlerini çalıştır (gerçek veri roundtrip dahil)
         run: cargo test -p kokek-compiler
@@ -89,21 +110,89 @@ jobs:
       - name: Çalışma alanı testlerini çalıştır (varsayılan izin verici kip)
         run: cargo test --workspace
 
-      - name: UD, slim ve eğitim kancası özellikleriyle testleri çalıştır
+      - name: Norm, UD, slim ve tüm özellik matrisleriyle testleri çalıştır
         run: |
           cargo test --workspace --features ud
+          cargo test --features norm
+          cargo test -p kokek-norm
+          cargo test -p kokek-norm --no-default-features
+          cargo test -p kokek-norm --all-features
+          cargo test -p kokek-cli
+          cargo test -p kokek-cli --no-default-features
+          cargo test -p kokek-cli --features slim
           cargo test -p kokek-core --lib --features slim
           cargo test -p kokek-wasm --lib --features slim
-          cargo test -p kokek-cli --features slim
+          cargo test -p kokek-wasm --lib --features norm-engine
           cargo test -p kokek-core --all-features
 
       - name: Tantivy kıyas örneğini çalıştır
         run: cargo run --release -p kokek-tantivy --example kiyas
 
-      - name: Crate paketleme içeriğini doğrula
+      - name: Crate paketleme, lisans ayrımı, boyut bütçesi ve izole derlemeyi doğrula
         run: |
-          cargo package --no-verify --allow-dirty -p kokek-core
-          cargo package --list --allow-dirty -p kokek
+          set -euo pipefail
+          cargo package --allow-dirty \
+            -p kokek-ud-data \
+            -p kokek-core \
+            -p kokek-norm \
+            -p kokek \
+            -p kokek-cli \
+            -p kokek-tantivy
+
+          VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+
+          # Boyut sınırları (< 10 MiB crates.io limiti; kokek-norm <= 8.5 MiB)
+          for p in kokek-ud-data kokek-core kokek-norm kokek kokek-cli kokek-tantivy; do
+            crate_file="target/package/${p}-${VER}.crate"
+            test -f "$crate_file"
+            sz="$(stat -c '%s' "$crate_file")"
+            printf '%s: %s bayt\n' "$crate_file" "$sz"
+            test "$sz" -lt 10485760
+            if [ "$p" = "kokek-norm" ]; then
+              test "$sz" -le 8500000
+            fi
+          done
+
+          # kokek-core ve kokek-norm arşivlerinde CC BY-SA (lemma/upos) dosyası bulunmamalı
+          for p in kokek-core kokek-norm; do
+            crate_file="target/package/${p}-${VER}.crate"
+            if tar -tzf "$crate_file" | grep -iE 'lemma\.kkm1|upos\.kkm1|kokek-ud-data|UD\.sha256'; then
+              echo "HATA: $crate_file içinde beklenmeyen CC BY-SA veri dosyası bulundu!" >&2
+              exit 1
+            fi
+          done
+
+          # Tüm 6 .crate arşivini izole geçici dizinde [patch.crates-io] ile bağımsız derle
+          TMP_VERIFY="$(mktemp -d)"
+          trap 'rm -rf "$TMP_VERIFY"' EXIT
+          for p in kokek-ud-data kokek-core kokek-norm kokek kokek-cli kokek-tantivy; do
+            tar -xzf "target/package/${p}-${VER}.crate" -C "$TMP_VERIFY"
+          done
+          cat > "$TMP_VERIFY/Cargo.toml" <<EOF
+          [workspace]
+          resolver = "2"
+          members = [
+              "kokek-ud-data-${VER}",
+              "kokek-core-${VER}",
+              "kokek-norm-${VER}",
+              "kokek-${VER}",
+              "kokek-cli-${VER}",
+              "kokek-tantivy-${VER}",
+          ]
+
+          [patch.crates-io]
+          kokek-ud-data = { path = "kokek-ud-data-${VER}" }
+          kokek-core = { path = "kokek-core-${VER}" }
+          kokek-norm = { path = "kokek-norm-${VER}" }
+          kokek = { path = "kokek-${VER}" }
+          kokek-cli = { path = "kokek-cli-${VER}" }
+          kokek-tantivy = { path = "kokek-tantivy-${VER}" }
+          EOF
+          cargo check --manifest-path "$TMP_VERIFY/Cargo.toml" --workspace --all-targets
+          cargo check --manifest-path "$TMP_VERIFY/Cargo.toml" -p kokek-core --features ud
+          cargo check --manifest-path "$TMP_VERIFY/Cargo.toml" -p kokek --features norm
+          cargo test --manifest-path "$TMP_VERIFY/Cargo.toml" -p kokek-core --lib
+          cargo test --manifest-path "$TMP_VERIFY/Cargo.toml" -p kokek-norm --lib
 
   wasm:
     name: WebAssembly (WASM ve Node)
@@ -127,14 +216,21 @@ jobs:
         with:
           workspaces: "."
 
-      - name: kokek-core WASM hedef derlemesini doğrula
+      - name: kokek-core ve kokek-norm WASM hedef derlemesini doğrula
         run: |
           cargo check -p kokek-core --target wasm32-unknown-unknown
           cargo check -p kokek-core --no-default-features --target wasm32-unknown-unknown
           cargo check -p kokek-core --no-default-features --features slim --target wasm32-unknown-unknown
+          cargo check -p kokek-norm --no-default-features --target wasm32-unknown-unknown
 
-      - name: WASM ikilisini ve paket dosyalarını derle
-        run: ./tools/wasm.sh
+      - name: WASM ikilisini ve paket dosyalarını derle (slim < 2,3 MB kapısı dahil)
+        run: |
+          ./tools/wasm.sh
+          slim_bytes="$(stat -c '%s' wasm/kokek_wasm_slim.wasm)"
+          printf 'wasm/kokek_wasm_slim.wasm = %s B (< 2300000 B)\n' "$slim_bytes"
+          test "$slim_bytes" -lt 2300000
+          test -s wasm/norm.kkn1
+          test -s demo/norm.kkn1
 
       - name: WASM birim ve paket testlerini çalıştır
         working-directory: wasm
@@ -150,7 +246,7 @@ jobs:
       - name: Kararlı Rust araç zincirini kur
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: rustfmt, clippy
 
       - name: Python 3.12 ortamını kur
         uses: actions/setup-python@v5
@@ -172,8 +268,10 @@ jobs:
       - name: Python derleme ve test araçlarını yükle
         run: python -m pip install --upgrade pip maturin pytest mypy
 
-      - name: Python eklentisini statik denetimden geçir (clippy)
-        run: cargo clippy --manifest-path python/Cargo.toml --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+      - name: Python eklentisini biçim ve statik denetimden geçir (rustfmt & clippy)
+        run: |
+          cargo fmt --manifest-path python/Cargo.toml -- --check
+          cargo clippy --manifest-path python/Cargo.toml --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 
       - name: Python eklentisini derle ve kur
         run: maturin develop --release --manifest-path python/Cargo.toml
@@ -202,7 +300,9 @@ jobs:
       - name: Cargo bağımlılıklarını önbellekle
         uses: Swatinem/rust-cache@v2
 
-      - name: WASM C ABI testlerini Miri ile doğrula
+      - name: WASM C ABI testlerini Miri ile doğrula (default + norm-engine)
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo +nightly miri test -p kokek-wasm --lib abi::tests
+        run: |
+          cargo +nightly miri test -p kokek-wasm --lib abi::tests
+          cargo +nightly miri test -p kokek-wasm --features norm-engine --lib abi::tests

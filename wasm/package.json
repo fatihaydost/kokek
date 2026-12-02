@@ -1,7 +1,7 @@
 {
   "name": "kokek-wasm",
-  "version": "0.1.0",
-  "description": "Türkçe morfolojik çözümleyici, bölütleyici ve bağlamsal belirsizlik giderici (bağımlılıksız WebAssembly ES modülü)",
+  "version": "0.5.0",
+  "description": "Türkçe morfolojik çözümleyici, metin normalleştirici, deasciifier ve bağlamsal belirsizlik giderici (bağımlılıksız WebAssembly ES modülü)",
   "license": "MIT OR Apache-2.0",
   "homepage": "https://fatihaydost.github.io/kokek/",
   "repository": {
@@ -45,6 +45,8 @@
     "turkce",
     "morphology",
     "morfoloji",
+    "deasciifier",
+    "normalizer",
     "stemmer",
     "nlp",
     "search",

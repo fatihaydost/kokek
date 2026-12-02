@@ -1,6 +1,6 @@
 [package]
 name = "kokek-wasm"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 description = "kokek için tarayıcı bağlayıcısı: bağımlılıksız C ABI, JSON çıktı"
 license = "MIT OR Apache-2.0"

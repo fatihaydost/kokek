@@ -1,8 +1,8 @@
 [package]
 name = "kokek"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
-description = "Türkçe morfolojik çözümleyici: kök + ek bölütleme, Zemberek uyumlu, tarayıcı hedefli"
+description = "Türkçe morfolojik çözümleyici, metin normalleştirici, deasciifier ve bağlamsal belirsizlik giderici"
 # Varsayılan derlemede (`default = []`) yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü
 # (`lexicon.kkl1`, Apache-2.0) + MIT lisanslı `secim.kkm1` gömülür; isteğe bağlı `ud`
 # özelliği CC BY-SA 4.0 lisanslı `lemma.kkm1`/`upos.kkm1` ağırlıklarını ekler, bkz. `NOTICE`.
@@ -20,11 +20,11 @@ include = [
     "examples/cumle.rs",
     "examples/upos_cikti.rs",
     "tests/**",
-    "README.md",
-    "NOTICE",
-    "LICENSE-MIT",
-    "LICENSE-APACHE",
-    "Cargo.toml",
+    "/README.md",
+    "/NOTICE",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/Cargo.toml",
 ]
 
 [features]
@@ -36,8 +36,8 @@ serde = ["kokek-core/serde", "kokek-norm?/serde"]
 rayon = ["kokek-core/rayon"]
 
 [dependencies]
-kokek-core = { version = "0.1.0", path = "crates/kokek-core", default-features = false }
-kokek-norm = { version = "0.1.0", path = "crates/kokek-norm", optional = true }
+kokek-core = { version = "0.5.0", path = "crates/kokek-core", default-features = false }
+kokek-norm = { version = "0.5.0", path = "crates/kokek-norm", optional = true }
 
 [[example]]
 name = "hiz"

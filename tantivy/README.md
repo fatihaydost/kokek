@@ -6,7 +6,7 @@ Tantivy 0.27 için Türkçe morfolojik tokenizer ve sorgu ayrıştırıcısı. `
 
 ```toml
 [dependencies]
-kokek-tantivy = "0.1.0"
+kokek-tantivy = "0.5.0"
 tantivy = "0.27.0"
 ```
 
@@ -57,7 +57,7 @@ fn main() -> tantivy::Result<()> {
 }
 ```
 
-Özel sözlük (`Togg`, `fintek` vb.) eklemek için `kokek = { version = "0.1.0", default-features = false }` bağımlılığıyla `kaydet_ile` / `kaydet_iki_asamali_ile` kullanılır:
+Özel sözlük (`Togg`, `fintek` vb.) eklemek için `kokek = { version = "0.5.0", default-features = false }` bağımlılığıyla `kaydet_ile` / `kaydet_iki_asamali_ile` kullanılır:
 
 ```rust
 use std::sync::Arc;

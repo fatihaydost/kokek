@@ -1,8 +1,8 @@
 [package]
 name = "kokek-compiler"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
-description = "Offline compiler producing zero-copy KKL1 lexicon and KKM1 model binaries for kokek"
+description = "Offline compiler producing zero-copy KKL1/KKL2 lexicon, KKM1, and KKN1 model binaries for kokek"
 license = "MIT OR Apache-2.0"
 publish = false
 

@@ -1,5 +1,5 @@
 # kokek statik canlı vitrin (demo/) dağıtım iş akışı.
-# Not: demo/kokek_wasm.wasm ve demo/kokek.js dosyaları .gitignore içindedir;
+# Not: demo/kokek_wasm.wasm, demo/kokek.js ve demo/norm.kkn1 dosyaları .gitignore içindedir;
 # bu nedenle demo/ dizini yüklenmeden önce mutlaka wasm32-unknown-unknown hedefiyle
 # ./tools/wasm.sh çalıştırılarak güncel vitrin dosyaları üretilmelidir.
 name: Canlı Vitrin (GitHub Pages)
@@ -10,6 +10,8 @@ name: Canlı Vitrin (GitHub Pages)
       - main
     paths:
       - "src/**"
+      - "crates/kokek-core/**"
+      - "crates/kokek-norm/**"
       - "data/**"
       - "wasm/**"
       - "demo/**"
@@ -55,7 +57,7 @@ jobs:
         run: ./tools/wasm.sh
 
       - name: Vitrin çıktı dosyalarını doğrula
-        run: test -s demo/index.html && test -s demo/kokek.js && test -s demo/kokek_wasm.wasm
+        run: test -s demo/index.html && test -s demo/kokek.js && test -s demo/kokek_wasm.wasm && test -s demo/norm.kkn1
 
       - name: Vitrin paketini Pages çıktısı olarak yükle
         uses: actions/upload-pages-artifact@v3

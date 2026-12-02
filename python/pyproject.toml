@@ -2,12 +2,13 @@
 requires = ["maturin>=1.7,<2"]
 build-backend = "maturin"
 
-# Kaynak kod MIT OR Apache-2.0, Zemberek sözlüğü Apache-2.0, TrMor seçim modeli MIT;
-# pakete gömülü UD lemma ve UPOS modelleri (data/lemma.bin, data/upos.bin) ise
+# Kaynak kod MIT OR Apache-2.0, Zemberek sözlüğü Apache-2.0, TrMor seçim modeli MIT,
+# kokek-norm istatistiksel modeli (norm.kkn1) ODC-By 1.0 Produced Work / MIT OR Apache-2.0;
+# pakete gömülü UD lemma ve UPOS modelleri (kokek-ud-data: lemma.kkm1, upos.kkm1) ise
 # CC BY-SA 4.0 lisanslıdır (ayrıntılar için kök dizindeki NOTICE dosyasına bakınız).
 [project]
 name = "kokek"
-version = "0.1.0"
+version = "0.5.0"
 description = "Türkçe morfolojik çözümleyici, metin normalleştirici, deasciifier ve bağlamsal yazım denetimi (gömülü UD modelleri CC BY-SA 4.0, bkz. NOTICE)"
 requires-python = ">=3.10"
 license = "(MIT OR Apache-2.0) AND CC-BY-SA-4.0"

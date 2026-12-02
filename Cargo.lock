@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "kokek"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek-core",
  "kokek-norm",
@@ -527,21 +527,22 @@ dependencies = [
 
 [[package]]
 name = "kokek-cli"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek-core",
+ "kokek-norm",
 ]
 
 [[package]]
 name = "kokek-compiler"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek-core",
 ]
 
 [[package]]
 name = "kokek-core"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek-ud-data",
  "proptest",
@@ -552,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "kokek-norm"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek-compiler",
  "kokek-core",
@@ -561,7 +562,7 @@ dependencies = [
 
 [[package]]
 name = "kokek-tantivy"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek",
  "tantivy",
@@ -569,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "kokek-train"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek-compiler",
  "kokek-core",
@@ -578,13 +579,14 @@ dependencies = [
 
 [[package]]
 name = "kokek-ud-data"
-version = "0.1.0"
+version = "0.5.0"
 
 [[package]]
 name = "kokek-wasm"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "kokek",
+ "kokek-norm",
 ]
 
 [[package]]

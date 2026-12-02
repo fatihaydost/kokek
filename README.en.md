@@ -2,7 +2,7 @@
 
 > **Türkçe:** Bu belgenin Türkçe aslı için bkz. **[Türkçe README](README.md)** · **Live Browser Laboratory:** **[fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)**
 
-**kokek** is a zero-dependency, zero-copy (`KKL1`/`KKM1`) Turkish morphological analyzer, bidirectional generator (`generate`/`attach`), single-pass tokenizer, derivation-preserving stemmer, and exact-Viterbi contextual disambiguator written from scratch in Rust (`#![forbid(unsafe_code)]`, `Clone + Send + Sync`), with native bindings for **Tantivy**, **Python (PyO3 `abi3` + `kokek.compat`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into both deep dictionary roots and derivation-preserving stems, resolves sentence-level ambiguity, tolerates English-keyboard (ASCII) queries, and powers high-recall, high-precision Turkish full-text search and RAG pipelines:
+**kokek** is a zero-dependency, zero-copy (`KKL1`/`KKM1`/`KKN1`) Turkish morphological analyzer, text normalizer, contextual deasciifier, spellchecker, bidirectional generator (`generate`/`attach`), single-pass tokenizer, derivation-preserving stemmer, and exact-Viterbi contextual disambiguator written from scratch in Rust (`#![forbid(unsafe_code)]`, `Clone + Send + Sync`), with a zero-dependency **CLI** (`kokek-cli`) and native bindings for **Tantivy**, **Python (PyO3 `abi3` + `kokek.compat`)**, and **WebAssembly (browser & Node.js)**. It decomposes inflected and derived Turkish words into both deep dictionary roots and derivation-preserving stems, resolves sentence-level ambiguity, normalizes noisy text, restores missing diacritics, and powers high-recall, high-precision Turkish full-text search and RAG pipelines:
 
 ```text
 kitaplarımızdan → kitap+lar+ımız+dan   (root: kitap · stem: kitap · A3pl, P1pl, Abl)
@@ -50,17 +50,20 @@ Turkish is heavily agglutinative and morphophonemic. Standard suffix-stripping s
 
 > **Bilingual API & Compatibility Note:** All crates and bindings (`kokek`, `kokek-core`, `kokek-tantivy`, Python `kokek`, WebAssembly `kokek-wasm`) now share a unified **English primary API** (`Analyzer`, `Analysis`, `MorphemeId`, `Pos`, `SpanKind`, `UdFeats`, `generate`, `attach`, `syllabify`, `split_compound`, `restore_diacritics`), while zero-overhead Turkish compatibility aliases live in `kokek::tr`, `kokek_tantivy::tr`, and legacy Python/JS getters. Python also ships 1-line drop-in migration shims under `kokek.compat` (`zeyrek` and `TurkishStemmer`).
 
-### 1. Rust (`kokek`)
+### 1. Rust (`kokek` & `kokek-norm`)
 
-`default = []` is pure `MIT OR Apache-2.0` (zero external runtime crates, zero `CC BY-SA 4.0` weights). Opt into `ud` only when you need `CC BY-SA 4.0` UD lemma/UPOS models, or enable `serde` / `rayon` as needed:
+In `0.5.0`, `default = []` is pure `MIT OR Apache-2.0` (zero external runtime crates, zero `CC BY-SA 4.0` weights). Enable `norm` for `kokek-norm` text normalization (`MIT OR Apache-2.0`), or opt into `ud` only when you need `CC BY-SA 4.0` UD lemma/UPOS models from `kokek-ud-data` (`serde` and `rayon` are also optional):
 
 ```toml
 [dependencies]
 # Pure MIT OR Apache-2.0 default (lexicon.kkl1 + secim.kkm1 + rule-based UdFeats):
-kokek = "0.1"
+kokek = "0.5"
 
-# Optional features: `ud` (CC BY-SA 4.0 lemma.kkm1 + upos.kkm1), `serde`, `rayon`
-# kokek = { version = "0.1", features = ["ud"] }
+# Text normalization, contextual deasciification, and spellchecking (pure MIT OR Apache-2.0):
+# kokek = { version = "0.5", features = ["norm"] }
+
+# Optional features: `ud` (kokek-ud-data, CC BY-SA 4.0 lemma.kkm1 + upos.kkm1), `serde`, `rayon`
+# kokek = { version = "0.5", features = ["ud"] }
 ```
 
 ```rust
@@ -115,6 +118,59 @@ assert_eq!(fallback_root("claude"), "claude"); // bare ASCII identifiers stay un
 // Zero-overhead Turkish compatibility module: `use kokek::tr::{Cozumleyici, CozumleyiciTrExt};`
 analyzer.reset_dictionary(); // O(1) overlay reset
 ```
+
+### 1b. Text Normalization, Deasciification & Spellchecking (`kokek-norm`, v0.5)
+
+`kokek-norm` (`crates/kokek-norm/`, `#![forbid(unsafe_code)]`, zero external runtime deps, pure `MIT OR Apache-2.0`) pairs `kokek-core` with a single zero-copy `KKN1` artifact (`norm.kkn1`: `8.17 MB` raw / `6.87 MB` `gzip -9`). `Normalizer::new(&analyzer)` attaches the embedded model in **`0.031 ms`** (`0.628 ms` including `Analyzer::new()`, native Peak RSS **`21.16 MiB`**).
+
+```rust
+use kokek::Analyzer;
+use kokek::norm::{
+    CircumflexPolicy, DeasciifyOptions, NormalizeOptions, Normalizer, SpanOp,
+};
+
+let analyzer = Analyzer::new();
+let norm = Normalizer::new(&analyzer);
+
+// 1. Contextual deasciifier with configurable circumflex policy (Preserve / Restore / Strip):
+assert_eq!(norm.deasciify("iyi aksamlar"), "iyi akşamlar");
+let restore = DeasciifyOptions {
+    circumflex: CircumflexPolicy::Restore,
+    ..DeasciifyOptions::default()
+};
+assert_eq!(norm.deasciify_with("hikaye ruzgar", restore), "hikâye rüzgâr");
+
+// 2. Full Semi-Markov span-lattice normalization with UTF-8 byte-offset edits:
+assert_eq!(norm.normalize("tabiki evde kaldım"), "tabii ki evde kaldım");
+let detailed = norm.normalize_detailed("tabiki evde kaldım", NormalizeOptions::default());
+assert_eq!(detailed.edits.len(), 1);
+assert_eq!(detailed.edits[0].op, SpanOp::Split);
+
+// 3. Isolated and context-ranked spellchecking:
+assert!(norm.check_spelling("kitap"));
+assert!(!norm.check_spelling("ktiap"));
+assert_eq!(norm.suggest("ktiap", 3)[0].word, "kitap");
+let ctx = norm.suggest_in_context(&["iyi", "aksamlar"], 1, 5);
+assert_eq!(ctx[0].word, "akşamlar");
+
+// Turkish aliases: `use kokek::norm::tr::{Normallestirici, NormallestiriciTrExt};`
+```
+
+To build without embedded weights (for `wasm32-unknown-unknown` or external model loading), use `kokek-norm = { version = "0.5", default-features = false }` and load `norm.kkn1` via `NormalizationModel::from_file` or `NormalizationModel::from_vec` with `Normalizer::with_model`.
+
+### 1c. Command-Line Interface (`kokek-cli`)
+
+`kokek-cli` (`crates/kokek-cli/`, zero external runtime deps, `#![forbid(unsafe_code)]`, `MIT OR Apache-2.0`, `default = ["norm"]`) exposes morphology subcommands alongside `deasciify`, `normalize`, `spell`, and `KKN1`-aware `inspect`:
+
+```bash
+kokek deasciify "iyi aksamlar"
+kokek deasciify --circumflex restore "hikaye ruzgar"
+kokek normalize -f json "tabiki evde kaldım"
+kokek spell --context "iyi aksamlar"
+kokek inspect crates/kokek-norm/data/norm.kkn1
+```
+
+Build with `--no-default-features` for a morphology-only CLI without `kokek-norm`.
 
 ### 2. Tantivy (`kokek-tantivy`)
 
@@ -179,10 +235,19 @@ maturin build --release --manifest-path python/Cargo.toml -o target/wheels
 
 ```python
 import sqlite3
-from kokek import Analyzer, fallback_root
+from kokek import Analyzer, Normalizer, fallback_root
 
 # Initialize with optional custom dictionary entries:
 a = Analyzer(dictionary="Trendyol [P:Prop]\nTogg [P:Prop]\nfintek")
+
+# 0. v0.5 text normalization, deasciification & contextual spelling (shares `Analyzer` lexicon):
+n = Normalizer(analyzer=a)
+assert n.deasciify("iyi aksamlar") == "iyi akşamlar"
+assert n.normalize("tabiki evde kaldım") == "tabii ki evde kaldım"
+res = n.normalize_detailed("tabiki evde kaldım")
+assert res.edits[0].op == "split"
+assert not n.check_spelling("ktiap")
+assert n.suggest_in_context(["iyi", "aksamlar"], 1, max_results=3)[0].word == "akşamlar"
 
 # 1. Full sentence segmentation, contextual root, stem, UD lemma, UPOS, UD FEATS & O(1) char spans:
 text = "Gözlükçüler kulaklığımı onardı. Ankara'ya 1923'te gittik."
@@ -230,7 +295,7 @@ See [python/README.md](python/README.md) for `bm25s` / `rank-bm25` / `SQLite FTS
 
 ### 4. WebAssembly / JS & TS (`kokek-wasm`)
 
-Zero `wasm-bindgen` and zero runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`) and v0.3 S7 `wasm-release` full-parity binary (**`3,604,793 B` raw / `2,133,984 B` `gzip -9`**, `-10.2%` wire size; Node.js cold `load()` **`9.62 ms`**, first `analyzeText()` **`2.45 ms`**, O(1) `resetDictionary()` **`0.032 ms`**; see [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md)):
+Zero `wasm-bindgen` and zero JS runtime dependencies (`MIT OR Apache-2.0`). Runs in modern browsers and Node.js (≥ 18) with bundled TypeScript declarations (`kokek.d.ts`). In `v0.5`, the full WASM binary adds lazy-loaded `norm.kkn1` support (`0 B` embedded weights; **`20.25 MiB`** WASM linear memory with `norm.kkn1` loaded, well under the `40 MiB` budget), while `wasm/kokek_wasm_slim.wasm` remains untouched at **`2,293,670 B`** (`< 2.3 MB`). In the live demo ([fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/)), the **"Normalleştirme"** tab fetches `./norm.kkn1` only on first activation (zero bytes fetched on initial page load) and runs Full Normalization, Deasciifier, and Contextual Spelling directly in the browser:
 
 ```js
 import { load } from "kokek-wasm"; // or "./wasm/kokek.js" in static browser setups (alias: `yukle`)
@@ -239,6 +304,15 @@ import { load } from "kokek-wasm"; // or "./wasm/kokek.js" in static browser set
 const a = await load(undefined, {
   dictionary: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
 });
+
+// v0.5 lazy-loaded KKN1 normalizer (fetches `./norm.kkn1` on demand; unavailable on `slim`):
+await a.loadNormalizer();
+console.log(a.deasciify("iyi aksamlar"));                     // -> "iyi akşamlar"
+console.log(a.normalize("tabiki evde kaldım"));               // -> "tabii ki evde kaldım"
+console.log(a.normalizeDetailed("tabiki evde kaldım").edits);
+console.log(a.checkSpelling("ktiap"));                        // -> false
+console.log(a.suggestInContext(["iyi", "aksamlar"], 1, 3));   // -> [{ word: "akşamlar", ... }]
+a.unloadNormalizer();
 
 // Full contextual disambiguation with ASCII keyboard tolerance (`flexible: true`):
 const analysis = a.analyzeText("Ogrencilerimiz kitabini isikta okudu.", { flexible: true });
@@ -280,6 +354,33 @@ See [wasm/README.md](wasm/README.md) for complete `MiniSearch`, `Orama`, and `Fl
 ## Benchmarks & Evaluation
 
 All latency, memory, and throughput measurements were collected on an **11th Gen Intel Core i5-11400H** (**Tiger Lake-H / Willow Cove**, single-core pinned via `taskset -c 5`), with GPU neural baselines evaluated on an **NVIDIA GeForce RTX 3050 Laptop GPU**. For v0.3 before/after startup, RSS, quantization fidelity (`0.0000 pp` delta), and WASM footprint measurements against the frozen `430af6a` baseline, see [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md).
+
+### 0. v0.5 Normalization, Deasciification & Spellchecking (Sealed Run 3 `c3860fe5` vs Live Zemberek `0.20.1`)
+
+Measured under a zero-leakage locked evaluation protocol (`Intel Core i5-11400H`, `taskset -c 5`, 5 independent cold-process medians for speed/startup/RSS, `CacheConfig::Disabled` on `typos_4000`) comparing sealed Run 3 `norm.kkn1` (`SHA-256: c3860fe5...`) side-by-side against live `Zemberek 0.20.1`:
+
+| Metric | `kokek-norm` (Run 3) | `Zemberek 0.20.1` | Notes |
+|---|---:|---:|---|
+| Spellchecker `typos_4000` (ctx, Top-1 / Top-5 CI) | **`89.22%` / `95.45%`** | `55.75%` / `62.18%` | `+33.47 pp` Top-1 lead (isolated: `88.30%` / `95.50%`) |
+| Spellchecker median latency (`p50`, uncached) | **`476.5 µs`** | `181.7 µs` | isolated: `482.1 µs` |
+| Normalizer throughput (fresh `Analyzer`, `#Turki$hTweets`) | **`18.5k tok/s`** | `2.5k tok/s` | **`7.4×`** (`18,522` `[17.9k–18.8k]`) |
+| Deasciifier throughput (`#Turki$hTweets`) | **`82.8k tok/s`** | `15.5k tok/s` | **`5.4×`** (`82,784` `[80.5k–86.1k]`) |
+| Cold startup (`Normalizer::new` / w/ `Analyzer`) | **`0.031 ms`** (`0.628 ms`) | `4,017 ms` | zero-copy `KKN1` attach |
+| Native Peak RSS | **`21.16 MiB`** | `664 MiB` | **`31×`** lower memory |
+| Model size (`norm.kkn1` raw / `gzip -9`) | **`8.17 MB` / `6.87 MB`** | JVM + >50 MB | single shared zero-copy artifact |
+| WASM slim size / WASM linear memory w/ `norm.kkn1` | **`2,293,670 B`** / **`20.25 MiB`** | — | slim `< 2.3 MB` untouched; WASM `< 40 MiB` |
+| `TrMor2018 <DOC> b%10==9` formal preservation | **`99.52%`** (`40,447/40,644`) | — | `53.3k tok/s` |
+| `#Turki$hTweets` Deasc `Clean-IV` / `Foreign-keep` (CI) | **`99.49%`** CS / **`95.75%`** CI | `99.28%` CS / `89.96%` CI | ahead on both |
+| `#Turki$hTweets` Norm `Clean-IV` (CS) / `Foreign-keep` (CS / CI) | **`99.36%`** / **`74.19%` / `88.17%`** | `99.29%` / `57.59%` / `87.93%` | ahead on both CS & CI |
+| `#Turki$hTweets` Norm Pure Deascii (CS / CI) | **`93.64%` / `93.68%`** | `95.92%` / `96.61%` | `+2.20 pp` above standalone Deasciifier |
+| `#Turki$hTweets` Deasc Pure Deascii (CS / CI) | `91.39%` / `91.48%` | **`96.72%` / `96.86%`** | social-media gap (see below) |
+| `#Turki$hTweets` Norm `1 - WER` (CS / CI) | `87.33%` / `88.85%` | **`91.24%` / `93.09%`** | social-media gap (see below) |
+| `#Turki$hTweets` Norm `Sent Exact` (CS / CI) | `42.40%` / `47.15%` | **`57.55%` / `65.50%`** | social-media gap (see below) |
+
+**Social-media gap attribution & known `v0.5.0` caveats:**
+
+- `kokek-norm` is trained strictly zero-leakage from clean modern web prose (`moganai/turkishfineweb2-cleaned` / `FineWeb-2 tur_Latn`, ODC-By 1.0) and the `TrMor2018` training split, with zero `#Turki$hTweets` exposure during training or tuning. On `#Turki$hTweets`, standalone Deasciifier Pure Deascii (`91.39% CS / 91.48% CI`, while full `Normalizer` reaches `93.64% CS / 93.68% CI`), Normalizer `1 - WER` (`87.33% CS / 88.85% CI` vs Zemberek `91.24% / 93.09%`), and `Sent Exact` (`42.40% CS / 47.15% CI` vs Zemberek `57.55% / 65.50%`) trail Zemberek `0.20.1`'s Twitter-tuned colloquial lexicons. The gap is concentrated in informal social tags: `accent` (`57.35%` vs `85.12%`), `int` (`46.86%` vs `79.17%`), `unint` (`31.17%` vs `57.31%`), `proper` CS (`38.78%` vs `59.75%`), and `joint` (`0.00%`).
+- Known `v0.5.0` limitation: lowercase abbreviations absent from `S3` can be over-corrected by `Normalizer` (`OOV-well_formed-abbr` `56.83% CI`, e.g., `tşk → TSK`, `fbi → FB'i`, `yrd → yerde`). This narrow edge case is tracked for `v0.5.1`.
 
 ### 1. Zemberek 0.17.1 Candidate-Set Parity (`tools/altin-veri.sh`)
 
@@ -478,18 +579,25 @@ Vocabulary compression (Heaps' law $V = K \cdot N^\beta$), **5-seed × 5-fold st
 
 ---
 
-## Licensing
+## Packages & Licensing (`0.5.0`)
 
-`kokek` v0.3 enforces a strict compile-time separation between permissive (`MIT OR Apache-2.0`) and share-alike (`CC BY-SA 4.0`) artifacts:
+`kokek` `0.5.0` keeps permissive (`MIT OR Apache-2.0`) packages strictly separated from the share-alike (`CC-BY-SA-4.0`) UD model crate (`kokek-ud-data`):
 
-| Component | License | Included in default `kokek` / `kokek-core` (`default = []`), `kokek-tantivy`, & `kokek-wasm`? | Included in `features = ["ud"]` & Python wheel? |
-|---|---|---|---|
-| Source code (`crates/`, `src/`, `tantivy/`, `wasm/`, `python/`) | `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)) | Yes | Yes |
-| Compiled lexicon & abbreviations (`data/lexicon.kkl1`, `data/zemberek/*`, from Zemberek-NLP) | `Apache-2.0` ([NOTICE](NOTICE)) | Yes | Yes |
-| Exact-Viterbi disambiguation model (`data/secim.kkm1`, `1.45 MB`, from `TrMor2018`) | `MIT` ([NOTICE](NOTICE)) | Yes | Yes |
-| Rule-based UD v2 features (`Analysis::to_ud_feats()`, 0 learned weights) | `MIT OR Apache-2.0` | Yes | Yes |
-| Opt-in UD lemma & UPOS models (`data/lemma.kkm1` `1.07 MB`, `data/upos.kkm1` `1.02 MB`, from `UD_Turkish-BOUN/Kenet/Penn`) | **`CC BY-SA 4.0`** ([NOTICE](NOTICE)) | **No** *(100% `MIT OR Apache-2.0`)* | **Yes** |
+| Package | Version | License | Runtime Dependencies / Notes |
+|---|---:|---|---|
+| `kokek-core` | `0.5.0` | `MIT OR Apache-2.0` | `0` external deps, `#![forbid(unsafe_code)]`, `lexicon.kkl1` + `secim.kkm1` + rule-based `UdFeats` |
+| `kokek-ud-data` | `0.5.0` | `CC-BY-SA-4.0` | `0` deps, `#![forbid(unsafe_code)]`, opt-in (`ud` feature) `lemma.kkm1` + `upos.kkm1` |
+| `kokek-norm` | `0.5.0` | `MIT OR Apache-2.0` | `0` external deps (only `kokek-core`), `#![forbid(unsafe_code)]`, `norm.kkn1` (`ODC-By 1.0` Produced Work) |
+| `kokek` | `0.5.0` | `MIT OR Apache-2.0` | Root facade crate (`default = []`; optional `norm`, `ud`, `slim`, `serde`, `rayon`) |
+| `kokek-cli` | `0.5.0` | `MIT OR Apache-2.0` | `0` external deps (`kokek-core` + default `kokek-norm`), `#![forbid(unsafe_code)]` |
+| `kokek-tantivy` | `0.5.0` | `MIT OR Apache-2.0` | `kokek` + `tantivy 0.27`, `#![forbid(unsafe_code)]` |
+| `kokek-wasm` (npm) | `0.5.0` | `MIT OR Apache-2.0` | `0` JS deps; slim `2,293,670 B` (`< 2.3 MB`); lazy `norm.kkn1` (`20.25 MiB` WASM linear memory) |
+| `kokek` (Python) | `0.5.0` | `(MIT OR Apache-2.0) AND CC-BY-SA-4.0` | PyO3 `abi3` (Python ≥ 3.10), bundles `ud` + `kokek-norm`, PEP 561 `.pyi` |
 
-- `UD_Turkish-IMST` (`CC BY-NC-SA 4.0`) is strictly excluded from all training pipelines and binaries.
-- Benchmark and evaluation corpora (`TrMorphTester`, `TrMor2018`, `UD 2.18`, IR/TC datasets, and competitor JARs) are not stored in the repository and are fetched and SHA-256-verified on demand via `tools/veri-indir.sh` and `tools/altin-veri.sh` (see [makale/deneyler/README.md](makale/deneyler/README.md) and [kiyas/README.md](kiyas/README.md)).
-- Full v0.3 architectural specifications, before/after benchmarks, and attribution notices live in [ARCHITECTURE.md](ARCHITECTURE.md), [GLOSSARY.md](GLOSSARY.md), [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md), [docs/specs/](docs/specs/), and [NOTICE](NOTICE).
+- **Source code (`crates/`, `src/`, `tantivy/`, `wasm/`, `python/`):** `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
+- **Lexicon & abbreviations (`crates/kokek-core/data/lexicon.kkl1`, `data/zemberek/*`):** Zemberek-NLP, `Apache-2.0` ([NOTICE](NOTICE)).
+- **Disambiguation model (`crates/kokek-core/data/secim.kkm1`):** trained on `TrMor2018`, `MIT` ([NOTICE](NOTICE)).
+- **Normalization model (`crates/kokek-norm/data/norm.kkn1`, `8.17 MB` raw / `6.87 MB` `gzip -9`):** statistical weights trained on `FineWeb-2` (`moganai/turkishfineweb2-cleaned`, `ODC-By 1.0`) and `TrMor2018` (`MIT`); distributed as a Produced Work under ODC-By 1.0 §4.3 with license `MIT OR Apache-2.0` ([NOTICE](NOTICE)).
+- **Opt-in UD models (`kokek-ud-data`, `features = ["ud"]`: `lemma.kkm1`, `upos.kkm1`):** trained on `UD_Turkish-BOUN`, `UD_Turkish-Kenet`, and `UD_Turkish-Penn` (`CC-BY-SA-4.0`, [NOTICE](NOTICE)). `UD_Turkish-IMST` (`CC BY-NC-SA 3.0`) is strictly excluded from all training pipelines and binaries. Default `kokek`, `kokek-core`, `kokek-norm`, `kokek-cli`, `kokek-tantivy`, and `kokek-wasm` builds contain zero `CC-BY-SA-4.0` data files.
+- Benchmark and evaluation corpora (`TrMorphTester`, `TrMor2018`, `UD 2.18`, `#Turki$hTweets`, `typos_4000`, IR/TC datasets, and competitor JARs) are not stored in the repository and are fetched and SHA-256-verified on demand via `tools/veri-indir.sh` and `tools/altin-veri.sh` (see [makale/deneyler/README.md](makale/deneyler/README.md) and [kiyas/README.md](kiyas/README.md)).
+- Full architectural specifications, benchmarks, and attribution notices live in [ARCHITECTURE.md](ARCHITECTURE.md), [GLOSSARY.md](GLOSSARY.md), [docs/V03_BENCHMARKS.md](docs/V03_BENCHMARKS.md), [docs/specs/](docs/specs/), and [NOTICE](NOTICE).

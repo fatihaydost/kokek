@@ -1,18 +1,21 @@
 kokek
 Kaynak kodu MIT veya Apache-2.0 çift lisanslıdır (`LICENSE-MIT`, `LICENSE-APACHE`).
-Bu proje Zemberek-NLP'den uyarlanmış veri ve kurallar ile eğitilmiş model ağırlıkları içerir.
+Bu proje Zemberek-NLP'den uyarlanmış veri ve kurallar ile eğitilmiş istatistiksel model
+ağırlıkları içerir.
 
-## Çekirdek sözlük ve derin kök modeli (varsayılan derleme: `default = []`, MIT / Apache-2.0)
+## 1. Çekirdek sözlük ve derin kök modeli (`kokek-core`, `default = []`, MIT / Apache-2.0)
 
 Varsayılan derlemede (`default = []`, `crates/kokek-core/Cargo.toml` ve kök `Cargo.toml`;
 isteğe bağlı `slim` profili de dâhil) ikiliye yalnız aşağıdaki Apache-2.0 ve MIT lisanslı
-veriler gömülür; CC BY-SA 4.0 lisanslı UD ağırlıkları (`data/lemma.kkm1`, `data/upos.kkm1`)
-ve ilgili API'ler (`Reading` / `tr::Okuma`, `disambiguate_lemma` / `tr::cumle_lemma`,
-`disambiguate_full` / `tr::cumle_tam` / `tr::cumle_tam_esnek`, `disambiguate_upos` /
-`tr::cumle_upos`, `AnalyzerBuilder::with_lemma_model_bytes`,
-`AnalyzerBuilder::with_upos_model_bytes`) tamamen derleme dışında kalır:
+veriler gömülür; CC BY-SA 4.0 lisanslı UD ağırlıkları (`kokek-ud-data` kasasındaki
+`lemma.kkm1` ve `upos.kkm1`) ve ilgili API'ler (`Reading` / `tr::Okuma`,
+`disambiguate_lemma` / `tr::cumle_lemma`, `disambiguate_full` / `tr::cumle_tam` /
+`tr::cumle_tam_esnek`, `disambiguate_upos` / `tr::cumle_upos`,
+`AnalyzerBuilder::with_lemma_model_bytes`, `AnalyzerBuilder::with_upos_model_bytes`)
+tamamen derleme ve paketleme dışında kalır:
 
-data/zemberek/*.dict (derlenmiş KKL2 v2 ikilileri: data/lexicon.kkl1, data/lexicon_slim.kkl1):
+data/zemberek/*.dict (derlenmiş KKL2 v2 ikilileri:
+crates/kokek-core/data/lexicon.kkl1, crates/kokek-core/data/lexicon_slim.kkl1):
   Zemberek-NLP sözlük dosyaları (6 dosya: master-dictionary, non-tdk, person-names,
   proper, proper-from-corpus, abbreviations; locations-tr.dict hariç; 67.511 sözlük
   kaydı / 67.561 satır), değiştirilmeden (`crates/kokek-compiler` ile derlenir).
@@ -27,33 +30,60 @@ dosyasındaki noktalı kısaltmalardan türetilmiştir (aynı lisans; birkaç İ
 Kök öznitelik çıkarımı (yumuşama vb.) ve ek kalıpları Zemberek'in
 TurkishDictionaryLoader ve TurkishMorphotactics sınıflarına dayanır.
 
-data/secim.kkm1 (ve budanmış data/secim_slim.kkm1; eğitim ara dosyası data/secim.bin):
+crates/kokek-core/data/secim.kkm1 (ve budanmış crates/kokek-core/data/secim_slim.kkm1;
+eğitim ara dosyası data/secim.bin):
   belirsizlik giderme modeli, TrMor2018 belge-bölünmüş eğitim katmanından
   (`crates/kokek-train/src/bin/egit.rs`) eğitilmiş ve `crates/kokek-compiler` ile
   derlenmiştir.
   Copyright (c) 2018 Koç University AI Lab (ai-ku)
   MIT License, https://github.com/ai-ku/TrMor2018
 
-## İsteğe bağlı `ud` özelliği (`--features ud`, CC BY-SA 4.0)
+## 2. Metin normalleştirme, deasciifier ve imla modeli (`kokek-norm`, `MIT OR Apache-2.0` — ODC-By 1.0 Produced Work atıfı)
 
-`ud` Cargo özelliği varsayılan olarak kapalıdır (`default = []`). İsteğe bağlı olarak
-`--features ud` (veya `kokek = { ..., features = ["ud"] }`; ayrıca `python/` bağlayıcısı
-`ud` özelliğini etkinleştirir) açıldığında aşağıdaki CC BY-SA 4.0 model dosyaları ikiliye
-gömülür. Yalnızca MIT / Apache-2.0 koşullarıyla dağıtım için varsayılan derleme (`ud`
-özelliği açılmadan) kullanılmalıdır.
+`crates/kokek-norm/data/norm.kkn1` (ve `kokek-wasm` için tembel yüklenen `norm.kkn1` kopyası),
+ham derlem metni dağıtmaz; yalnızca eğitilmiş istatistiksel model parametrelerini (unigram
+log-olasılıkları, budanmış Kneser-Ney bigram değerleri, karakter uyumu ve algılayıcı
+ağırlıkları, ünsüz iskeleti ve bölme/birleştirme tabloları) içerir. Open Data Commons
+Attribution License v1.0 (ODC-By 1.0) §4.3 uyarınca `norm.kkn1` bir **Üretilmiş Eser
+(Produced Work)** niteliğindedir ve `kokek-norm` kaynak koduyla birlikte **MIT OR Apache-2.0**
+lisansıyla dağıtılır.
 
-data/lemma.kkm1 (eğitim ara dosyası data/lemma.bin): UD tarzı lemma modeli, Universal
-Dependencies UD_Turkish-BOUN, UD_Turkish-Kenet ve UD_Turkish-Penn eğitim ve geliştirme
-bölümlerinden (`crates/kokek-train/src/bin/egit.rs`, `ud` kipi) eğitilmiş ve
-`crates/kokek-compiler` ile derlenmiştir. (`UD_Turkish-IMST`, CC BY-NC-SA 3.0 lisansı
-nedeniyle eğitime girmez; yalnız bağımsız değerlendirmede kullanılır.) Bu ağaç bankaları
-CC BY-SA 4.0 lisanslıdır; model dosyası da CC BY-SA 4.0 koşullarıyla dağıtılır (kodun
-MIT/Apache-2.0 lisansından ayrı).
+Eğitim veri kaynakları (sızıntısız; `#Turki$hTweets`, `typos_4000` ve `UD_Turkish-IMST`
+eğitime hiç girmez):
+
+FineWeb-2 (HuggingFaceFW / Common Crawl, Türkçe temizlenmiş alt küme `moganai/turkishfineweb2-cleaned`):
+  Open Data Commons Attribution License (ODC-By) v1.0
+  https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
+  https://huggingface.co/datasets/moganai/turkishfineweb2-cleaned
+  https://opendatacommons.org/licenses/by/1-0/
+
+TrMor2018 (yalnız belge-bölünmüş `<DOC> b % 10 < 8` eğitim dilimi; `handtagged` ve kilitli `b % 10 == 9` hariç):
+  Copyright (c) 2018 Koç University AI Lab (ai-ku)
+  MIT License, https://github.com/ai-ku/TrMor2018
+
+## 3. İsteğe bağlı UD ağırlık kasası (`kokek-ud-data`, `--features ud`, CC BY-SA 4.0)
+
+`lemma.kkm1` ve `upos.kkm1` ağırlıkları, `kokek-core`'un saf `MIT OR Apache-2.0` paketinden
+tamamen ayrılarak bağımsız **`kokek-ud-data`** (`crates/kokek-ud-data/`, `license = "CC-BY-SA-4.0"`)
+kasasına taşınmıştır. `ud` Cargo özelliği varsayılan olarak kapalıdır (`default = []`).
+İsteğe bağlı olarak `--features ud` (veya `kokek = { ..., features = ["ud"] }`; ayrıca `python/`
+tekerleği `ud` özelliğini etkinleştirir) açıldığında aşağıdaki CC BY-SA 4.0 model dosyaları
+ikiliye gömülür. Yalnızca MIT / Apache-2.0 koşullarıyla dağıtım için `kokek-core`, `kokek-norm`,
+`kokek`, `kokek-cli`, `kokek-tantivy` ve `kokek-wasm` paketleri `ud` özelliği açılmadan
+kullanılmalıdır.
+
+crates/kokek-ud-data/data/lemma.kkm1 (eğitim ara dosyası data/lemma.bin):
+  UD tarzı lemma modeli, Universal Dependencies UD_Turkish-BOUN, UD_Turkish-Kenet ve
+  UD_Turkish-Penn eğitim ve geliştirme bölümlerinden (`crates/kokek-train/src/bin/egit.rs`,
+  `ud` kipi) eğitilmiş ve `crates/kokek-compiler` ile derlenmiştir. (`UD_Turkish-IMST`,
+  CC BY-NC-SA 3.0 lisansı nedeniyle eğitime girmez; yalnız bağımsız değerlendirmede kullanılır.)
+  Bu ağaç bankaları CC BY-SA 4.0 lisanslıdır; model dosyası da `kokek-ud-data` kasasında
+  CC BY-SA 4.0 koşullarıyla dağıtılır (kodun MIT/Apache-2.0 lisansından ayrı).
   https://github.com/UniversalDependencies/UD_Turkish-BOUN
   https://github.com/UniversalDependencies/UD_Turkish-Kenet
   https://github.com/UniversalDependencies/UD_Turkish-Penn
 
-data/upos.kkm1 (eğitim ara dosyası data/upos.bin): UPOS etiketleyici modeli, aynı ağaç
-bankalarının (UD_Turkish-BOUN, Kenet, Penn) eğitim ve geliştirme bölümlerinden
-(`crates/kokek-train/src/bin/egit_upos.rs`) eğitilmiş ve `crates/kokek-compiler` ile
-derlenmiştir; CC BY-SA 4.0.
+crates/kokek-ud-data/data/upos.kkm1 (eğitim ara dosyası data/upos.bin):
+  UPOS etiketleyici modeli, aynı ağaç bankalarının (UD_Turkish-BOUN, Kenet, Penn) eğitim ve
+  geliştirme bölümlerinden (`crates/kokek-train/src/bin/egit_upos.rs`) eğitilmiş ve
+  `crates/kokek-compiler` ile derlenmiştir; `kokek-ud-data` kasasında CC BY-SA 4.0 lisanslıdır.

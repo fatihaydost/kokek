@@ -1,6 +1,6 @@
 # kokek
 
-Turkish morphological analysis, generation, contextual disambiguation, and search-oriented stemming across Rust, Tantivy, Python, and WebAssembly. This glossary establishes the canonical domain vocabulary shared across code, documentation, and bindings.
+Turkish morphological analysis, generation, contextual disambiguation, text normalization, deasciification, spellchecking, and search-oriented stemming across Rust, CLI, Tantivy, Python, and WebAssembly. This glossary establishes the canonical domain vocabulary shared across code, documentation, and bindings.
 
 ## Language
 
@@ -101,3 +101,29 @@ _Avoid_: Custom dictionary, mutable lexicon, user dict, `ek_sozluk`
 **QuantizedModel**:
 A compact, version-validated disambiguation or tagging weight model whose learned parameters are stored in reduced precision for fast startup and small memory footprint across native and browser targets.
 _Avoid_: Weights file, perceptron map, binary blob, `model`
+
+**NormalizationModel**:
+A zero-copy, IEEE CRC-32 checksummed, schema-hash-verified `KKN1` binary artifact (`norm.kkn1`) packing sections `S0..S7` (unigrams with `CasingRole`, Kneser-Ney bigram lifts, char-harmony weights, foreign-keep and canonical brand tables, deasciifier perceptron weights, consonant skeletons, split/merge tables, and span-lattice perceptron weights) loaded either via compile-time embedding or runtime `from_vec`/`from_file`.
+_Avoid_: Norm weights, KKN blob, spelling dict, `norm_modeli`
+
+### Text Normalization & Spelling
+
+**Normalizer**:
+The high-level `Clone + Send + Sync` facade pairing an `Analyzer` with a `NormalizationModel` to perform contextual Turkish deasciification (`deasciify`), Semi-Markov span-lattice sentence normalization (`normalize`, `normalize_detailed`), and LM + context-ranked spellchecking (`check_spelling`, `suggest`, `suggest_in_context`).
+_Avoid_: Text cleaner, autocorrector, corrector, `duzeltici`
+
+**CircumflexPolicy**:
+The three-way orthographic policy (`Preserve`, `Restore`, `Strip`) governing Turkish circumflex vowels (`â`, `î`, `û`) during deasciification and normalization: `Preserve` keeps explicit input circumflexes and resolves contrastive minimal pairs (`kar`/`kâr`, `hala`/`hâlâ`) by context, `Restore` projects dictionary circumflexes onto rendered stems (`kagit` → `kâğıt`), and `Strip` removes all circumflexes.
+_Avoid_: Hat mode, accent flag, diacritic mode, `sapka_kural`
+
+**SpanEdit**:
+A single non-identity normalization change (`target != source`) anchored to an exact original text span (`source_start..source_end`, UTF-8 byte offsets in Rust/CLI/WASM and Unicode character indices in Python) together with its `source` slice, `target` replacement, and primary `SpanOp`; returned in ascending non-overlapping order by `normalize_detailed`.
+_Avoid_: Diff item, patch hunk, token change, `degisiklik`
+
+**SpanOp**:
+The nine-variant edit classification carried by every `SpanEdit`: `Deascii`, `Elongation`, `InformalVerb`, `Shorthand`, `Typo`, `Split`, `Merge`, `ProperCasing`, and `Apostrophe`.
+_Avoid_: Edit type, rewrite tag, change kind, `duzenleme_turu`
+
+**SpellSuggestion**:
+A single ranked spelling candidate returned by `Normalizer::suggest` or `Normalizer::suggest_in_context`, pairing the casing-preserving `word`, weighted Damerau-Levenshtein/diacritic `distance`, and combined LM + context ranking `score`.
+_Avoid_: Candidate word, correction tuple, typo hit, `oneri_sonucu`

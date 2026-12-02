@@ -1,6 +1,6 @@
 [package]
 name = "kokek-train"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 description = "Offline model training, feature ablation, and golden corpus evaluation tools for kokek"
 license = "MIT OR Apache-2.0"

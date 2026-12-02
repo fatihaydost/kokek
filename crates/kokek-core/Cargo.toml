@@ -1,6 +1,6 @@
 [package]
 name = "kokek-core"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 description = "Türkçe morfolojik çözümleyici çekirdeği: sıfır çalışma zamanı bağımlılığı"
 # Varsayılan derlemede (`default = []`) yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü
@@ -9,6 +9,7 @@ description = "Türkçe morfolojik çözümleyici çekirdeği: sıfır çalışm
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fatihaydost/kokek"
 homepage = "https://fatihaydost.github.io/kokek/"
+readme = "../../README.md"
 keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]
 categories = ["text-processing", "algorithms"]
 include = [
@@ -31,7 +32,7 @@ rayon = ["dep:rayon"]
 train-hooks = []
 
 [dependencies]
-kokek-ud-data = { version = "0.1.0", path = "../kokek-ud-data", optional = true }
+kokek-ud-data = { version = "0.5.0", path = "../kokek-ud-data", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 rayon = { version = "1", optional = true }
 

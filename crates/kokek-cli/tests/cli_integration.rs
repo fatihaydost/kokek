@@ -378,11 +378,17 @@ fn global_help_version_and_usage_exit_codes() {
 
     let ver = run_cli(&["--version"]);
     assert_eq!(ver.status.code(), Some(0));
-    assert_eq!(stdout_str(&ver).trim(), "kokek 0.1.0");
+    assert_eq!(
+        stdout_str(&ver).trim(),
+        concat!("kokek ", env!("CARGO_PKG_VERSION"))
+    );
 
     let short_ver = run_cli(&["-V"]);
     assert_eq!(short_ver.status.code(), Some(0));
-    assert_eq!(stdout_str(&short_ver).trim(), "kokek 0.1.0");
+    assert_eq!(
+        stdout_str(&short_ver).trim(),
+        concat!("kokek ", env!("CARGO_PKG_VERSION"))
+    );
 
     // Exit code 2 for CLI argument / usage errors.
     for bad_args in [
