@@ -1,21 +1,29 @@
-//! Execution of all 8 `kokek` CLI subcommands with buffered streaming I/O.
+//! Execution of all `kokek` CLI subcommands with buffered streaming I/O.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
+#[cfg(feature = "norm")]
+use std::path::Path;
 use std::path::PathBuf;
+#[cfg(feature = "norm")]
+use std::sync::Arc;
 
 use kokek_core::{
     Analysis, AnalysisMode, Analyzer, ApostrophePolicy, KokekError, MorphemeId, MwtSplitMode,
     OutputFormat as MorphFormat, Pos, PronounKind, SpanKind, SuffixSpec, fallback_root,
     sentence_spans,
 };
+#[cfg(feature = "norm")]
+use kokek_norm::{DeasciifyOptions, NormalizationModel, NormalizeOptions, Normalizer};
 
 use crate::args::{AnalyzeFormat, Command, OutputFormat, ParsedPos, help_text, version_string};
 use crate::inspect::run_inspect;
 use crate::json::{
     push_analyses, push_analysis, push_json_opt_str, push_json_str, push_strings, push_suggestions,
 };
+#[cfg(feature = "norm")]
+use crate::json::{push_normalized_sentence, push_spell_suggestions};
 use crate::{CliError, Out};
 
 pub(crate) fn execute(cmd: Command, out: &mut Out<'_>) -> Result<(), CliError> {
@@ -96,6 +104,117 @@ pub(crate) fn execute(cmd: Command, out: &mut Out<'_>) -> Result<(), CliError> {
         } => {
             let analyzer = build_analyzer(AnalysisMode::Strict, &dicts)?;
             run_suggest(&analyzer, max, format, &words, out)
+        }
+        Command::Deasciify {
+            circumflex,
+            known_only,
+            model,
+            format,
+            dicts,
+            text,
+        } => {
+            #[cfg(feature = "norm")]
+            {
+                let analyzer = build_analyzer(AnalysisMode::Strict, &dicts)?;
+                let normalizer = build_normalizer(&analyzer, model.as_deref())?;
+                let opts = DeasciifyOptions {
+                    circumflex: circumflex.into_policy(),
+                    preserve_foreign: true,
+                    known_words_only: known_only,
+                };
+                run_deasciify(&normalizer, opts, format, &text, out)
+            }
+            #[cfg(not(feature = "norm"))]
+            {
+                let _ = (circumflex, known_only, model, format, dicts, text);
+                Err(CliError::usage(
+                    "'deasciify' requires the 'norm' feature",
+                    crate::NORM_REBUILD_HINT,
+                ))
+            }
+        }
+        Command::Normalize {
+            circumflex,
+            restore_casing,
+            restore_apostrophe,
+            split_and_merge,
+            expand_informal,
+            fix_typos,
+            model,
+            format,
+            dicts,
+            text,
+        } => {
+            #[cfg(feature = "norm")]
+            {
+                let analyzer = build_analyzer(AnalysisMode::Strict, &dicts)?;
+                let normalizer = build_normalizer(&analyzer, model.as_deref())?;
+                let opts = NormalizeOptions {
+                    circumflex: circumflex.into_policy(),
+                    restore_casing,
+                    restore_apostrophe,
+                    split_and_merge,
+                    expand_informal,
+                    fix_typos,
+                    preserve_foreign: true,
+                };
+                run_normalize(&normalizer, opts, format, &text, out)
+            }
+            #[cfg(not(feature = "norm"))]
+            {
+                let _ = (
+                    circumflex,
+                    restore_casing,
+                    restore_apostrophe,
+                    split_and_merge,
+                    expand_informal,
+                    fix_typos,
+                    model,
+                    format,
+                    dicts,
+                    text,
+                );
+                Err(CliError::usage(
+                    "'normalize' requires the 'norm' feature",
+                    crate::NORM_REBUILD_HINT,
+                ))
+            }
+        }
+        Command::Spell {
+            context,
+            max,
+            model,
+            format,
+            dicts,
+            text,
+        } => {
+            #[cfg(feature = "norm")]
+            {
+                let analyzer = build_analyzer(AnalysisMode::Strict, &dicts)?;
+                let normalizer = build_normalizer(&analyzer, model.as_deref())?;
+                if context {
+                    run_spell_context(&normalizer, max, format, &text, out)
+                } else {
+                    run_spell_isolated(&normalizer, max, format, &text, out)
+                }
+            }
+            #[cfg(not(feature = "norm"))]
+            {
+                if context {
+                    return Err(CliError::usage(
+                        "'spell --context' requires the 'norm' feature",
+                        crate::NORM_REBUILD_HINT,
+                    ));
+                }
+                if model.is_some() {
+                    return Err(CliError::usage(
+                        "'spell --model' requires the 'norm' feature",
+                        crate::NORM_REBUILD_HINT,
+                    ));
+                }
+                let analyzer = build_analyzer(AnalysisMode::Strict, &dicts)?;
+                run_suggest(&analyzer, max, format, &text, out)
+            }
         }
         Command::Inspect { path, format } => run_inspect(&path, format, out),
     }
@@ -955,5 +1074,312 @@ fn run_suggest(
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(feature = "norm")]
+fn build_normalizer<'a>(
+    analyzer: &'a Analyzer,
+    model_path: Option<&Path>,
+) -> Result<Normalizer<'a>, CliError> {
+    match model_path {
+        Some(path) => {
+            let model = NormalizationModel::from_file(path).map_err(|err| {
+                CliError::runtime(format!("failed to load model {}: {err}", path.display()))
+            })?;
+            Ok(Normalizer::with_model(analyzer, Arc::new(model)))
+        }
+        None => Ok(Normalizer::new(analyzer)),
+    }
+}
+
+#[cfg(feature = "norm")]
+fn emit_deasciify_line(
+    normalizer: &Normalizer<'_>,
+    opts: DeasciifyOptions,
+    format: OutputFormat,
+    input: &str,
+    buf: &mut String,
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    buf.clear();
+    let result = normalizer.deasciify_with(input, opts);
+    match format {
+        OutputFormat::Text => {
+            buf.push_str(&result);
+            buf.push('\n');
+        }
+        OutputFormat::Json => {
+            buf.push_str("{\"input\":");
+            push_json_str(buf, input);
+            buf.push_str(",\"text\":");
+            push_json_str(buf, &result);
+            buf.push_str("}\n");
+        }
+        OutputFormat::Tsv => {
+            return Err(CliError::usage(
+                "invalid --format \"tsv\" for 'deasciify' (expected text or json)",
+                "Try 'kokek deasciify --help' for usage.",
+            ));
+        }
+    }
+    out.write_str(buf)
+}
+
+#[cfg(feature = "norm")]
+fn run_deasciify(
+    normalizer: &Normalizer<'_>,
+    opts: DeasciifyOptions,
+    format: OutputFormat,
+    text: &[String],
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    let mut buf = String::with_capacity(256);
+    if is_stdin_input(text) {
+        for_each_stdin_line(|line| {
+            emit_deasciify_line(normalizer, opts, format, line, &mut buf, out)?;
+            out.flush()
+        })
+    } else {
+        let joined = text.join(" ");
+        emit_deasciify_line(normalizer, opts, format, &joined, &mut buf, out)
+    }
+}
+
+#[cfg(feature = "norm")]
+fn emit_normalize_line(
+    normalizer: &Normalizer<'_>,
+    opts: NormalizeOptions,
+    format: OutputFormat,
+    input: &str,
+    buf: &mut String,
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    buf.clear();
+    match format {
+        OutputFormat::Text => {
+            let result = normalizer.normalize_with(input, opts);
+            buf.push_str(&result);
+            buf.push('\n');
+        }
+        OutputFormat::Json => {
+            let detailed = normalizer.normalize_detailed(input, opts);
+            push_normalized_sentence(buf, &detailed);
+            buf.push('\n');
+        }
+        OutputFormat::Tsv => {
+            return Err(CliError::usage(
+                "invalid --format \"tsv\" for 'normalize' (expected text or json)",
+                "Try 'kokek normalize --help' for usage.",
+            ));
+        }
+    }
+    out.write_str(buf)
+}
+
+#[cfg(feature = "norm")]
+fn run_normalize(
+    normalizer: &Normalizer<'_>,
+    opts: NormalizeOptions,
+    format: OutputFormat,
+    text: &[String],
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    let mut buf = String::with_capacity(256);
+    if is_stdin_input(text) {
+        for_each_stdin_line(|line| {
+            emit_normalize_line(normalizer, opts, format, line, &mut buf, out)?;
+            out.flush()
+        })
+    } else {
+        let joined = text.join(" ");
+        emit_normalize_line(normalizer, opts, format, &joined, &mut buf, out)
+    }
+}
+
+#[cfg(feature = "norm")]
+fn emit_spell_isolated_text_or_tsv(
+    normalizer: &Normalizer<'_>,
+    max: usize,
+    word: &str,
+    buf: &mut String,
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    buf.clear();
+    let suggestions = normalizer.suggest(word, max);
+    for s in &suggestions {
+        let _ = writeln!(buf, "{}\t{:.2}\t{:.2}", s.word, s.distance, s.score);
+    }
+    out.write_str(buf)
+}
+
+#[cfg(feature = "norm")]
+fn run_spell_isolated(
+    normalizer: &Normalizer<'_>,
+    max: usize,
+    format: OutputFormat,
+    words: &[String],
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    let mut buf = String::with_capacity(256);
+    if is_stdin_input(words) {
+        for_each_stdin_line(|line| {
+            for word in line.split_whitespace() {
+                if format == OutputFormat::Json {
+                    buf.clear();
+                    let suggestions = normalizer.suggest(word, max);
+                    push_spell_suggestions(&mut buf, &suggestions);
+                    buf.push('\n');
+                    out.write_str(&buf)?;
+                } else {
+                    emit_spell_isolated_text_or_tsv(normalizer, max, word, &mut buf, out)?;
+                }
+            }
+            out.flush()
+        })
+    } else {
+        let list: Vec<&str> = words.iter().flat_map(|s| s.split_whitespace()).collect();
+        if format == OutputFormat::Json {
+            buf.clear();
+            if list.len() == 1 {
+                let suggestions = normalizer.suggest(list[0], max);
+                push_spell_suggestions(&mut buf, &suggestions);
+            } else {
+                buf.push('[');
+                for (idx, word) in list.iter().enumerate() {
+                    if idx > 0 {
+                        buf.push(',');
+                    }
+                    let valid = normalizer.check_spelling(word);
+                    let suggestions = normalizer.suggest(word, max);
+                    buf.push_str("{\"input\":");
+                    push_json_str(&mut buf, word);
+                    let _ = write!(buf, ",\"valid\":{valid},\"suggestions\":");
+                    push_spell_suggestions(&mut buf, &suggestions);
+                    buf.push('}');
+                }
+                buf.push(']');
+            }
+            buf.push('\n');
+            out.write_str(&buf)
+        } else {
+            for (idx, word) in list.iter().enumerate() {
+                if idx > 0 && format == OutputFormat::Text {
+                    out.write_str("\n")?;
+                }
+                emit_spell_isolated_text_or_tsv(normalizer, max, word, &mut buf, out)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "norm")]
+fn emit_spell_context_line(
+    normalizer: &Normalizer<'_>,
+    max: usize,
+    format: OutputFormat,
+    input: &str,
+    buf: &mut String,
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    buf.clear();
+    let sentence_list = sentence_spans(input);
+    match format {
+        OutputFormat::Json => {
+            buf.push_str("{\"tokens\":[");
+            let mut emitted = 0usize;
+            for (_sentence, spans) in sentence_list {
+                let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
+                for (idx, span) in spans.iter().enumerate() {
+                    if !matches!(span.kind, SpanKind::Word) {
+                        continue;
+                    }
+                    if emitted > 0 {
+                        buf.push(',');
+                    }
+                    let valid = normalizer.check_spelling(span.text);
+                    let suggestions = normalizer.suggest_in_context(&surfaces, idx, max);
+                    buf.push_str("{\"word\":");
+                    push_json_str(buf, span.text);
+                    let _ = write!(buf, ",\"valid\":{valid},\"suggestions\":");
+                    push_spell_suggestions(buf, &suggestions);
+                    buf.push('}');
+                    emitted += 1;
+                }
+            }
+            buf.push_str("]}\n");
+            out.write_str(buf)
+        }
+        OutputFormat::Tsv => {
+            for (_sentence, spans) in sentence_list {
+                let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
+                for (idx, span) in spans.iter().enumerate() {
+                    if !matches!(span.kind, SpanKind::Word) {
+                        continue;
+                    }
+                    let valid = normalizer.check_spelling(span.text);
+                    let suggestions = normalizer.suggest_in_context(&surfaces, idx, max);
+                    if suggestions.is_empty() {
+                        let _ = writeln!(buf, "{}\t{valid}\t_\t_\t_", span.text);
+                    } else {
+                        for s in &suggestions {
+                            let _ = writeln!(
+                                buf,
+                                "{}\t{valid}\t{}\t{:.2}\t{:.2}",
+                                span.text, s.word, s.distance, s.score
+                            );
+                        }
+                    }
+                }
+            }
+            out.write_str(buf)
+        }
+        OutputFormat::Text => {
+            for (_sentence, spans) in sentence_list {
+                let surfaces: Vec<&str> = spans.iter().map(|s| s.text).collect();
+                for (idx, span) in spans.iter().enumerate() {
+                    if !matches!(span.kind, SpanKind::Word) {
+                        continue;
+                    }
+                    let valid = normalizer.check_spelling(span.text);
+                    let status = if valid { "ok" } else { "invalid" };
+                    let suggestions = normalizer.suggest_in_context(&surfaces, idx, max);
+                    let _ = write!(buf, "{}\t{status}\t", span.text);
+                    if suggestions.is_empty() {
+                        buf.push('-');
+                    } else {
+                        for (si, s) in suggestions.iter().enumerate() {
+                            if si > 0 {
+                                buf.push_str(", ");
+                            }
+                            let _ = write!(buf, "{} ({:.2}, {:.2})", s.word, s.distance, s.score);
+                        }
+                    }
+                    buf.push('\n');
+                }
+            }
+            out.write_str(buf)
+        }
+    }
+}
+
+#[cfg(feature = "norm")]
+fn run_spell_context(
+    normalizer: &Normalizer<'_>,
+    max: usize,
+    format: OutputFormat,
+    text: &[String],
+    out: &mut Out<'_>,
+) -> Result<(), CliError> {
+    let mut buf = String::with_capacity(256);
+    if is_stdin_input(text) {
+        for_each_stdin_line(|line| {
+            emit_spell_context_line(normalizer, max, format, line, &mut buf, out)?;
+            out.flush()
+        })
+    } else {
+        let joined = text.join(" ");
+        emit_spell_context_line(normalizer, max, format, &joined, &mut buf, out)
     }
 }

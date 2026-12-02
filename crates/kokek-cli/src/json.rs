@@ -3,6 +3,8 @@
 use std::fmt::Write as _;
 
 use kokek_core::{Analysis, OutputFormat as MorphFormat, Suggestion};
+#[cfg(feature = "norm")]
+use kokek_norm::{NormalizedSentence, SpanOp, SpellSuggestion};
 
 /// Appends `s` as an RFC 8259 JSON string literal (`"`, `\`, control characters `< 0x20`).
 pub(crate) fn push_json_str(out: &mut String, s: &str) {
@@ -134,6 +136,66 @@ pub(crate) fn push_suggestions(out: &mut String, items: &[Suggestion]) {
         push_json_str(out, &s.word);
         out.push_str(",\"distance\":");
         push_json_f32_fixed2(out, s.distance);
+        out.push('}');
+    }
+    out.push(']');
+}
+
+/// Returns the canonical PascalCase JSON string label for a [`SpanOp`].
+#[cfg(feature = "norm")]
+pub(crate) fn span_op_as_str(op: SpanOp) -> &'static str {
+    match op {
+        SpanOp::Deascii => "Deascii",
+        SpanOp::Elongation => "Elongation",
+        SpanOp::InformalVerb => "InformalVerb",
+        SpanOp::Shorthand => "Shorthand",
+        SpanOp::Typo => "Typo",
+        SpanOp::Split => "Split",
+        SpanOp::Merge => "Merge",
+        SpanOp::ProperCasing => "ProperCasing",
+        SpanOp::Apostrophe => "Apostrophe",
+    }
+}
+
+/// Appends a [`NormalizedSentence`] JSON object (`{"text":"...","edits":[...]}`).
+#[cfg(feature = "norm")]
+pub(crate) fn push_normalized_sentence(out: &mut String, res: &NormalizedSentence) {
+    out.push_str("{\"text\":");
+    push_json_str(out, &res.text);
+    out.push_str(",\"edits\":[");
+    for (idx, edit) in res.edits.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"source_start\":{},\"source_end\":{},\"source\":",
+            edit.source_start, edit.source_end
+        );
+        push_json_str(out, &edit.source);
+        out.push_str(",\"target\":");
+        push_json_str(out, &edit.target);
+        out.push_str(",\"op\":");
+        push_json_str(out, span_op_as_str(edit.op));
+        out.push('}');
+    }
+    out.push_str("]}");
+}
+
+/// Appends a JSON array of [`SpellSuggestion`] objects (`[{"word":"...","distance":...,"score":...}]`).
+#[cfg(feature = "norm")]
+pub(crate) fn push_spell_suggestions(out: &mut String, items: &[SpellSuggestion]) {
+    out.push('[');
+    for (idx, s) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"word\":");
+        push_json_str(out, &s.word);
+        out.push_str(",\"distance\":");
+        push_json_f32_fixed2(out, s.distance);
+        out.push_str(",\"score\":");
+        push_json_f32_fixed2(out, s.score);
         out.push('}');
     }
     out.push(']');

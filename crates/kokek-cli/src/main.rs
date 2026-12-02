@@ -1,6 +1,7 @@
 //! `kokek`: zero-dependency command-line interface for Turkish morphological analysis,
 //! stemming, root extraction, forward generation, dynamic suffix attachment, diacritic
-//! restoration, spelling suggestion, and `KKL1`/`KKM1` binary artifact inspection.
+//! restoration, contextual deasciification, sentence normalization, spellchecking, and
+//! `KKL1`/`KKM1`/`KKN1` binary artifact inspection.
 //!
 //! # Subcommands
 //! - `analyze`: sentence disambiguation (`--word` for all per-word morphological parses)
@@ -10,12 +11,15 @@
 //! - `attach`: smart Turkish dynamic suffix attachment (`Analyzer::attach`)
 //! - `restore`: Turkish diacritic restoration (`Analyzer::restore_diacritics`)
 //! - `suggest`: weighted Damerau-Levenshtein spelling suggestions (`Analyzer::suggest`)
-//! - `inspect`: zero-copy `KKL1` / `KKM1` header, schema, and CRC-32 verification
+//! - `deasciify`: contextual Turkish deasciifier (`kokek-norm`, requires `--features norm`)
+//! - `normalize`: Semi-Markov Turkish sentence normalizer (`kokek-norm`, requires `--features norm`)
+//! - `spell`: LM + context-ranked spellchecker (falls back to `kokek-core::suggest` without `norm`)
+//! - `inspect`: zero-copy `KKL1` / `KKM1` / `KKN1` header, schema, and CRC-32 verification
 //!
 //! # Exit Codes
 //! - `0`: Success (including clean termination on `BrokenPipe`)
 //! - `1`: Runtime, I/O, corrupt binary artifact, dictionary, or morphology error
-//! - `2`: Invalid CLI arguments or missing required parameters
+//! - `2`: Invalid CLI arguments, missing required parameters, or disabled optional feature
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +31,10 @@ mod json;
 use std::env;
 use std::io::{self, BufWriter, StdoutLock, Write};
 use std::process::ExitCode;
+
+/// Rebuild hint emitted with exit code `2` when a `kokek-norm` command runs without `norm`.
+#[cfg(not(feature = "norm"))]
+pub(crate) const NORM_REBUILD_HINT: &str = "Rebuild with: cargo build -p kokek-cli --features norm";
 
 /// Typed CLI outcome error mapping cleanly to UNIX exit codes (`0`, `1`, `2`).
 pub(crate) enum CliError {
