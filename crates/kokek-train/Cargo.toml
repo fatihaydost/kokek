@@ -33,38 +33,10 @@ required-features = ["ud"]
 name = "olc_kume"
 
 [[bin]]
-name = "makale_analiz"
-required-features = ["train"]
-
-[[bin]]
 name = "prob"
 
 [[bin]]
-name = "j2_olc"
-required-features = ["train"]
-
-[[bin]]
-name = "flex_ablasyon"
-required-features = ["train"]
-
-[[bin]]
-name = "m1b_kapsam"
-required-features = ["ud"]
-
-[[bin]]
-name = "m1a_dev_olc"
-required-features = ["train"]
-
-[[bin]]
-name = "m1b_dev_olc"
-required-features = ["train"]
-
-[[bin]]
 name = "tek_atis_olc"
-required-features = ["ud"]
-
-[[bin]]
-name = "tohum_olc"
 required-features = ["ud"]
 
 [[bin]]
