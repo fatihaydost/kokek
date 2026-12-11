@@ -1,6 +1,6 @@
 # kokek
 
-> **Türkçe:** [README.md](README.md) · **Live showcase (when GitHub Pages is enabled):** [fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/) (locally: `./tools/wasm.sh && python3 -m http.server -d demo 8080`)
+> **Türkçe:** [README.md](README.md) · **Live showcase:** [fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/) (locally: `./tools/wasm.sh && python3 -m http.server -d demo 8080`)
 
 A zero-dependency Turkish morphological analyzer, text normalizer, deasciifier, and spellchecker in Rust (`#![forbid(unsafe_code)]`, zero-copy `KKL2`/`KKM1`/`KKN1` binaries). One core engine backs Rust, CLI, Python, WebAssembly, and Tantivy.
 

@@ -1,6 +1,6 @@
 # kokek
 
-> **English:** [README.en.md](README.en.md) · **Canlı vitrin (GitHub Pages açıldığında):** [fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/) (yerelde: `./tools/wasm.sh && python3 -m http.server -d demo 8080`)
+> **English:** [README.en.md](README.en.md) · **Canlı vitrin:** [fatihaydost.github.io/kokek](https://fatihaydost.github.io/kokek/) (yerelde: `./tools/wasm.sh && python3 -m http.server -d demo 8080`)
 
 Rust ile yazılmış, dış çalışma zamanı bağımlılığı olmayan Türkçe morfolojik çözümleyici, metin normalleştirici, deasciifier ve yazım denetimi kütüphanesi (`#![forbid(unsafe_code)]`, sıfır kopyalı `KKL2`/`KKM1`/`KKN1` ikilileri). Rust, CLI, Python, WebAssembly ve Tantivy kanallarını tek çekirdekten besler.
 
