@@ -3,7 +3,7 @@
 # 1) İçsel (`VERI_DIZINI`, varsayılan: `veri/`):
 #    - TrMor2018 (ai-ku/TrMor2018 @ 481721b4, MIT) -> veri/trmor/trmor2018.train
 #    - UD 2.18 (UniversalDependencies @ r2.18) -> veri/ud/{BOUN,IMST,Kenet,Penn}-{train,dev,test}.conllu
-#      (BOUN/Kenet/Penn: CC BY-SA 4.0; IMST: CC BY-NC-SA 3.0 — yalnız bağımsız test ölçütü olarak kullanılır)
+#      (BOUN/Kenet/Penn: CC BY-SA 4.0; IMST: CC BY-NC-SA 4.0 — yalnız bağımsız test ölçütü olarak kullanılır)
 # 2) Dışsal IR/TC ve rakip önbelleği (`DENEY_DIZINI`, varsayılan: `~/.cache/kokek-deney`):
 #    - Zemberek 0.18.0 ve çalışma zamanı bağımlılığı olan 9 JAR -> zemberek-0.18.0/*.jar
 #    - GPA Deasciifier karar tablosu (zemberek-python==0.2.3 PyPI tekerleğinden) -> turkish_pattern_table.pickle

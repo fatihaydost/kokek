@@ -152,9 +152,9 @@ for (const profil of profiller) {
 
     assert.deepEqual(c.cozumle("Docker"), []);
     assert.deepEqual(c.cozumle("Groq"), []);
-    assert.deepEqual(c.cozumle("Labra"), []);
+    assert.deepEqual(c.cozumle("Solva"), []);
     const eklenen = c.sozlukEkle(
-      "Docker [P:Prop]\nGroq [P:Prop]\nLabra [P:Prop]\nkubek\nkokekle [P:Verb]\nşirketdaş"
+      "Docker [P:Prop]\nGroq [P:Prop]\nSolva [P:Prop]\nkubek\nkokekle [P:Verb]\nşirketdaş"
     );
     assert.equal(eklenen, 6);
     assert.equal(c.kokSayisi, tabanSayi + 6);
@@ -162,7 +162,7 @@ for (const profil of profiller) {
 
     assert.ok(c.cozumle("Docker").some((a) => a.kok === "docker" && a.tur === "OzelIsim"));
     assert.ok(c.cozumle("Groq").some((a) => a.kok === "groq" && a.tur === "OzelIsim"));
-    assert.ok(c.cozumle("Labra").some((a) => a.kok === "labra" && a.tur === "OzelIsim"));
+    assert.ok(c.cozumle("Solva").some((a) => a.kok === "solva" && a.tur === "OzelIsim"));
     assert.ok(c.cozumle("kubeği").some((a) => a.bolutleme === "kubek+i"));
     assert.ok(c.cozumle("kokekledik").some((a) => a.bolutleme === "kokekle+di+k"));
     assert.ok(
@@ -170,7 +170,7 @@ for (const profil of profiller) {
     );
 
     assert.equal(c.sozlukSifirla(), tabanSayi);
-    assert.deepEqual(c.cozumle("Labra"), []);
+    assert.deepEqual(c.cozumle("Solva"), []);
     assert.deepEqual(c.cozumle("Docker"), []);
   });
 
@@ -369,10 +369,10 @@ for (const profil of profiller) {
     assert.equal(Analyzer, Cozumleyici);
     assert.equal(load, yukle);
 
-    const analyzer = await load(wasmYolu, { dictionary: "Labra [P:Prop]\nlogla [P:Verb]" });
+    const analyzer = await load(wasmYolu, { dictionary: "Solva [P:Prop]\nlogla [P:Verb]" });
     const tabanSayi = analyzer.resetDictionary();
     assert.equal(analyzer.rootCount, tabanSayi);
-    assert.equal(analyzer.addDictionary("Labra [P:Prop]"), 1);
+    assert.equal(analyzer.addDictionary("Solva [P:Prop]"), 1);
     assert.equal(analyzer.rootCount, tabanSayi + 1);
     assert.equal(analyzer.resetDictionary(), tabanSayi);
 

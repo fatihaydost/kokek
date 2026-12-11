@@ -30,7 +30,8 @@ pub use oflazer::OflazerDialect;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum OutputFormat {
-    /// Native Zemberek long format (`[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl`).
+    /// Zemberek-style long format (`[kitap:Noun] kitap:Noun+lar:A3pl+ımız:P1pl+dan:Abl`),
+    /// emitting realized morphemes without zero-surface morphemes or secondary POS tags.
     ZemberekDefault,
     /// Strict Kemal Oflazer notation in one of 4 research dialects.
     Oflazer(OflazerDialect),

@@ -1,9 +1,9 @@
 //! Altın veriye karşı ölçüm:
-//! - Üç sütunlu TSV (`kelime\tkök\tek+ek`): `cargo run --release --example olc -- veri/isim.tsv`
+//! - Üç sütunlu TSV (`kelime\tkök\tek+ek`): `cargo run --release -p kokek-train --features ud --bin olc -- veri/altin-0.20.1/isim.tsv`
 //! - TrMor2018 (`<DOC` belge bölmesi `b % 10 == 9` test kümesi; `BOLME=cumle` ile `i % 10 == 9`):
-//!   `cargo run --release --example olc -- veri/trmor/trmor2018.train`
+//!   `cargo run --release -p kokek-train --features ud --bin olc -- veri/trmor/trmor2018.train`
 //! - UD CoNLL-U (`cumle_lemma` ve `cumle` kök doğruluğu):
-//!   `cargo run --release --example olc -- veri/ud/BOUN-test.conllu`
+//!   `cargo run --release -p kokek-train --features ud --bin olc -- veri/ud/BOUN-test.conllu`
 
 use kokek_core::phonology::{kucult, sapkasiz};
 use kokek_core::tr::{Analiz, AnalizTrExt, Cozumleyici, CozumleyiciTrExt, Tur, ZamirTur};

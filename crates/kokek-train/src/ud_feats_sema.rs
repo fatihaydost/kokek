@@ -1,7 +1,6 @@
 //! UD FEATS simetrik normalleştirme ve altın aday kümesi uyum yardımcıları.
 //!
-//! `dm-m1b-gate` (`m1b_kapsam`) ve M1b gözetimli eğitim/ölçüm (`egit`, `m1b_dev_olc`) tarafından
-//! ortak kullanılır; kurallar ağaç bankasından bağımsız ve simetriktir (altın UD FEATS ile aday
+//! Gözetimli eğitim ve ölçüm (`egit`, `tek_atis_olc`) tarafından ortak kullanılır; kurallar ağaç bankasından bağımsız ve simetriktir (altın UD FEATS ile aday
 //! `Analysis::to_ud_feats()` çıktılarına birebir aynı dönüşüm uygulanır).
 
 use std::collections::{BTreeMap, BTreeSet};

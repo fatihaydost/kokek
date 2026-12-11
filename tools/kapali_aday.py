@@ -1,6 +1,6 @@
 """Kapalı sınıf kökleri için aday kelime listesi: kök + ek kalıpları (bütün uyum biçimleriyle).
 Adayların çoğu geçersizdir; hangisinin geçerli olduğuna Zemberek (tools/Altin.java) karar verir.
-Kullanım: python3 tools/kapali_aday.py > veri/kapali_kelimeler.txt"""
+Kullanım: python3 tools/kapali_aday.py > veri/altin-0.20.1/kapali_kelimeler.txt"""
 import glob, itertools, re
 
 EKLI = {"Num", "Postp", "Ques", "Det"}

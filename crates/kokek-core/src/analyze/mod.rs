@@ -49,7 +49,7 @@ use search::{AZAMI_KELIME_BAYT, analyze_uncached};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnalysisMode {
-    /// Exact Turkish orthography; 100.00% Zemberek 0.17.1 candidate parity.
+    /// Exact Turkish orthography; Zemberek 0.20.1 segmentation-level parity (ADR-0006).
     #[default]
     Strict,
     /// Tolerates ASCII/diacritic-folded input under full Turkish phonological harmony.
@@ -112,7 +112,7 @@ pub struct Analyzer {
     pub(crate) cache: CacheHandle,
 }
 
-// Compile-time thread-safety contract (`ARCHITECTURE.md` §6, `docs/specs/core-engine.md` §1.4).
+// Compile-time thread-safety contract (`docs/ARCHITECTURE.md` §6, `docs/specs/core-engine.md` §1.4).
 const _: fn() = || {
     fn assert_clone_send_sync<T: Clone + Send + Sync>() {}
     assert_clone_send_sync::<Analyzer>();

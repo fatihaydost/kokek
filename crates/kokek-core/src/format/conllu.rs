@@ -523,7 +523,9 @@ impl ConlluSentence {
         Ok(sentences)
     }
 
-    /// Attaches 0-indexed syntactic `heads` and `deprels` matching `self.tokens.len()`.
+    /// Attaches CoNLL-U `HEAD` IDs (`0` = root, `1..=N` = 1-based token ID) and `DEPREL`
+    /// strings, indexed by 0-based position matching `self.tokens.len()`. Checks slice length
+    /// only; does not validate head ID bounds or tree acyclicity.
     pub fn with_dependencies(mut self, heads: &[u32], deprels: &[&str]) -> Result<Self> {
         if heads.len() != self.tokens.len() || deprels.len() != self.tokens.len() {
             return Err(KokekError::InvalidLayout {

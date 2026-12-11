@@ -110,17 +110,17 @@ def test_sayi_adres_ve_noktalama_turleri():
 
 
 def test_ozel_sozluk_ve_ascii_esnek_kip():
-    assert c.cozumle("Labra") == []
-    assert c.cozumle("Herdr") == []
+    assert c.cozumle("Solva") == []
+    assert c.cozumle("Veltor") == []
     assert c.cozumle("çörçilokların") == []
 
     ozel = kokek.Cozumleyici(
-        sozluk="Labra [P:Prop]\nHerdr [P:Prop]\nçörçilok\nkökekle [P:Verb]"
+        sozluk="Solva [P:Prop]\nVeltor [P:Prop]\nçörçilok\nkökekle [P:Verb]"
     )
     assert ozel.kok_sayisi == c.kok_sayisi + 4
-    assert any(a.bolutleme == "labra+dan" for a in ozel.cozumle("Labra'dan"))
-    assert any(a.kok == "herdr" and a.tur == "Ozel" for a in ozel.cozumle("Herdr"))
-    assert any(a.kok == "labra" and a.tur == "Ozel" for a in ozel.cozumle("Labra"))
+    assert any(a.bolutleme == "solva+dan" for a in ozel.cozumle("Solva'dan"))
+    assert any(a.kok == "veltor" and a.tur == "Ozel" for a in ozel.cozumle("Veltor"))
+    assert any(a.kok == "solva" and a.tur == "Ozel" for a in ozel.cozumle("Solva"))
     assert any(a.bolutleme == "çörçilok+u" for a in ozel.cozumle("çörçiloğu"))
     assert any(a.bolutleme == "kökekle+di+k" for a in ozel.cozumle("kökekledik"))
 
@@ -416,7 +416,7 @@ def test_ingilizce_birincil_api_ve_govde_kipi():
     assert kokek.Kelime is kokek.Token
     assert kokek.Parca is kokek.Span
 
-    analyzer = kokek.Analyzer(dictionary="Labra [P:Prop]\nkökekle [P:Verb]")
+    analyzer = kokek.Analyzer(dictionary="Solva [P:Prop]\nkökekle [P:Verb]")
     assert analyzer.root_count == analyzer.kok_sayisi == c.root_count + 2
     assert analyzer.add_dictionary("çörçilok") == 1
 
@@ -672,7 +672,7 @@ def test_v03_generate_attach_helpers_mode_and_reset():
     assert "Öğrenciler" in restored and "ışıkta" in restored
 
     # O(1) dictionary overlay reset
-    custom = kokek.Analyzer(dictionary="çörçilok\nLabra [P:Prop]")
+    custom = kokek.Analyzer(dictionary="çörçilok\nSolva [P:Prop]")
     base_count = strict.root_count
     assert custom.root_count == base_count + 2
     assert custom.analyze("çörçiloğu") != []
@@ -824,9 +824,9 @@ def test_v03_suggest():
     assert c.suggest("...") == []
 
     # Custom overlay dictionary suggestions
-    ozel = kokek.Analyzer(dictionary="Labra [P:Prop]\nçörçilok")
-    assert ozel.suggest("Labra")[0].distance == 0.0
-    assert ozel.suggest("Labraa")[0].word == "Labra"
+    ozel = kokek.Analyzer(dictionary="Solva [P:Prop]\nçörçilok")
+    assert ozel.suggest("Solva")[0].distance == 0.0
+    assert ozel.suggest("Solvaa")[0].word == "Solva"
     assert ozel.suggest("çörçilk")[0].word == "çörçilok"
     assert ozel.suggest("çörçiloklrdan")[0].word == "çörçiloklardan"
 

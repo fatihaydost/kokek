@@ -3,7 +3,7 @@
 # ikililerini (data/lexicon.kkl1, data/{secim,lemma,upos}.kkm1, data/BINARY.sha256)
 # bugünkü kodla, dondurulmuş tek tarifle eğitir, derler ve doğrular.
 #
-# Tarif (hakem kararı karar-kapi1-model.md §3 + S8-J7 + S8-J1; değiştirilmez, test sonucuna bakılarak tur/eşik/tohum/sıra denenmez):
+# Tarif (değiştirilmez, test sonucuna bakılarak tur/eşik/tohum/sıra denenmez):
 #   0) lexicon.kkl1: data/zemberek/ üzerinden kokek-compiler kkl1 (egit/egit_upos güncel sözlüğü gömsün).
 #   1) secim.bin   : kokek-train --features train --bin egit, TrMor2018 belge bölmesi (<DOC %10: <8 eğitim,
 #                    8 geliştirme, 9 test), 8 tur, karıştırma tohumu 7, eşik 0,8, gümüş onarım yalnız eğitimde,

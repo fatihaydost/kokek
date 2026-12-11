@@ -4,10 +4,12 @@ version = "0.5.0"
 edition = "2024"
 description = "Türkçe morfolojik çözümleyici, metin normalleştirici, deasciifier ve bağlamsal belirsizlik giderici"
 # Varsayılan derlemede (`default = []`) yalnız MIT/Apache-2.0 kod + Zemberek sözlüğü
-# (`lexicon.kkl1`, Apache-2.0) + MIT lisanslı `secim.kkm1` gömülür; isteğe bağlı `ud`
-# özelliği CC BY-SA 4.0 lisanslı `lemma.kkm1`/`upos.kkm1` ağırlıklarını ekler, bkz. `NOTICE`.
+# (`lexicon.kkl1`, `KKL2`, Apache-2.0) + MIT lisanslı `secim.kkm1` gömülür; isteğe bağlı `norm`
+# özelliği `kokek-norm` (`MIT OR Apache-2.0`), `ud` özelliği ise `kokek-ud-data` (`CC-BY-SA-4.0`)
+# kasasındaki `lemma.kkm1`/`upos.kkm1` ağırlıklarını ekler, bkz. `NOTICE`.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/fatihaydost/kokek"
+# Canlı vitrin (GitHub Pages etkinleştirildiğinde)
 homepage = "https://fatihaydost.github.io/kokek/"
 readme = "README.md"
 keywords = ["turkish", "morphology", "stemmer", "nlp", "search"]

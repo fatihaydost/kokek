@@ -124,8 +124,10 @@ export type ParcaTuru = TrSpanKind;
 export interface Token {
   readonly text: string;
   readonly metin: string;
+  /** Inclusive start offset in Unicode scalar values (code points), not JS UTF-16 code units. */
   readonly start: number;
   readonly bas: number;
+  /** Exclusive end offset in Unicode scalar values (code points), not JS UTF-16 code units. */
   readonly end: number;
   readonly son: number;
   readonly kind: SpanKind;
@@ -146,8 +148,10 @@ export type Parca = Token;
 export interface Sentence {
   readonly text: string;
   readonly metin: string;
+  /** Inclusive start offset in Unicode scalar values (code points), not JS UTF-16 code units. */
   readonly start: number;
   readonly bas: number;
+  /** Exclusive end offset in Unicode scalar values (code points), not JS UTF-16 code units. */
   readonly end: number;
   readonly son: number;
   readonly tokens: readonly Token[];

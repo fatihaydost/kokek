@@ -1,7 +1,7 @@
 //! Opt-in colloquial and social-media normalizer backing [`AnalysisMode::Informal`].
 //!
-//! Strictly isolated from [`AnalysisMode::Strict`] (100.00% Zemberek 0.17.1 parity) and
-//! [`AnalysisMode::Flexible`] (J2+J1 diacritic restoration). Four-stage architecture:
+//! Strictly isolated from [`AnalysisMode::Strict`] (Zemberek 0.20.1 segmentation-level parity,
+//! ADR-0006) and [`AnalysisMode::Flexible`] (J2+J1 diacritic restoration). Four-stage architecture:
 //!
 //! 1. **Letter elongation collapser** (`collapse_elongations`): collapses runs of `>= 3` identical
 //!    Turkish letters into 1- and 2-letter candidates (capped at 4 elongated groups, `<= 16`

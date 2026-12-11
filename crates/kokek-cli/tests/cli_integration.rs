@@ -1419,7 +1419,7 @@ fn inspect_rejects_corrupt_truncated_bad_magic_and_missing_files() {
 
 #[test]
 fn custom_dict_overlay_and_error_handling() {
-    let dict1 = TempFileGuard::new("d1.dict", b"Labra [P:Prop]\n");
+    let dict1 = TempFileGuard::new("d1.dict", b"Solva [P:Prop]\n");
     let dict2 = TempFileGuard::new(
         "d2.dict",
         b"\xc3\xa7\xc3\xb6r\xc3\xa7ilok [P:Noun; A:Voicing]\n",
@@ -1432,7 +1432,7 @@ fn custom_dict_overlay_and_error_handling() {
         "json",
         "--dict",
         dict1.path().to_str().expect("utf8"),
-        "Labra'dan",
+        "Solva'dan",
     ]);
     assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr_str(&out));
     let doc = parse_json(&stdout_str(&out));
@@ -1442,10 +1442,10 @@ fn custom_dict_overlay_and_error_handling() {
         .expect("analyses");
     assert!(
         parses.iter().any(|p| {
-            p.as_obj_get("root").and_then(JsonVal::as_str) == Some("labra")
+            p.as_obj_get("root").and_then(JsonVal::as_str) == Some("solva")
                 && p.as_obj_get("pos").and_then(JsonVal::as_str) == Some("ProperNoun")
         }),
-        "expected Labra ProperNoun parse: {parses:?}"
+        "expected Solva ProperNoun parse: {parses:?}"
     );
 
     // Repeatable --dict with generate
@@ -1668,13 +1668,18 @@ fn normalize_text_json_edits_toggles_model_and_stdin() {
     let model_path = norm_data_dir().join("norm.kkn1");
     let model_str = model_path.to_str().expect("utf8 path");
 
+    // The slim lexicon does not carry the proper noun `İsmail`, so a slim build leaves the token
+    // as typed; every other rewrite in the sentence is identical.
+    let (expected, min_edits) = if cfg!(feature = "slim") {
+        ("iyi akşamlar ismail tabii ki Ümraniye'de", 3)
+    } else {
+        ("iyi akşamlar İsmail tabii ki Ümraniye'de", 4)
+    };
+
     // Text output
     let t = run_cli(&["normalize", "iyi aksamlar ismail tabiki umraniyede"]);
     assert_eq!(t.status.code(), Some(0), "stderr: {}", stderr_str(&t));
-    assert_eq!(
-        stdout_str(&t).trim(),
-        "iyi akşamlar İsmail tabii ki Ümraniye'de"
-    );
+    assert_eq!(stdout_str(&t).trim(), expected);
 
     // JSON output: {text, edits[]} non-identity schema with exact UTF-8 byte offsets
     let input = "iyi aksamlar ismail tabiki umraniyede";
@@ -1683,15 +1688,15 @@ fn normalize_text_json_edits_toggles_model_and_stdin() {
     let jdoc = parse_json(&stdout_str(&j));
     assert_eq!(
         jdoc.as_obj_get("text").and_then(JsonVal::as_str),
-        Some("iyi akşamlar İsmail tabii ki Ümraniye'de")
+        Some(expected)
     );
     let edits = jdoc
         .as_obj_get("edits")
         .and_then(JsonVal::as_array)
         .expect("edits array");
     assert!(
-        edits.len() >= 4,
-        "expected >= 4 edits for {input:?}, got {edits:?}"
+        edits.len() >= min_edits,
+        "expected >= {min_edits} edits for {input:?}, got {edits:?}"
     );
     let mut prev_end = 0usize;
     let mut ops = Vec::new();
@@ -1721,10 +1726,12 @@ fn normalize_text_json_edits_toggles_model_and_stdin() {
         ops.push(op);
     }
     assert!(ops.contains(&"Deascii"), "missing Deascii in {ops:?}");
-    assert!(
-        ops.contains(&"ProperCasing"),
-        "missing ProperCasing in {ops:?}"
-    );
+    if !cfg!(feature = "slim") {
+        assert!(
+            ops.contains(&"ProperCasing"),
+            "missing ProperCasing in {ops:?}"
+        );
+    }
     assert!(ops.contains(&"Split"), "missing Split in {ops:?}");
     assert!(ops.contains(&"Apostrophe"), "missing Apostrophe in {ops:?}");
 

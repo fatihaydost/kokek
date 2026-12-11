@@ -178,7 +178,7 @@ mod tests {
     fn custom_dictionary_overlay_and_fast_reset() {
         let _guard = lock_unpoisoned(&TEST_LOCK);
         let base = kokek_reset_dictionary();
-        let lines = "Trendyol [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]\nfintek\n";
+        let lines = "Trendyol [P:Prop]\nTogg [P:Prop]\nSolva [P:Prop]\nfintek\n";
         let added = service::add_dictionary(lines).unwrap();
         #[cfg(not(feature = "slim"))]
         let expected_added = 3usize;
@@ -188,9 +188,9 @@ mod tests {
         assert_eq!(kokek_root_count(), base + expected_added);
         assert_eq!(kokek_kok_sayisi(), base + expected_added);
 
-        let j = service::analyze("Labra");
+        let j = service::analyze("Solva");
         assert!(
-            j.contains("\"root\":\"labra\"") && j.contains("\"pos\":\"ProperNoun\""),
+            j.contains("\"root\":\"solva\"") && j.contains("\"pos\":\"ProperNoun\""),
             "{j}"
         );
 
@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(kokek_root_count(), base + expected_added);
 
         assert_eq!(kokek_reset_dictionary(), base);
-        assert_eq!(service::analyze("Labra"), "[]");
+        assert_eq!(service::analyze("Solva"), "[]");
     }
 
     #[test]

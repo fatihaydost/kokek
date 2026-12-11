@@ -1433,6 +1433,8 @@ fn main() {
             match mod_sec {
                 EgitimModu::Greedy => {
                     let (mut t1, mut t2) = (BAS, BAS);
+                    // `i` drives the feature extractor as well as the gold lookup; keep the index form.
+                    #[allow(clippy::needless_range_loop)]
                     for i in 0..oz.len() {
                         e.c += 1.0;
                         upos_ozellikleri_v2(cu, oz, i, t1, t2, &mut f);

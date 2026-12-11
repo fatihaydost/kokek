@@ -981,7 +981,7 @@ struct ViterbiAgirlik<'a> {
     alan_ac: bool,
 }
 
-/// Deterministik SplitMix64 PRNG (0 dış bağımlılık, `j2_olc.rs` ile birebir aynı).
+/// Deterministik SplitMix64 PRNG (0 dış bağımlılık).
 struct Rng64(u64);
 
 impl Rng64 {

@@ -3020,13 +3020,8 @@ mod tests {
             }
         }
 
-        let path = std::env::var("TRMOR_PATH").unwrap_or_else(|_| {
-            if std::path::Path::new("veri/trmor/trmor2018.train").exists() {
-                "veri/trmor/trmor2018.train".to_string()
-            } else {
-                "<repo>/veri/trmor/trmor2018.train".to_string()
-            }
-        });
+        let path = std::env::var("TRMOR_PATH")
+            .unwrap_or_else(|_| "veri/trmor/trmor2018.train".to_string());
         assert!(
             !path.to_ascii_lowercase().contains("handtagged"),
             "handtagged forbidden"

@@ -10,6 +10,21 @@ build-backend = "maturin"
 name = "kokek"
 version = "0.5.0"
 description = "Türkçe morfolojik çözümleyici, metin normalleştirici, deasciifier ve bağlamsal yazım denetimi (gömülü UD modelleri CC BY-SA 4.0, bkz. NOTICE)"
+authors = [{ name = "Fatih Aydost" }]
+keywords = ["turkish", "nlp", "morphology", "stemmer", "lemmatizer", "deasciifier", "spellchecker", "normalization"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Natural Language :: Turkish",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Topic :: Text Processing :: Linguistic",
+]
 requires-python = ">=3.10"
 license = "(MIT OR Apache-2.0) AND CC-BY-SA-4.0"
 license-files = [

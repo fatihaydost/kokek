@@ -1,5 +1,5 @@
 """Rakamlı sözcük adayları: sayı × ek (kesmeli, kesmesiz) + derlemlerdeki rakamlı tokenlar.
-Geçerliliğe Zemberek karar verir (tools/Altin.java). Kullanım: python3 tools/sayi_aday.py > veri/sayi_kelimeler.txt"""
+Geçerliliğe Zemberek karar verir (tools/Altin.java). Kullanım: python3 tools/sayi_aday.py > veri/altin-0.20.1/sayi_kelimeler.txt"""
 import glob, re
 
 SAYI = [str(i) for i in range(0, 121)] + "200 300 450 1000 1500 1923 2000 2023 10000 100000 1000000 2500000 1000000000".split()

@@ -1,7 +1,7 @@
 //! Snowball kök kesicisi ile `kokek-tantivy`'nin iki kipini (`seçimli` ve `iki aşamalı`)
-//! TrMorphTester altın kümesi (`veri/kume.tsv`) üzerinde kümeleme duyarlılığı, kesinliği ve
+//! TrMorphTester altın kümesi (`veri/altin-0.20.1/kume.tsv`) üzerinde kümeleme duyarlılığı, kesinliği ve
 //! Tantivy indeksleme hızı açısından karşılaştırır:
-//! `cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`
+//! `cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/altin-0.20.1/kume.tsv`
 //!
 //! 1. **Tek köklü kelimeler:** Altındaki bütün Zemberek bölütlemeleri aynı köke inen kelimelerde
 //!    aynı kökten gelen kelime çiftleri aynı terimde buluşmalı (duyarlılık), farklı kökten gelenler
@@ -121,7 +121,7 @@ fn indeksleme_hizi_olc(
 fn main() {
     let yol = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "veri/kume.tsv".to_string());
+        .unwrap_or_else(|| "veri/altin-0.20.1/kume.tsv".to_string());
     let metin = std::fs::read_to_string(&yol)
         .unwrap_or_else(|e| panic!("{yol} okunamadı: {e} (kullanım: kume_kiyas [kume.tsv])"));
 
