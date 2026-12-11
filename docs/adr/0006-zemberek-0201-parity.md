@@ -8,7 +8,7 @@ Upgrade `kokek-core`'s morphotactic automaton (`130` states), `ExactPolicy` matc
 
 ## Context
 
-Between Zemberek `0.17.1` (2020) and `0.20.1` (2026-03-04), Zemberek updated both its lexicon (`KKL2` v2 in ADR-0005) and its morphotactics/analyzer behavior:
+Between Zemberek `0.17.1` (2020) and `0.20.1` (2026-11-26), Zemberek updated both its lexicon (`KKL2` v2 in ADR-0005) and its morphotactics/analyzer behavior:
 
 1. **Post-`0.17.1` morphotactic changes:** `deyip`/`yiyip` (`diyip` rejected), copula person guards for `FeelLike`/`Inf2`/`Inf3`/`FutPart`/`PastPart` allowing `Abl`/`Loc`/`Ins` (`yapmadadır`, `bakıştadır`, `erişteydiniz`, `kaplamalardaydın`, while rejecting bare `FeelLike` + copula person), `nCopBeforeA3pl` person guards (`radyolojilerdedirler` rejected), `nA3pl_ST` after `nPresent_S` taking `Past`/`Narr`/`Cond`/`While` (`naralarmış`), negative `AorPart` + `Abl` (`gelmezden`), question pronoun `P2pl` (`kiminiz`), `Abbreviation` allowing `P3sg`/`P3pl`/`Ness`/`With`/`Without` (`ABD'li`, `ABD'siz`, `ABD'lik`) without voiced stems (`Ank` ≠ `angın`), `FamilyMember` / `ImplicitP1sg` / `ImplicitP2sg` / `ImplicitDative` (`annemler`, `annemleri`, `annemlerim` rejected, `anneannenlerceğizlikdeki`), post-derivation `CompoundP3sg` enforcement on `ProperNoun`, `OPT_LAST_VOWEL_DROP` non-dropped stem constraints (`atıfı`/`atfı`, `avucu`/`avcu`, `mühürü`/`mührü`, `omuzu`/`omzu`, `zehiri`/`zehri`, `fuhuşu`/`fuhşu`), and foreign final-consonant harmony (`x -> s`, `q -> k`, `w -> v`).
 2. **Asymmetric circumflex matching:** Zemberek `0.20.1`'s `RuleBasedAnalyzer.matchesCircumflex` enforces that circumflexes explicitly typed in input (`â`/`î`/`û`) must match the dictionary headword's circumflexes at the same character index (`hâlâ` → ONLY `hâlâ:Adv`; `kâr` → ONLY `kâr:Noun`), while plain input continues to match circumflexed headwords (`hala` → `hâlâ:Adv` + `hal+a` + `hala:Noun`; `kağıt` → `kâğıt`).
@@ -50,7 +50,7 @@ Between Zemberek `0.17.1` (2020) and `0.20.1` (2026-03-04), Zemberek updated bot
 
 7. **Documented numeral/alphanumeric edge delta on `sayi_kume.tsv` (`34 FP / 41 FN` on `23,488` words):**
    - Alongside the `0`-FN non-numeral suites, `sayi_kume.tsv` exhibits `34` FP and `41` FN (`23,414/23,488 = 99.7%` exact words; `v0.3`: `5 FP / 16 FN`).
-   - The `34` FP stem primarily from the new runtime alphanumeric `Pos::ProperNoun` analyzer (`A46'dan`, `H7'ye`, `3G'ye`), while the `41` FN come from edge numeric/compound-numeral suffix and punctuation-attached rules in Zemberek `0.20.1`'s `Numeral` parser not mirrored verbatim in `kokek-core`'s numeric fast path. Both FP and FN counts remain outside the `olc_kume` allowlist and are reported openly.
+   - The `34` FP break down as `22` curly-apostrophe tokens (`16’da`, `1990’da`, where Zemberek's `analyze(String)` does not split `’`), `6` runtime alphanumeric `Pos::ProperNoun` tokens (`A46'dan`, `H7'ye`), `5` `hh:mm` time tokens (`9:30`), and `1` `1.Ligi'ne`. The `41` FN break down as `25` `hh.00'` time forms (`01.00'de`) and `16` `1-2` range forms (`1-2de`). Both FP and FN counts remain outside the `olc_kume` allowlist and are reported openly.
 
 ## Consequences
 
@@ -63,7 +63,7 @@ Between Zemberek `0.17.1` (2020) and `0.20.1` (2026-03-04), Zemberek updated bot
 | `kapali_kume.tsv` | `88,520` | `88,520` (`100.0%`) | `11,296` | **`0`** | **`0`** | `100.00%` exact |
 | `kume.tsv` | `163,112` | `163,017` (`99.9%`) | `267,267` | `279`* | **`0`** | *100% (`94` words) proven Zemberek `size>30` BFS artifact |
 | `fiil_tur_kume.tsv` | `167,504` | `167,491` (`100.0%`) | `258,328` | `23`* | **`0`** | *100% (`13` words) proven Zemberek `size>30` BFS artifact |
-| `sayi_kume.tsv` | `23,488` | `23,414` (`99.7%`) | `5,829` | `34` | `41` | Runtime alphanumeric `Pos::ProperNoun` stems (`34` FP) + edge numeric rules (`41` FN) |
+| `sayi_kume.tsv` | `23,488` | `23,414` (`99.7%`) | `5,829` | `34` | `41` | `34` FP (`22` curly `’`, `6` alnum, `5` `hh:mm`, `1` `1.Ligi'ne`) + `41` FN (`25` `hh.00'`, `16` `1-2`) |
 
-- Across all **`1,348,715`** non-numeral golden words (`kume` + `fiil_kume` + `isim_tur_kume` + `fiil_tur_kume` + `kapali_kume`), `kokek-core` achieves **`100.00%` recall (`0` FN)** and **`100.00%` morphotactic precision** (with `0` non-artifact discrepancies).
+- Across all **`1,348,715`** non-numeral golden words (`kume` + `fiil_kume` + `isim_tur_kume` + `fiil_tur_kume` + `kapali_kume`), `kokek-core` achieves **`100.00%` segmentation-level recall (`0` FN)** and **`100.00%` non-artifact segmentation-level precision** (full analysis metadata such as POS, morpheme tags, zero-surface suffixes, and secondary POS is not measured by `olc_kume`).
 - `Strict` speed on the 99.8% non-circumflex, single-pronunciation hot path remains zero-heap and unchanged; `0` external dependencies, `#![forbid(unsafe_code)]`, and `0` production `.unwrap()`/`.expect()` invariants hold unconditionally.

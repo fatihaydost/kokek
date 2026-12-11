@@ -1,78 +1,81 @@
 # kokek-tantivy
 
-Tantivy 0.27 için Türkçe morfolojik tokenizer ve sorgu ayrıştırıcısı. `kokek` çekirdeğini `default-features = false` ile kullanarak kelimeyi cümle bağlamına göre sözlük köküne indirger; ünsüz yumuşaması (`kitabı` → `kitap`), ünlü düşmesi (`gönlümüzden` → `gönül`), fiil çekimi (`okuyamadı` → `oku`), kesme işareti (`1923'te` → `1923`, `Ankara'ya` → `ankara`) ve klavye/ASCII yazım farklarını tek geçişte çözer.
+Tantivy 0.27 için Türkçe morfolojik tokenizer ve sorgu ayrıştırıcısı (`#![forbid(unsafe_code)]`, `MIT OR Apache-2.0`). `kokek` çekirdeğini `default-features = false` ile kullanır; ünsüz yumuşaması (`kitabı` → `kitap`), ünlü düşmesi (`gönlümüzden` → `gönül`), fiil çekimi (`okuyamadı` → `oku`), kesme işareti (`1923'te` → `1923`, `Ankara'ya` → `ankara`) ve klavye/ASCII yazım farklarını tek geçişte çözer.
 
 ## Kurulum
 
+`kokek-tantivy` henüz crates.io'da yayımlanmadı (`kokek-tantivy = "0.5"` yayım sonrası için planlanmaktadır). Şimdilik git bağımlılığıyla eklenebilir:
+
 ```toml
 [dependencies]
-kokek-tantivy = "0.5.0"
-tantivy = "0.27.0"
+kokek-tantivy = { git = "https://github.com/fatihaydost/kokek" }
+tantivy = "0.27"
+# Planlanan (crates.io yayımı sonrası): kokek-tantivy = "0.5"
 ```
 
-## Arama Kipleri
+## Arama kipleri
 
-1. **Seçimli tek kök (`kaydet`, `KokekTokenizer::secimli` — varsayılan):** Metni tek geçişli `kokek::bolutleme::cumle_parcalari` ile böler ve `Cozumleyici::cumle` ile bağlama göre belirsizliği giderilmiş **tek** sözlük kökü üretir (`"Doğadan ilham aldı."` → `doğa`, `"Sabah güneş doğdu."` → `doğ`). Sözlük dışı kesmesiz çekimli kelimelerde (`"Dockerdan"` → `docker`, `"podcastleri"` → `podcast`) yalın teknik terimleri (`"claude"`, `"vscode"`, `"sqlite"`) bozmadan `kokek::yedek_arama_koku` ile yüksek kesinlikli yedek kök üretir. `QueryParser::for_index`, öbek sorguları (`"devlet bakanlığı"`) ve pozisyonsuz (`IndexRecordOption::Basic`) şemalarla doğrudan çalışır.
-2. **İki aşamalı tüm kökler (`kaydet_iki_asamali` + `sorgu_ayristirici`, `KokekTokenizer::tum_kokler`):** İndekslemede kelimenin olası bütün sözlük köklerini (sözlük dışı kelimelerde `kokek::yedek_arama_kokleri` adaylarını, ör. `"Toggun"` → `toggun`, `togg`) aynı pozisyonda yazar, sorguda ise tek kök üreten `kokek_sorgu` analizörünü kullanır; çok anlamlı ve sözlükleşmiş türevlerde maksimum duyarlılık sağlar.
-3. **Klavye / ASCII `esnek` sorgu (`sorgu_ayristirici_esnek`, `KokekTokenizer::esnek`):** Türkçe harfler olmadan İngilizce klavyeyle yazılmış tek ve çok kelimeli sorguları (`"isiktan"`, `"gonlumuzden"`, `"yeni gozluk"`, `"kitabini"`, `"bakanligin"`) ses uyumu doğrulaması ve Türkçe yüzey bağlam onarımıyla gerçek Türkçe köklerine indirger. Hem seçimli hem iki aşamalı indekslerle birlikte çalışır.
+Birincil API İngilizcedir; Türkçe takma adlar (`kokek_tantivy::tr` ve `kaydet`, `kaydet_iki_asamali`, `sorgu_ayristirici_esnek`, `AD`) geriye dönük uyumluluk için korunur.
+
+1. **Seçimli tek gövde / tek kök (`register_stem` / `register`):** Metni tek geçişte böler ve bağlama göre belirsizliği giderilmiş tek yapım-koruyan gövde (`kulaklığım → kulaklık`) veya en derin sözlük kökü (`kulaklığım → kulak`) üretir. Sözlük dışı çekimli kelimelerde (`Dockerdan → docker`) yalın teknik terimleri (`claude`, `vscode`, `sqlite`) bozmadan `fallback_root` kullanır.
+2. **İki aşamalı tüm adaylar (`register_two_stage` / `register_stem_two_stage` + `query_parser`):** İndekslemede olası tüm kök/gövde adaylarını aynı konuma yazar, sorguda tek aday üretir; çok anlamlı kelimelerde en yüksek duyarlılığı verir.
+3. **ASCII / İngilizce klavye hoşgörüsü (`query_parser_stem_flexible` / `query_parser_flexible`):** Türkçe harfsiz sorguları (`isiktan kulakligim`) ses uyumu doğrulamasıyla Türkçe kök/gövdelerle eşleştirir.
 
 ## Kullanım
 
 ```rust
 use tantivy::collector::TopDocs;
 use tantivy::schema::{IndexRecordOption, Schema, STORED, TextFieldIndexing, TextOptions};
-use tantivy::{doc, Index};
+use tantivy::{Index, doc};
 
 fn main() -> tantivy::Result<()> {
     let mut sb = Schema::builder();
-    let secenek = TextOptions::default().set_stored().set_indexing_options(
+    let opts = TextOptions::default().set_stored().set_indexing_options(
         TextFieldIndexing::default()
-            .set_tokenizer(kokek_tantivy::AD)
+            .set_tokenizer(kokek_tantivy::TOKENIZER_NAME)
             .set_index_option(IndexRecordOption::WithFreqsAndPositions),
     );
-    let metin = sb.add_text_field("metin", secenek);
-    let baslik = sb.add_text_field("baslik", STORED);
+    let body = sb.add_text_field("body", opts);
+    let title = sb.add_text_field("title", STORED);
     let index = Index::create_in_ram(sb.build());
 
-    // Seçimli tek kök (varsayılan):
-    kokek_tantivy::kaydet(&index);
-    // İki aşamalı tüm kökler için: `kokek_tantivy::kaydet_iki_asamali(&index);`
+    kokek_tantivy::register_stem(&index); // Derin kök için: register(&index)
 
-    let mut yazar = index.writer(50_000_000)?;
-    yazar.add_document(doc!(
-        baslik => "Genelge",
-        metin => "Parlak ışıktan sonra devlet bakanlığı yeni açıklama yaptı."
+    let mut writer = index.writer(50_000_000)?;
+    writer.add_document(doc!(
+        title => "Not",
+        body => "Parlak ışıktan sonra gözlükçüler kablosuz kulaklığımı onardı."
     ))?;
-    yazar.commit()?;
+    writer.commit()?;
 
-    // Hem Türkçe hem İngilizce klavyeli (ASCII) sorguları eşleştirir:
-    let ayristirici = kokek_tantivy::sorgu_ayristirici_esnek(&index, vec![metin]);
-    let okuyucu = index.reader()?;
-    let arayici = okuyucu.searcher();
-
-    let sorgu = ayristirici.parse_query("isiktan bakanligin")?;
-    let sonuclar = arayici.search(&sorgu, &TopDocs::with_limit(5).order_by_score())?;
-    assert_eq!(sonuclar.len(), 1);
+    let parser = kokek_tantivy::query_parser_stem_flexible(&index, vec![body]);
+    let searcher = index.reader()?.searcher();
+    let query = parser.parse_query("isiktan kulakligim")?;
+    let hits = searcher.search(&query, &TopDocs::with_limit(5).order_by_score())?;
+    assert_eq!(hits.len(), 1);
     Ok(())
 }
 ```
 
-Özel sözlük (`Togg`, `fintek` vb.) eklemek için `kokek = { version = "0.5.0", default-features = false }` bağımlılığıyla `kaydet_ile` / `kaydet_iki_asamali_ile` kullanılır:
+Özel sözlük (`Togg`, `fintek` vb.) eklemek için `kokek = { git = "https://github.com/fatihaydost/kokek", default-features = false }` bağımlılığıyla `register_with` / `register_stem_with` kullanılabilir:
 
 ```rust
-use std::sync::Arc;
-use kokek::Cozumleyici;
+use kokek::Analyzer;
 
-let mut cozumleyici = Cozumleyici::new();
-cozumleyici.sozluk_ekle("Togg [P:Prop]\nfintek\n");
-kokek_tantivy::kaydet_ile(&index, Arc::new(cozumleyici));
+let mut analyzer = Analyzer::new();
+analyzer.add_dictionary("Togg [P:Prop]\nfintek\n")?;
+kokek_tantivy::register_stem_with(&index, analyzer);
 ```
 
-## Kıyas Örnekleri
+## Kıyas örnekleri
 
-- `cargo run --release -p kokek-tantivy --example kiyas`: Tantivy'nin hazır Türkçe Snowball kök kesicisi ile seçimli, iki aşamalı ve ASCII `esnek` kiplerin duyarlılık/kesinlik karşılaştırması.
-- `cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/kume.tsv`: TrMorphTester kümesinde tek köklü kelime çiftleri ve indeksleme hızı ölçümü.
+- `cargo run --release -p kokek-tantivy --example kiyas` (`v0.5.0` üzerinde doğrulandı):
+  - Standart Türkçe (`25` sorgu): Snowball `17/25` (`%68,0` duyarlılık, `%94,4` kesinlik), `kokek` seçimli `24/25` (`%96,0` / `%100,0`), `kokek` iki aşamalı `25/25` (`%100,0` / `%92,6`).
+  - ASCII sorgular (`14` sorgu): Snowball `5/14` (`%35,7`), `kokek` esnek `14/14` (`%100,0` / `%100,0`).
+- `cargo run --release -p kokek-tantivy --example kume_kiyas -- veri/altin-0.20.1/kume.tsv`: TrMorphTester kümesinde tek köklü kelime çiftleri ve indeksleme hızı ölçümü (önce `./tools/altin-veri.sh` ile `veri/altin-0.20.1/kume.tsv` üretilmelidir).
+
+Ayrıntılı ölçümler için [docs/olcumler.md](https://github.com/fatihaydost/kokek/blob/main/docs/olcumler.md) belgesine bakın.
 
 ## Lisans
 
-`MIT` veya `Apache-2.0` çift lisanslıdır. `kokek-tantivy`, `kokek` bağımlılığını `default-features = false` ile derlediği için CC BY-SA 4.0 lisanslı UD ağırlıklarını (`lemma.bin`, `upos.bin`) içermez; gömülü Zemberek sözlüğü (`Apache-2.0`) ve derin kök seçim modeli (`secim.bin`, `MIT`) ile bütünüyle `MIT OR Apache-2.0` koşullarıyla dağıtılabilir.
+`MIT OR Apache-2.0`. `kokek-tantivy`, `kokek` bağımlılığını `default-features = false` ile derlediği için `CC-BY-SA-4.0` lisanslı UD ağırlıklarını (`lemma.kkm1`, `upos.kkm1`) içermez; yalnızca Zemberek sözlüğü (`lexicon.kkl1`, `Apache-2.0`) ve derin kök seçim modeli (`secim.kkm1`, `MIT`) ile dağıtılır. Bkz. `NOTICE`.

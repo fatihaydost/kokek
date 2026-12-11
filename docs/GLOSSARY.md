@@ -57,7 +57,7 @@ The orthographic strictness policy governing how input text is interpreted durin
 _Avoid_: Mode, profile, dialect flag, `kip`
 
 **Strict**:
-The exact-orthography `AnalysisMode` requiring standard Turkish spelling (including asymmetric circumflex matching) and guaranteeing `CandidateParity` with Zemberek 0.20.1.
+The exact-orthography `AnalysisMode` requiring standard Turkish spelling (including asymmetric circumflex matching) and providing segmentation-level `CandidateParity` with Zemberek 0.20.1.
 _Avoid_: Exact mode, normal mode, default-only
 
 **Flexible**:
@@ -69,7 +69,7 @@ The opt-in colloquial `AnalysisMode` layered above `Flexible` to handle everyday
 _Avoid_: Slang mode, noisy mode, social mode
 
 **CandidateParity**:
-Exact morphotactic candidate-set equality (zero extra and zero missing analyses) between `kokek` in `Strict` mode and the Zemberek 0.20.1 reference suites across inflected and derived Turkish word forms, modulo the auditable 8-entry `#428/#430` dictionary allowlist documented in ADR-0006.
+Segmentation-level equality (matching per-word `root+surface+...` segmentation sets, with zero missing segmentations; the 302 extra pairs on `kume` and `fiil_tur_kume` are Zemberek's `size() > 30` BFS pruning artefact documented in ADR-0006) between `kokek` in `Strict` mode and the Zemberek 0.20.1 non-numeric reference suites, modulo the auditable 8-entry `#428/#430` dictionary allowlist in ADR-0006. This metric does not compare full analysis metadata (POS, morpheme tags, zero-surface suffixes, or secondary POS).
 _Avoid_: Approximate match, compatibility score, recall parity
 
 **OutputFormat**:

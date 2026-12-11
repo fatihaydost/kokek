@@ -1,12 +1,14 @@
 # kokek v0.3 Pre-Refactor Engineering Baseline
 
-Measured at commit `430af6a` (tagged `sigturk-2027-taslak`, branch `v0.3-arch`, before any v0.3 source changes). Every v0.3 refactor slice (`S1`–`S8`) is verified against these recorded numbers.
+> **Historical record (v0.1 → v0.3, November 2026):** Kept for engineering history; for current `0.5.0` numbers see [docs/olcumler.md](../olcumler.md) / [docs/benchmarks.md](../benchmarks.md).
+
+Measured at the v0.1 baseline (before any v0.3 source changes). Every v0.3 refactor slice (`S1`–`S8`) is verified against these recorded numbers.
 
 ## 0. Measurement Environment & Caveats
 
 | Property | Value |
 | --- | --- |
-| Git commit / tag / branch | `430af6a` / `sigturk-2027-taslak` / `v0.3-arch` |
+| Git commit / tag / branch | v0.1 baseline (before the v0.3 refactor) |
 | OS / Kernel | Linux 7.3.4-1-cachyos (`x86_64`, PREEMPT_DYNAMIC) |
 | CPU | 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz |
 | RAM | 15 GiB total |
@@ -21,7 +23,7 @@ Measured at commit `430af6a` (tagged `sigturk-2027-taslak`, branch `v0.3-arch`, 
 
 ## 1. v0.3 Target Budgets vs. Baseline Summary
 
-| Metric | Baseline (`430af6a`) | v0.3 Target | Status / Gap |
+| Metric | Baseline | v0.3 Target | Status / Gap |
 | --- | --- | --- | --- |
 | Cold load (`Cozumleyici::new()`) | **108.4 ms** median (103.7–141.3 ms) | **< 5 ms** | ~22× reduction needed |
 | Full cold init (`new` + `bolutleme` + `cumle` + `govde` + `cumle_tam`) | **~305 ms** cumulative | **< 5 ms** | Eliminated by `KKL1` + `KKM1` zero-copy |
@@ -39,7 +41,7 @@ Measured at commit `430af6a` (tagged `sigturk-2027-taslak`, branch `v0.3-arch`, 
 
 ## 2. Verification Gates
 
-All 4 verification suites pass with zero failures at commit `430af6a`:
+All 4 verification suites pass with zero failures at the v0.1 baseline:
 
 | Gate | Command | Passed | Failed | Ignored | Duration | Notes |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
@@ -199,7 +201,7 @@ Format: packed `(key: u64 LE, weight: f32 LE)` = 12 bytes/entry, no header, no v
 
 ### 6.2 Stage-by-Stage Cold Initialization Breakdown (Native Rust Release)
 
-Measured via `/proc/self/status` (`VmRSS` / `VmHWM`) and `std::time::Instant` against the exact `kokek` crate at `430af6a` (3 isolated cold-process runs per stage + 5 sequential full-chain runs):
+Measured via `/proc/self/status` (`VmRSS` / `VmHWM`) and `std::time::Instant` against the exact `kokek` crate at the v0.1 baseline (3 isolated cold-process runs per stage + 5 sequential full-chain runs):
 
 | Stage (Cold) | Underlying Lazy Work | Median Latency | Range | Settled `VmRSS` | Peak `VmHWM` |
 | --- | --- | ---: | --- | ---: | ---: |

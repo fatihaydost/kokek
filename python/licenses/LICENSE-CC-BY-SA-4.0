@@ -12,7 +12,7 @@ Attribution-ShareAlike 4.0 International (CC BY-SA 4.0):
 - UD_Turkish-Kenet: https://github.com/UniversalDependencies/UD_Turkish-Kenet
 - UD_Turkish-Penn: https://github.com/UniversalDependencies/UD_Turkish-Penn
 
-(`UD_Turkish-IMST`, which carries a CC BY-NC-SA 3.0 license, is strictly
+(`UD_Turkish-IMST`, which carries a CC BY-NC-SA 4.0 license, is strictly
 excluded from training and from all distributed model artifacts.)
 
 Accordingly, the model weights and package contents of `kokek-ud-data`

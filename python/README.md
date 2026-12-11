@@ -6,8 +6,18 @@ Rust tabanlı Türkçe morfolojik çözümleyici, `v0.5` metin normalleştirici,
 
 ## Kurulum
 
+> **Not:** `kokek` Python paketi henüz PyPI'da yayınlanmamıştır (`pip install kokek` yayın sonrası için planlanmaktadır). Şimdilik doğrudan kaynaktan `maturin` ile kurulabilir:
+
 ```bash
+# Geliştirme kurulumu (aktif sanal ortamda):
+maturin develop --release --manifest-path python/Cargo.toml
+
+# Tekerlek üretip kurmak için:
 maturin build --release --manifest-path python/Cargo.toml -o target/wheels
+pip install target/wheels/kokek-*.whl
+
+# Planlanan (PyPI yayımı sonrası):
+# pip install kokek
 ```
 
 ## Kullanım
@@ -33,7 +43,7 @@ for sent in a.analyze_text(text):
             tok.analysis.segmentation if tok.analysis else None,
             tok.analysis.derived_pos if tok.analysis else None,
         )
-# Gözlükçüler  gözlük  gözlükçü  gözlükçü  NOUN   gözlük+çü+ler  Noun
+# Gözlükçüler  göz     gözlükçü  gözlükçü  NOUN   göz+lük+çü+ler Adjective
 # kulaklığımı  kulak   kulaklık  kulaklık  NOUN   kulak+lığ+ım+ı Noun
 # onardı       onar    onar      onar      VERB   onar+dı        Verb
 # .            None    None      None      PUNCT  None           None
@@ -53,13 +63,13 @@ assert a.root("okuyucular") == "oku"
 assert a.stem("okuyucular") == "okuyucu"
 
 # Çalışma zamanında özel sözlük satırı ekleme:
-a.add_dictionary("Labra [P:Prop]\nlogla [P:Verb]")
+a.add_dictionary("Solva [P:Prop]\nlogla [P:Verb]")
 
 # Tek GIL bırakma geçişiyle toplu çözümleme ve BM25 kök / gövde dizileri:
 word_cands = a.analyze_batch(["kitaplarımızdan", "kulaklığım", "1923'te"])
 doc_sents = a.analyze_text_batch(["Doğadan ilham aldı.", "Cumhuriyet 1923'te kuruldu."])
 bm25_roots = a.search_roots_batch(["Kulaklığını taktı.", "Dockerdan imaj indirdik."])
-# -> [['kulak', 'tak'], ['docker', 'imaj', 'indir']]
+# -> [['kulak', 'tak'], ['docker', 'imaj', 'in']]   (derin kök; gövde için search_stems_batch)
 bm25_stems = a.search_stems_batch(["Kulaklığını taktı.", "Dockerdan imaj indirdik."])
 # -> [['kulaklık', 'tak'], ['docker', 'imaj', 'indir']]
 
@@ -67,6 +77,25 @@ kokek.fallback_root("Dockerdan")         # -> "docker"
 a.analyze("evlerinde")                   # olası bütün morfolojik çözümlemeler
 kokek.sentences("Dr. Ali geldi. Gitti.") # cümle dilimleri
 kokek.tokenize("Ankara'ya gittik.")      # karakter konumlu parçalar
+
+# Çift yönlü üretim, ek bağlama ve dil yardımcıları:
+assert a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"]) == ["kitaplarımızdan"]
+assert a.attach("1923", "da") == "1923'te"
+assert a.syllabify("kitaplarımızdan") == ["ki", "tap", "la", "rı", "mız", "dan"]
+assert a.split_compound("zeytinyağından") == ["zeytin", "yağ"]
+assert a.restore_diacritics("Ogrencilerimiz kitabini okudu.") == "Öğrencilerimiz kitabını okudu."
+```
+
+### `zeyrek` ve `TurkishStemmer` için tek satırlık geçiş (`kokek.compat`)
+
+```python
+from kokek.compat import zeyrek
+from kokek.compat.turkish_stemmer import TurkishStemmer
+
+z = zeyrek.MorphAnalyzer()
+parses = z.analyze("Kitaplarımızdan okuduk.")
+stemmer = TurkishStemmer()
+assert stemmer.stem("kitaplarımızdan") == "kitap"
 ```
 
 ### v0.5 Metin Normalleştirme, Deasciifier ve Bağlamsal Yazım Denetimi
@@ -76,7 +105,7 @@ import kokek
 from kokek import Analyzer, Normalizer, NormalizedSentence, SpanEdit, SpellSuggestion
 
 # Varsayılan gömülü KKN1 modeliyle (`Analyzer` özel sözlüğünü paylaşabilir; isteğe bağlı `model_path=...`):
-a = Analyzer(dictionary="Labra [P:Prop]")
+a = Analyzer(dictionary="Solva [P:Prop]")
 norm = Normalizer(analyzer=a)
 
 # 1. Bağlamsal deasciifier ve şapka politikası ("preserve" | "restore" | "strip"):
@@ -118,7 +147,7 @@ assert kokek.baglamli_oner(["iyi", "aksamlar"], 1, 3)[0].kelime == "akşamlar"
   - `Token.root` / `a.root(word, flexible=False)`: en derin sözlük kökünü verir (`kulaklığım → kulak`, `okuyucular → oku`); yüksek duyarlılık isteyen geniş arama için uygundur.
   - `Token.stem` / `a.stem(word, flexible=False)`: tüm çekim eklerini soyarken son yapım ekini ve ünsüz geri sertleşmesini (`ğ → k`) korur (`kulaklığım → kulaklık`, `okuyucular → okuyucu`, `kitaplığımız → kitaplık`); türemiş anlamların karışmaması gereken yüksek kesinlikli BM25 araması için önerilir.
   - Tek terimli `a.root(...)` ve `a.stem(...)` metotları sözlük dışı kelimelerde yüksek kesinlikli `fallback_root` üretir (yalnız noktalama/adres/boşlukta `None`).
-- **`search_roots` / `search_roots_batch` ve `search_stems` / `search_stems_batch`:** UD/UPOS katmanını çalıştırmadan doğrudan kesin Viterbi seçimi ve `fallback_root` ile kelime/sayı terimlerini **sırasını ve tekrar sıklığını (`TF`) koruyarak** döndürür (toplu kipte ~196 bin, tekil `search_roots` kipinde ~159 bin token/sn tek çekirdek).
+- **`search_roots` / `search_roots_batch` ve `search_stems` / `search_stems_batch`:** UD/UPOS katmanını çalıştırmadan doğrudan kesin Viterbi seçimi ve `fallback_root` ile kelime/sayı terimlerini **sırasını ve tekrar sıklığını (`TF`) koruyarak** döndürür.
 - **`lemma` ve `upos`:** `Token.lemma` UD 2.18 tarzı sözlükleşmiş lemmayı, `Token.upos` ise evrensel sözcük türünü (`NOUN`, `VERB`, `ADJ`, `PROPN`, `NUM`, `PUNCT`…) verir.
 - **`Analysis.pos` / `Analysis.derived_pos`:** Kökün sözlük türü ve yapım eklerinden sonraki türemiş sözcük türü İngilizce standart adlarla döndürülür (`önem+li` → `pos="Noun"`, `derived_pos="Adjective"`; Türkçe geriye dönük erişiciler `tur="Isim"`, `son_tur="Sifat"`).
 - **`start`, `end`:** Python karakter dizinleri (`text[tok.start:tok.end] == tok.text`); tek geçişli bayt-karakter imleci ile `O(1)` ek bellekle hesaplanır.
@@ -208,11 +237,10 @@ hits = db.execute(
 
 ## Doğruluk ve Hız Özeti
 
-- **v0.5 Normalleştirme, Deasciifier ve Yazım Denetimi (`crates/kokek-norm/data/norm.kkn1`):** `typos_4000` bağlamlı yazım denetiminde Top-1 **`%89,22`** / Top-5 **`%95,45`** (`Zemberek 0.20.1`: `%55,75` / `%62,18`, `+33,47` puan), `TrMor2018 <DOC> b%10==9` resmî metin korumada **`%99,52`**, tek çekirdek `taskset -c 5` hızında normalleştirici **`18,5 bin` tok/sn** (`7,4×` Zemberek) ve deasciifier **`82,8 bin` tok/sn** (`5,4×` Zemberek).
-- **Derin kök ve tam çözümleme (`crates/kokek-core/data/secim.kkm1`, kesin Viterbi):** `TrMor2018` sızıntısız belge bölmesinde (`<DOC>` `% 10 == 9`, `32.784` kelime) kök **`%95,87`** (açgözlü `%95,85`), LCS uyumlu tam morfolojik okuma **`%93,63`** (sıkı tam etiket zinciri **`%90,63`**); yeniden eğitilmiş cümle bölmesinde (`sent mod 10 = 9`, `37.720` kelime) kök **`%96,51`** (`%94,36` uyumlu tam / `%91,52` sıkı); alan-dışı `UD zero-shot` `%93,01`.
-- **UD 2.18 Lemma (`crates/kokek-ud-data/data/lemma.kkm1`, `40.738` token):** Ağırlıklı toplam **`%93,90`** / 4-küme ortalaması **`%94,08`** (BOUN `%93,91`, bağımsız IMST **`%95,12`**, Kenet `%93,15`, Penn `%94,13`; ağaç bankası eşleşen alan-içi `Stanza 1.15.0` `%93,02`'nin `+0,88` puan, tek `imst` paketli `Stanza` `%89,54`'ün `+4,36` puan önünde).
-- **UD 2.18 UPOS (`crates/kokek-ud-data/data/upos.kkm1`, `49.637` MWT yüzey tokenı):** Ağırlıklı toplam **`%91,36`** (BOUN `%89,80`, bağımsız IMST **`%90,09`**, Kenet `%91,86`, Penn `%93,57`). Her ağaç bankasının kendi UD 2.18 eğitim kümesiyle eğitilmiş eşleşen `Stanza 1.15.0` paketleri UPOS'ta **`%93,01`** ile `kokek`'in **`+1,65` puan önündedir** (`BOUN` `%93,09`, `IMST` `%93,15`, `Kenet` `%92,22`, `Penn` `%94,19`; tek `imst` paketiyle çalıştırıldığında `Stanza` `%87,91`).
-- **Tek çekirdek hız protokolü (`i5-11400H` `taskset -c 5`):** 5 bağımsız süreç ($\ge 2{,}0$ sn/koşu) Rust çekirdek protokolünde `TrMor2018` (`460.669` token) cümle akışı **`166.970` `[164.760–167.455]` token/sn** (`cumle_acgozlu` **`178.485`** tok/sn; JIT ısınmış `Zemberek 0.18.0`: önbelleksiz `59.121` / önbellekli `72.845` tok/sn → **`2,82×` / `2,29×`**), tam UD 2.18 `cumle_tam` **`75.500` `[68.342–77.004]` token/sn** (`+esnek`: `68.738` tok/sn; 1-CPU `Stanza 1.15.0`: `406,5` tok/sn → **`185,7×`**, `Trankit 1.1`: `142,0` tok/sn → **`531,7×`**). GIL bırakan PyO3 sarmalayıcı tek koşu referansında (`TrMor2018 <DOC>`) `search_roots_batch` `195.744` tok/sn, `search_stems_batch` `196.077` tok/sn, `search_roots` `159.461` tok/sn, tam UD+UPOS `analyze_text` `94.497` tok/sn, tek kelime `analyze` `79.350` kel/sn.
+- **v0.5 Normalleştirme, Deasciifier ve Yazım Denetimi (`crates/kokek-norm/data/norm.kkn1`, Run 3 `c3860fe5`):** Sentetik `typos_4000` bağlamlı yazım denetiminde Top-1 **`%89,22`** / Top-5 **`%95,45`** (`Zemberek 0.20.1`: `%55,75` / `%62,17`, `0.21.0`/master: `%55,95` / `%62,17`; farkın yaklaşık 30 puanı `TurkishSpellChecker`'ın hedeflemediği `diacritic` ve `edit2` kategorilerinden gelir). Temiz `TrMor2018 <DOC> b%10==9` metin korumada **`%99,52`** (`40.447 / 40.644`). Tek çekirdek `taskset -c 5` beş soğuk süreç medyanında `#Turki$hTweets` üzerinde normalleştirici **`18.522` `[17,9 bin–18,8 bin]` tok/sn** ve deasciifier **`82.784` `[80,5 bin–86,1 bin]` tok/sn** akış hızı verir (ayrıntılar için [docs/olcumler.md](https://github.com/fatihaydost/kokek/blob/main/docs/olcumler.md)).
+- **v0.5 UD 2.18 Lemma ve UPOS (`crates/kokek-ud-data/data/lemma.kkm1`, `upos.kkm1`):** 2026-12-06 yeniden ölçümünde UD 2.18 test kümelerinde (`BOUN`, bağımsız `IMST`, `Kenet`, `Penn`) mikro lemma **`%93,90`** (`BOUN %93,98`, `IMST %95,18`, `Kenet %93,07`, `Penn %94,12`) ve mikro UPOS **`%91,49`** (`BOUN %89,66`, `IMST %89,72`, `Kenet %92,33`, `Penn %93,91`). Uçtan uca BOUN test değerlendirmesinde `kokek` UPOS (`%86,91` F1 / `%90,39` hizalı) `Stanza 1.15.0` (`%89,97` / `%93,47`) ile karşılaştırılmıştır.
+- **Zemberek 0.20.1 bölütleme uyumu (`crates/kokek-core/data/lexicon.kkl1`):** `1.348.715` sayı dışı kelimede `0` eksik (`%100` geri kazanım) ve `302` fazla çözümleme (tamamı Zemberek'in `size() > 30` BFS budama izi; ayrıntılar [ADR-0006](https://github.com/fatihaydost/kokek/blob/main/docs/adr/0006-zemberek-0201-parity.md) ve [docs/olcumler.md](https://github.com/fatihaydost/kokek/blob/main/docs/olcumler.md)).
+- **Tarihsel çekirdek ölçümü (v0.3, Kasım 2026; ayrıntı [docs/olcumler.md](https://github.com/fatihaydost/kokek/blob/main/docs/olcumler.md)):** `TrMor2018 <DOC>` sızıntısız belge bölmesinde derin kök **`%95,83`** (`UD zero-shot` `%92,99`; `akana-core 0.12` `%92,93`, `Zemberek 0.18.0` `%92,65`, `Zemberek 0.17.1` `%93,61`) ve tek çekirdek `taskset -c 5` beş bağımsız süreç medyanında **`346.628` `[321.921–362.446]` tok/sn** (`1,0 ms` yükleme, `17,5 MB` tepe RSS). Bu hız değerleri `v0.3` Rust çekirdek mimarisine aittir ve `v0.5.0` / PyO3 katmanı için yeniden koşulmamıştır.
 
 ## Lisans ve Gömülü Modeller
 
@@ -222,4 +250,4 @@ Bu Python paketi (`(MIT OR Apache-2.0) AND CC-BY-SA-4.0`) dağıtım arşivlerin
 - **Sözlük ve kısaltmalar (`crates/kokek-core/data/lexicon.kkl1`, `data/zemberek/*`):** Zemberek-NLP, `Apache-2.0`.
 - **Bağlamsal Viterbi seçim modeli (`crates/kokek-core/data/secim.kkm1`):** `TrMor2018` belge eğitim kümesinden eğitilmiştir, `MIT`.
 - **Normalleştirme, deasciifier ve imla modeli (`crates/kokek-norm/data/norm.kkn1`, `8,17 MB` ham / `6,87 MB` `gzip -9`):** `FineWeb-2` (`moganai/turkishfineweb2-cleaned`, `ODC-By 1.0`) ve `TrMor2018` (`MIT`) üzerinden eğitilmiş istatistiksel ağırlıklar; **ODC-By 1.0 §4.3 Üretilmiş Eser (Produced Work)** niteliğiyle `MIT OR Apache-2.0` lisansıyla dağıtılır.
-- **Gömülü UD modelleri (`crates/kokek-ud-data/data/lemma.kkm1`, `crates/kokek-ud-data/data/upos.kkm1`):** Universal Dependencies `UD_Turkish-BOUN`, `UD_Turkish-Kenet` ve `UD_Turkish-Penn` ağaç bankalarından eğitilmiştir (`UD_Turkish-IMST`, `CC BY-NC-SA 3.0` lisansı nedeniyle eğitime dâhil edilmemiştir); bu ağırlıklar **CC BY-SA 4.0** koşullarıyla dağıtılır. Tam kaynak ve lisans bildirimleri için paket içindeki `NOTICE` dosyasına bakınız.
+- **Gömülü UD modelleri (`crates/kokek-ud-data/data/lemma.kkm1`, `crates/kokek-ud-data/data/upos.kkm1`):** Universal Dependencies `UD_Turkish-BOUN`, `UD_Turkish-Kenet` ve `UD_Turkish-Penn` ağaç bankalarından eğitilmiştir (`UD_Turkish-IMST`, `CC BY-NC-SA 4.0` lisansı nedeniyle eğitime dâhil edilmemiştir); bu ağırlıklar **CC BY-SA 4.0** koşullarıyla dağıtılır. Tam kaynak ve lisans bildirimleri için paket içindeki `NOTICE` dosyasına bakınız.

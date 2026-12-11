@@ -72,18 +72,24 @@ ikiliye gömülür. Yalnızca MIT / Apache-2.0 koşullarıyla dağıtım için `
 `kokek`, `kokek-cli`, `kokek-tantivy` ve `kokek-wasm` paketleri `ud` özelliği açılmadan
 kullanılmalıdır.
 
-crates/kokek-ud-data/data/lemma.kkm1 (eğitim ara dosyası data/lemma.bin):
+crates/kokek-ud-data/data/lemma.kkm1 (ve depodaki eğitim ara dosyası data/lemma.bin):
   UD tarzı lemma modeli, Universal Dependencies UD_Turkish-BOUN, UD_Turkish-Kenet ve
   UD_Turkish-Penn eğitim ve geliştirme bölümlerinden (`crates/kokek-train/src/bin/egit.rs`,
   `ud` kipi) eğitilmiş ve `crates/kokek-compiler` ile derlenmiştir. (`UD_Turkish-IMST`,
-  CC BY-NC-SA 3.0 lisansı nedeniyle eğitime girmez; yalnız bağımsız değerlendirmede kullanılır.)
-  Bu ağaç bankaları CC BY-SA 4.0 lisanslıdır; model dosyası da `kokek-ud-data` kasasında
-  CC BY-SA 4.0 koşullarıyla dağıtılır (kodun MIT/Apache-2.0 lisansından ayrı).
-  https://github.com/UniversalDependencies/UD_Turkish-BOUN
-  https://github.com/UniversalDependencies/UD_Turkish-Kenet
-  https://github.com/UniversalDependencies/UD_Turkish-Penn
+  CC BY-NC-SA 4.0 lisansı nedeniyle eğitime girmez; yalnız bağımsız değerlendirmede kullanılır.)
+  Bu ağaç bankaları CC BY-SA 4.0 lisanslıdır; hem `kokek-ud-data` kasasındaki derlenmiş
+  model dosyaları hem de kök depodaki `data/lemma.bin` ve `data/upos.bin` eğitim ara
+  dosyaları CC BY-SA 4.0 koşullarıyla dağıtılır (tam metin:
+  `crates/kokek-ud-data/LICENSE-CC-BY-SA-4.0`; kodun MIT/Apache-2.0 lisansından ayrıdır):
+  - UD_Turkish-BOUN (Boğaziçi Üniversitesi TABILAB; Türk et al. 2022, Marşan et al. 2022):
+    https://github.com/UniversalDependencies/UD_Turkish-BOUN
+  - UD_Turkish-Kenet (Starlang Software; Kuzgun, Cesur, Yıldız, Kuyrukçu, Yenice, Arıcan, Sanıyar):
+    https://github.com/UniversalDependencies/UD_Turkish-Kenet
+  - UD_Turkish-Penn (Starlang Software; Cesur, Kuzgun, Yıldız, Marşan, Kara, Arıcan, Özçelik, Aslan):
+    https://github.com/UniversalDependencies/UD_Turkish-Penn
 
-crates/kokek-ud-data/data/upos.kkm1 (eğitim ara dosyası data/upos.bin):
+crates/kokek-ud-data/data/upos.kkm1 (ve depodaki eğitim ara dosyası data/upos.bin):
   UPOS etiketleyici modeli, aynı ağaç bankalarının (UD_Turkish-BOUN, Kenet, Penn) eğitim ve
   geliştirme bölümlerinden (`crates/kokek-train/src/bin/egit_upos.rs`) eğitilmiş ve
-  `crates/kokek-compiler` ile derlenmiştir; `kokek-ud-data` kasasında CC BY-SA 4.0 lisanslıdır.
+  `crates/kokek-compiler` ile derlenmiştir; `kokek-ud-data` kasasında ve `data/upos.bin`
+  ara dosyasında CC BY-SA 4.0 lisanslıdır.

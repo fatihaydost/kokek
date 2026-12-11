@@ -1,8 +1,8 @@
 # `kokek` v0.3 Core Engine & Public API Specification
 
-**Status:** Completed v0.3 Architecture Spec (`v0.3-arch`, frozen baseline tag `sigturk-2027-taslak` at `430af6a`) — **evolved in v0.4/v0.5** by `KKL2`, Zemberek `0.20.1` parity, `kokek-core::format`, and `UposModel` v2 ([ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md), [ADR-0006](../adr/0006-zemberek-0201-parity.md)) plus `kokek-ud-data` license isolation, `kokek-norm`, and `KKN1` ([ADR-0007](../adr/0007-kkn1-shared-norm-format-and-dual-decoders.md)).  
-**Scope:** Historical v0.3 specification for `crates/kokek-core`, `crates/kokek-train`, `tantivy/`, `python/`, `wasm/`, `crates/kokek-cli`, and root `kokek` compatibility façade. For current `0.5.0` topology and binary formats see [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and [`docs/specs/binary-formats.md`](./binary-formats.md).  
-**Related Docs:** [`GLOSSARY.md`](../../GLOSSARY.md), [`ARCHITECTURE.md`](../../ARCHITECTURE.md), [`docs/BASELINE.md`](../BASELINE.md), [`docs/specs/binary-formats.md`](./binary-formats.md), [`docs/adr/0001..0007`](../adr/).
+**Status:** Completed v0.3 Architecture Spec (`v0.3`; pre-refactor v0.1 baseline) — **evolved in v0.4/v0.5** by `KKL2`, Zemberek `0.20.1` parity, `kokek-core::format`, and `UposModel` v2 ([ADR-0005](../adr/0005-kkl2-sparse-attrs-and-multipron.md), [ADR-0006](../adr/0006-zemberek-0201-parity.md)) plus `kokek-ud-data` license isolation, `kokek-norm`, and `KKN1` ([ADR-0007](../adr/0007-kkn1-shared-norm-format-and-dual-decoders.md)).  
+**Scope:** Historical v0.3 specification for `crates/kokek-core`, `crates/kokek-train`, `tantivy/`, `python/`, `wasm/`, `crates/kokek-cli`, and root `kokek` compatibility façade. For current `0.5.0` topology and binary formats see [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) and [`docs/specs/binary-formats.md`](./binary-formats.md).  
+**Related Docs:** [`docs/GLOSSARY.md`](../GLOSSARY.md), [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md), [`docs/tarihce/BASELINE.md`](../tarihce/BASELINE.md), [`docs/specs/binary-formats.md`](./binary-formats.md), [`docs/adr/0001..0007`](../adr/).
 
 ---
 
@@ -10,7 +10,7 @@
 
 1. **Zero default runtime crate dependencies in `kokek-core`:** `Cargo.toml` has `[dependencies]` empty by default; only optional `serde` and `rayon` crates exist behind opt-in features. No `thiserror`, no `regex`, no `hashbrown`, no `wasm-bindgen`.
 2. **Clean license boundary:** `kokek-core` ships with `default = []` (`MIT OR Apache-2.0` source + Apache-2.0 Zemberek `lexicon.kkl1` + MIT TrMor2018 `secim.kkm1`). Opt-in feature `ud` adds CC BY-SA 4.0 `lemma.kkm1` and `upos.kkm1` (trained strictly on UD BOUN/Kenet/Penn; UD IMST CC BY-NC-SA is excluded from training). Rule-based `Analysis::to_ud_feats()` has zero model weights and is always compiled under `MIT OR Apache-2.0`.
-3. **100.00% Zemberek 0.17.1 candidate parity in `AnalysisMode::Strict`:** Every refactor slice must pass `olc_kume` with **0 extra, 0 missing** across all 4 primary golden suites (**1,293,700 words / 1,776,947 TP**: `kume.tsv` 163,112 + `fiil_kume.tsv` 757,193 + `isim_tur_kume.tsv` 207,004 + `fiil_tur_kume.tsv` 166,391), with zero regression vs. [`docs/BASELINE.md`](../BASELINE.md) on the 3 secondary reference suites (`trmor_kume.tsv`: 77,390 / 77,409 [16 extra, 8 missing]; `kapali_kume.tsv`: 88,508 / 88,515 [0 extra, 7 missing]; `sayi_kume.tsv`: 23,295 / 23,315 [5 extra, 16 missing]).
+3. **100.00% Zemberek 0.17.1 candidate parity in `AnalysisMode::Strict`:** Every refactor slice must pass `olc_kume` with **0 extra, 0 missing** across all 4 primary golden suites (**1,293,700 words / 1,776,947 TP**: `kume.tsv` 163,112 + `fiil_kume.tsv` 757,193 + `isim_tur_kume.tsv` 207,004 + `fiil_tur_kume.tsv` 166,391), with zero regression vs. [`docs/tarihce/BASELINE.md`](../tarihce/BASELINE.md) on the 3 secondary reference suites (`trmor_kume.tsv`: 77,390 / 77,409 [16 extra, 8 missing]; `kapali_kume.tsv`: 88,508 / 88,515 [0 extra, 7 missing]; `sayi_kume.tsv`: 23,295 / 23,315 [5 extra, 16 missing]).
 4. **English primary API with clean Turkish compatibility aliases:** All primary types, methods, enum variants, Python `.pyi` literals, and WASM JSON fields are English; Turkish aliases live in `kokek_core::tr` (Rust), thin delegating wrappers (Python/WASM/Tantivy), and the root `kokek` façade crate.
 5. **Zero `unsafe` and zero `.unwrap()`/`.expect()` in `kokek-core` production code:** `#![forbid(unsafe_code)]` on `kokek-core`, `kokek-tantivy`, and `kokek-python`; `unsafe` in `kokek-wasm` is isolated to one audited, `miri`-tested `abi.rs` module.
 
@@ -411,7 +411,7 @@ Zero runtime overhead, zero method-name pollution on English rustdoc, and seamle
 
 ### 2.1 Audit of Current Monoliths
 
-Measured at commit `430af6a`:
+Measured at the v0.1 baseline:
 
 | Current File | Lines (Prod) | Prod `.unwrap()` | Problems |
 |---|---|---|---|
@@ -658,7 +658,7 @@ All noisy-text improvements are architected as clean, opt-in or calibrated seams
 
 ### 4.1 J7 — Pruning Harmful Ablation Features (`disambig/features.rs`)
 
-Empirical ablation on TrMor2018 `<DOC>` test (32,784 alphabetic tokens, recorded in `makale/deneyler/sonuclar/deney1_ablasyon_hata_801010.json`):
+Empirical ablation on TrMor2018 `<DOC>` test (32,784 alphabetic tokens, archived in the separate paper experiment repository):
 
 | Level | Feature Group | Pruned Features | Root Acc | Compat Full | Strict Full |
 |---|---|---:|---:|---:|---:|
@@ -682,7 +682,7 @@ In `src/lib.rs:1169`, `esnek_cumle_coz` uses a brittle **sentence-level binary g
 ```rust
 let turkce_harfli = cumle_turkce_harfli(kelimeler); // true if ANY char in sentence has ç/ğ/ı/İ/ö/ş/ü
 ```
-On 50% partially diacriticized sentences (real-world Turkish where half the words have diacritics and half are ASCII-typed), `turkce_harfli` is almost always `true`. That triggers `esnek_adaylar_detay`, which **suppresses `cozumle_ascii`** whenever `cozumle(word)` finds *any* Tier-2 exact parse — even a rare homograph (`is` [soot] blocking `iş` [work], `oldu` blocking `öldü`, `urun` blocking `ürün`, `unlu` blocking `ünlü`, `acik` blocking `açık`, `yasayan` blocking `yaşayan`). In `makale/deneyler/sonuclar/ascii_ayni_kosul.json`, UD zero-shot (`kokek_zs_esnek`) drops from `92.90%` clean to `90.72%` at 50% noise (**-2.18 pp**, nearly as bad as 100% ASCII at `90.27%` / **-2.63 pp**).
+On 50% partially diacriticized sentences (real-world Turkish where half the words have diacritics and half are ASCII-typed), `turkce_harfli` is almost always `true`. That triggers `esnek_adaylar_detay`, which **suppresses `cozumle_ascii`** whenever `cozumle(word)` finds *any* Tier-2 exact parse — even a rare homograph (`is` [soot] blocking `iş` [work], `oldu` blocking `öldü`, `urun` blocking `ürün`, `unlu` blocking `ünlü`, `acik` blocking `açık`, `yasayan` blocking `yaşayan`). In the archived ASCII sensitivity run (separate paper experiment repository), UD zero-shot (`kokek_zs_esnek`) drops from `92.90%` clean to `90.72%` at 50% noise (**-2.18 pp**, nearly as bad as 100% ASCII at `90.27%` / **-2.63 pp**).
 
 **Concrete v0.3 Seam (`FlexiblePolicy`):**
 Replace the binary sentence switch with a continuous **word-level confidence-gated asymmetric policy**:

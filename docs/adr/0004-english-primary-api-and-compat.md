@@ -8,11 +8,11 @@ Adopt idiomatic English as the primary public API across **every** crate and bin
 
 ## Context
 
-In v0.1 (`430af6a`), Python (`python/src/lib.rs`, `__init__.pyi`) and WASM (`wasm/kokek.js`, `kokek.d.ts`) already adopted English primary names while Rust core (`src/lib.rs`) and Tantivy (`tantivy/src/lib.rs`) stayed Turkish-only (`Cozumleyici`, `Analiz`, `Tur`, `ParcaTuru`, `Kip`, `kaydet`). This split forced every binding to translate concepts manually, duplicated `#[pymethods]` wrappers in `python/src/lib.rs`, and leaked raw Turkish literals (`"kelime"`, `"sayi"`, `"noktalama"`, `"adres"`, `"Isim"`, `"Fiil"`, `"Sifat"`, `"Ozel"`) into English `.pyi` and `.d.ts` types. Meanwhile, many Turkish Python NLP projects still import `zeyrek` or `TurkishStemmer` and benefit from zero-friction drop-in migration.
+In v0.1, Python (`python/src/lib.rs`, `__init__.pyi`) and WASM (`wasm/kokek.js`, `kokek.d.ts`) already adopted English primary names while Rust core (`src/lib.rs`) and Tantivy (`tantivy/src/lib.rs`) stayed Turkish-only (`Cozumleyici`, `Analiz`, `Tur`, `ParcaTuru`, `Kip`, `kaydet`). This split forced every binding to translate concepts manually, duplicated `#[pymethods]` wrappers in `python/src/lib.rs`, and leaked raw Turkish literals (`"kelime"`, `"sayi"`, `"noktalama"`, `"adres"`, `"Isim"`, `"Fiil"`, `"Sifat"`, `"Ozel"`) into English `.pyi` and `.d.ts` types. Meanwhile, many Turkish Python NLP projects still import `zeyrek` or `TurkishStemmer` and benefit from zero-friction drop-in migration.
 
 ## Decision
 
-1. **Unified English primary surface:** Standardize all crates and bindings on the canonical vocabulary in [GLOSSARY.md](../../GLOSSARY.md): `Analyzer`, `AnalyzerBuilder`, `Analysis`, `Morpheme`, `Token`, `Span`, `SpanKind` (`Word`, `Number`, `Punctuation`, `Address`), `Pos`, `AnalysisMode` (`Strict`, `Flexible`, `Informal`), `CacheConfig`, `UdFeats`, and `UposTag`.
+1. **Unified English primary surface:** Standardize all crates and bindings on the canonical vocabulary in [GLOSSARY.md](../GLOSSARY.md): `Analyzer`, `AnalyzerBuilder`, `Analysis`, `Morpheme`, `Token`, `Span`, `SpanKind` (`Word`, `Number`, `Punctuation`, `Address`), `Pos`, `AnalysisMode` (`Strict`, `Flexible`, `Informal`), `CacheConfig`, `UdFeats`, and `UposTag`.
 2. **No leaked Turkish literals on English surfaces:** `SpanKind` serializes as `"word" | "number" | "punctuation" | "address"` and `Pos` uses English names (`"Noun"`, `"Verb"`, `"Adjective"`, `"ProperNoun"`, etc.) in English Python/WASM/JSON APIs.
 3. **Zero-overhead Turkish compatibility layer:**
    - Rust (`kokek-core::tr` and root `kokek` façade): re-export type aliases (`Cozumleyici`, `Analiz`, `Ek`, `Tur`, `Parca`, `ParcaTuru`, `Okuma`) and thin delegating helpers without duplicating engine logic.

@@ -1,8 +1,10 @@
 # `kokek` v0.3 Engineering Benchmarks (Before / After)
 
-Reproducible before/after engineering evaluation comparing the frozen SIGTURK 2027 baseline (`430af6a`, tag `sigturk-2027-taslak`, see [`BASELINE.md`](BASELINE.md)) against the completed `v0.3-arch` tree (Slices S1–S8, independently audited on a quiet single core at `f1cfb00`).
+> **Historical record (v0.3, November 2026):** Kept for engineering history; for current `0.5.0` numbers see [docs/olcumler.md](../olcumler.md) / [docs/benchmarks.md](../benchmarks.md).
 
-Every number in this report is directly measured against the live `v0.3-arch` tree or traced to its exact Slice S8 verification run. No baseline academic evaluation tables in `makale/sigturk/` are modified.
+Reproducible before/after engineering evaluation comparing the frozen v0.1 baseline (see [`BASELINE.md`](BASELINE.md)) against the completed `v0.3-arch` tree (Slices S1–S8, independently audited on a quiet single core).
+
+Every number in this report is directly measured against the live `v0.3-arch` tree or traced to its exact Slice S8 verification run. Baseline academic tables live in the separate paper repository.
 
 ---
 
@@ -10,8 +12,8 @@ Every number in this report is directly measured against the live `v0.3-arch` tr
 
 | Property | Value |
 |---|---|
-| Baseline commit / tag | `430af6a` / `sigturk-2027-taslak` ([`BASELINE.md`](BASELINE.md)) |
-| Measured v0.3 branch | `v0.3-arch` final S1–S8 (`f1cfb00`: `KKL1`, `KKM1`, CSR automaton, `generate`/`attach`/`UdFeats`, `s8-infra`, `s8-upos`, `s8-perf`, `s8-j7`, `s8-j2`, `s8-j1`, `s8-wasm-slim`, `s8-informal`, `s8-suggest`, `s8-cli`, `s8-bindings`) |
+| Baseline commit / tag | v0.1 baseline ([`BASELINE.md`](BASELINE.md)) |
+| Measured v0.3 branch | `v0.3-arch` final S1–S8 (`KKL1`, `KKM1`, CSR automaton, `generate`/`attach`/`UdFeats`, `s8-infra`, `s8-upos`, `s8-perf`, `s8-j7`, `s8-j2`, `s8-j1`, `s8-wasm-slim`, `s8-informal`, `s8-suggest`, `s8-cli`, `s8-bindings`) |
 | OS / Kernel | Linux 7.3.5-2-cachyos (`x86_64`, PREEMPT_DYNAMIC) |
 | CPU / RAM | 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70 GHz / 15 GiB RAM |
 | Toolchains | `rustc 1.99.1`, `cargo 1.99.1`, Node.js `v26.13.1`, Python `3.12.16` |
@@ -22,9 +24,9 @@ Every number in this report is directly measured against the live `v0.3-arch` tr
 
 ## 1. Before / After Performance & Footprint Summary
 
-### 1.1 Headline Comparison (`430af6a` Baseline vs Final `v0.3-arch` S1–S8)
+### 1.1 Headline Comparison (v0.1 Baseline vs Final `v0.3-arch` S1–S8)
 
-| Benchmark / Workload | Baseline (`430af6a`) | `v0.3-arch` (Final S1–S8) | Improvement |
+| Benchmark / Workload | Baseline | `v0.3-arch` (Final S1–S8) | Improvement |
 |---|---:|---:|---:|
 | Cold `Analyzer::new()` (`default = []`, `MIT OR Apache-2.0`) | `108.4 ms` / `64.9 MB` `VmHWM` | **`0.622 ms`** `[0.594–0.655]` (5× cold) / `3.48–3.61 MB` `VmHWM`\* | **~174× faster**, **~18× lower RSS** |
 | Cold `Analyzer::new()` (`--features ud`) | *(bundled in default v0.1)* | **`0.590 ms`** `[0.578–0.650]` (5× cold) | Sub-millisecond zero-copy init |
@@ -131,13 +133,13 @@ After `Informal` and `suggest()` were wired into WASM (`s8-bindings`), `-80.7 KB
 | **`UD 2.18` 4-treebank micro** — `50% Flex` (seed 42) | **Lemma** / Root / UPOS | `92.881%` / `89.997%` / `91.075%` | **`92.616%`** / `88.301%` / `91.029%` | **`-0.265`** / `-1.696` / `-0.046 pp` | Lemma `b=47, c=155, p=1.15e-14` | **`+0.007`** / `+0.022` / `-0.002 pp` |
 | **`UD 2.18` `IMST` [OOD]** — `50% Flex` (seed 42) | **Lemma** / Root / UPOS | `94.103%` / `93.000%` / `89.713%` | **`93.487%`** / `91.295%` / `89.682%` | **`-0.615`** / `-1.705` / `-0.031 pp` | Lemma `b=3, c=51, p=2.92e-12` | **`0.000`** / `+0.051` / `0.000 pp` |
 
-> **Takeaway:** Raising `τ` from `1.30` to `1.45` costs at most `0.043 pp` on `TrMor2018` (`-0.021 pp` Strict root, `-0.009 pp` Strict `tam_uyum`) and `0.000 pp` / `+0.007 pp` on `UD 2.18` 4-treebank micro lemma; `~95%` of the Full→Slim gap on `TrMor2018` comes from omitting the 26,690 unverified `proper-from-corpus.dict` proper nouns, not from weight pruning (see [`LRE_V03_NOTES.md`](LRE_V03_NOTES.md) §2.7).
+> **Takeaway:** Raising `τ` from `1.30` to `1.45` costs at most `0.043 pp` on `TrMor2018` (`-0.021 pp` Strict root, `-0.009 pp` Strict `tam_uyum`) and `0.000 pp` / `+0.007 pp` on `UD 2.18` 4-treebank micro lemma; `~95%` of the Full→Slim gap on `TrMor2018` comes from omitting the 26,690 unverified `proper-from-corpus.dict` proper nouns, not from weight pruning.
 
 ---
 
 ## 4. Zemberek 0.17.1 Golden Candidate Parity (`olc_kume`)
 
-Every slice (`S1`–`S8`, re-verified at final `f1cfb00`) passed the hard 100.00% `AnalysisMode::Strict` parity invariant against Zemberek 0.17.1 with zero extra and zero missing analyses across all four primary golden suites, plus exact baseline preservation across all three secondary reference suites:
+Every slice (`S1`–`S8`, re-verified at the final v0.3 state) passed the hard 100.00% `AnalysisMode::Strict` parity invariant against Zemberek 0.17.1 with zero extra and zero missing analyses across all four primary golden suites, plus exact baseline preservation across all three secondary reference suites:
 
 | Suite | Words | Exact Set Match | Exact % | True Positives | Extra (FP) | Missing (FN) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -156,7 +158,7 @@ Every slice (`S1`–`S8`, re-verified at final `f1cfb00`) passed the hard 100.00
 
 ## 5. Structural Quality, Safety & License Boundary Audit
 
-| Quality Dimension | Baseline (`430af6a`) | `v0.3-arch` (Final S1–S8 verified at `f1cfb00`) |
+| Quality Dimension | Baseline | `v0.3-arch` (Final S1–S8 verified) |
 |---|---|---|
 | Runtime external deps (`kokek-core` & `kokek-cli`) | 0 (monolithic single crate) | **0** in `kokek-core` (`default`, `ud`, `slim`; `serde`/`rayon` opt-in, `proptest` dev-only); **0 external deps** in `kokek-cli` (only `kokek-core`) |
 | `unsafe` code policy across workspace | Unenforced (61 prod tokens in `wasm`) | **`#![forbid(unsafe_code)]`** on `kokek-core`, `kokek`, `kokek-compiler`, `kokek-cli`, `kokek-tantivy`, and `kokek-py`; **`#![deny(unsafe_code)]`** on `kokek-wasm` with `unsafe` isolated to `abi.rs` (**7/7 Miri `-Zmiri-strict-provenance`** PASS on `abi::tests`) |

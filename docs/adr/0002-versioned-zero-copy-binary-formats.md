@@ -8,7 +8,7 @@ Replace v0.1's 4× runtime `.dict` text parsing and unversioned `(u64, f32)` wei
 
 ## Context
 
-In v0.1 (`430af6a`), startup and memory usage are dominated by runtime parsing and heap materialization (see [docs/BASELINE.md](../BASELINE.md)):
+In v0.1, startup and memory usage are dominated by runtime parsing and heap materialization (see [docs/tarihce/BASELINE.md](../tarihce/BASELINE.md)):
 
 - The 6 embedded Zemberek `.dict` text files (816,345 B raw, 66,770 deduplicated roots) plus `noktali-kisaltmalar.txt` are parsed **four independent times** at runtime (`src/sozluk.rs::Sozluk::yukle`, `src/secim.rs::sozluk_kok_turleri`, `src/bolutleme.rs::kisaltma_tablosu`, and `src/lib.rs::govde_taban_haritasi`), costing **108.4 ms** on `Cozumleyici::new()`, an additional **160.5 ms** on the first `Analiz::govde()` call, and spiking peak RSS (`VmHWM`) to **64.9–124.2 MB**.
 - Model files (`data/secim.bin` 1,973,424 B, `data/lemma.bin` 1,408,632 B, `data/upos.bin` 1,441,920 B; 4,823,976 B total) store raw unheadered `(u64, f32)` tuples loaded into heap `HashMap`s (`HizliMap<u64, f32>` and `HizliMap<u64, Vec<(u8, f32)>>`) with no magic bytes, format version, checksum, or feature-schema hash—so feature-extractor changes silently corrupt scores against stale weights.

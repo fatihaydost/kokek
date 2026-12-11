@@ -6,16 +6,21 @@ Türkçe morfolojik çözümleyici, metin normalleştirici, bağlamsal deasciifi
 
 ## Kurulum
 
-### Node.js / Paket Yöneticisi
+### Node.js / Kaynaktan Derleme
 
-```bash
-npm install kokek-wasm
-```
-
-Kaynaktan derlemek ve paket dosyalarını (`kokek_wasm.wasm`, `kokek_wasm_slim.wasm`, `norm.kkn1`, lisans ve `NOTICE` kopyaları) hazırlamak için depo kökünde:
+> **Not:** `kokek-wasm` henüz npm'de yayınlanmamıştır (`npm install kokek-wasm` yayın sonrası için planlanmaktadır). Şimdilik depo kökünden derlenip doğrudan `./wasm/kokek.js` üzerinden kullanılabilir:
 
 ```bash
 ./tools/wasm.sh
+# Yerel tarayıcı vitrini için:
+python3 -m http.server -d demo 8080
+```
+
+Bu betik `kokek_wasm.wasm`, `kokek_wasm_slim.wasm`, `norm.kkn1` ve lisans/`NOTICE` kopyalarını `wasm/` altında hazırlar. npm yayını sonrası:
+
+```bash
+# Planlanan (henüz npm'de yayınlanmadı):
+# npm install kokek-wasm
 ```
 
 ### Tarayıcı (Statik Sunucu veya Paketleyici)
@@ -36,12 +41,14 @@ Node.js ortamında veya `import.meta.url` destekleyen paketleyicilerde `await lo
 
 ## Kullanım
 
+*(npm yayımı öncesi depo içinde `import { load, NormalizerError } from "./wasm/kokek.js";` kullanın.)*
+
 ```js
 import Analyzer, { load, NormalizerError } from "kokek-wasm";
 
 // 1. Yükleme ve başlangıç özel sözlüğü (isteğe bağlı)
 const a = await load(undefined, {
-  dictionary: "Docker [P:Prop]\nTogg [P:Prop]\nLabra [P:Prop]",
+  dictionary: "Docker [P:Prop]\nTogg [P:Prop]\nSolva [P:Prop]",
 });
 
 // 2. Cümle/parça bölütleme ve kesin Viterbi belirsizlik giderme
@@ -75,9 +82,14 @@ console.log(a.stems("Gözlükçüler okuyucuların notlarını inceledi."));
 const allRoots = a.roots("Yüzü güldü, kazı alanında çalıştı.", { mode: "all_roots" });
 const allStems = a.stems("Gözlükçüler çalıştı.", { mode: "all_stems" });
 
-// 6. Tek kelime adayları ve çalışma zamanında özel sözlük
+// 6. Tek kelime adayları, üretim, yardımcılar ve çalışma zamanında özel sözlük
 const cands = a.analyze("kulaklığım");
 const asciiCands = a.analyzeAscii("gonlumuzden");
+console.log(a.generate("kitap", "Noun", ["A3pl", "P1pl", "Abl"])); // ["kitaplarımızdan"]
+console.log(a.attach("1923", "da"));                               // "1923'te"
+console.log(a.restoreDiacritics("Ogrencilerimiz kitabini okudu.")); // "Öğrencilerimiz kitabını okudu."
+console.log(a.syllabify("kitaplarımızdan"));                       // ["ki", "tap", "la", "rı", "mız", "dan"]
+console.log(a.splitCompound("zeytinyağından"));                    // ["zeytin", "yağ"]
 
 a.addDictionary("fintek\nlogla [P:Verb]");
 console.log(a.analyze("logladık")[0].segmentation); // "logla+dı+k"
@@ -127,8 +139,9 @@ try {
 }
 ```
 
-> **Önemli — `SpanEdit` ofset birimi ve `op` büyük/küçük harf sözleşmesi:**
-> - `analyzeText()` içindeki `Token.start` / `Token.end` alanları Unicode karakter (JS dizesi dilimleme) dizinleridir; buna karşılık `normalizeDetailed()` içindeki `SpanEdit.sourceStart` / `SpanEdit.sourceEnd` alanları **UTF-8 bayt ofsetleridir**. Çok baytlı Türkçe harfler (`çğİöşü`) veya emojiler içeren metinleri JS `String.prototype.slice()` ile değil `TextEncoder` / `TextDecoder` ile dilimleyin:
+> **Önemli: ofset birimleri ve `op` büyük/küçük harf sözleşmesi:**
+> - `analyzeText()` içindeki `Token.start` / `Token.end` ve `Sentence.start` / `Sentence.end` alanları **Unicode skaler değer (kod noktası)** dizinleridir; JS UTF-16 kod birimi dizini değildir. BMP içindeki Türkçe harfler (`çğİöşü`) JS `String.prototype.slice()` ile örtüşür, ancak `U+FFFF` üstü karakterler (ör. emoji) JS dizelerinde 2 UTF-16 birimi kapladığı için `Array.from(input).slice(tok.start, tok.end).join("")` ile dilimlenmelidir.
+> - Buna karşılık `normalizeDetailed()` içindeki `SpanEdit.sourceStart` / `SpanEdit.sourceEnd` alanları **UTF-8 bayt ofsetleridir**. Çok baytlı Türkçe harfler veya emojiler içeren metinleri JS `String.prototype.slice()` ile değil `TextEncoder` / `TextDecoder` ile dilimleyin:
 >   ```js
 >   const enc = new TextEncoder();
 >   const dec = new TextDecoder();

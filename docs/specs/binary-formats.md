@@ -10,7 +10,7 @@
 
 1. **Zero runtime crate dependencies:** All decoding, checksum verification, prefix scanning, and quantized lookups in `kokek-core` MUST be implemented in pure `std` Rust with zero external crates (no `rkyv`, `bincode`, `byteorder`, `crc32fast`, `bytemuck`, or `fxhash` dependencies).
 2. **Zero `unsafe` in `kokek-core`:** Every multi-byte integer and float MUST be read via safe `from_le_bytes` helpers (`u16::from_le_bytes`, `u32::from_le_bytes`, `u64::from_le_bytes`, `f32::from_le_bytes`). Static embedded images additionally use a safe `#[repr(C, align(8))]` wrapper for hardware alignment optimality, while external `&[u8]` slices work safely at any byte alignment and on any host endianness.
-3. **Eliminate all 4× duplicate runtime `.dict` parses:** Today (`430af6a`), `kokek` parses embedded `.dict` text up to four independent times at runtime:
+3. **Eliminate all 4× duplicate runtime `.dict` parses:** Today, `kokek` parses embedded `.dict` text up to four independent times at runtime:
    - `src/sozluk.rs::Sozluk::yukle()` — 6 `.dict` files (816,345 B), `108.4 ms` startup, `48.0 MB` RSS (`64.9 MB` `VmHWM`).
    - `src/lib.rs::govde_taban_haritasi()` — invokes `Sozluk::yukle()` a **second** time on first `Analiz::govde()` call (`160.5 ms`, spiking `VmHWM` to `116.9–124.2 MB`).
    - `src/secim.rs::sozluk_kok_turleri()` — re-parses 5 verified `.dict` files on first UD lemma/UPOS call (`OnceLock<HizliMap<u64, u32>>`).
@@ -126,7 +126,7 @@ pub fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
 
 ### 2.3 Canonical `KokekError` Variants Used by Binary Readers
 
-Aligned 100% with `ARCHITECTURE.md` and `docs/specs/core-engine.md`:
+Aligned 100% with `docs/ARCHITECTURE.md` and `docs/specs/core-engine.md`:
 
 | `KokekError` Variant | Trigger Condition |
 |---|---|
@@ -427,7 +427,7 @@ pub struct Analyzer {
 
 ### 3.6 `KKL2` (`version = 2`) Performance, Memory & Load-Time Budget
 
-| Metric | Legacy `430af6a` | `KKL2` (`lexicon.kkl1` v0.4) | Improvement |
+| Metric | Legacy v0.1 | `KKL2` (`lexicon.kkl1` v0.4) | Improvement |
 |---|---:|---:|---|
 | On-disk / `.rodata` size (raw) | `817,143 B` text (+ `368,797 B` dup in WASM = `1,185,940 B`) | **`1,828,200 B`** (`1.74 MiB`; slim **`1,209,400 B`**) | Pre-indexed zero-copy binary (+`410` `extra_attrs`, `75` multi-pron) |
 | Compressed size (`gzip -9`) | `~246,600 B` text (not indexed) | **`655,784 B`** (`0.63 MiB`; slim **`440,913 B`**) | Includes all 4 indices + sparse v2 sections |
@@ -471,7 +471,7 @@ Canonical filenames:
 
 ### 4.2 Deterministic `schema_hash` Derivation (Feature/Model Drift Guard)
 
-Today (`430af6a`), changing a feature template in `src/secim.rs` silently loads stale weights from `data/*.bin` with zero error, silently degrading accuracy. In `KKM1`, each model kind defines a compile-time `const fn` FNV-1a-64 hash over a canonical ASCII schema descriptor listing:
+Today, changing a feature template in `src/secim.rs` silently loads stale weights from `data/*.bin` with zero error, silently degrading accuracy. In `KKM1`, each model kind defines a compile-time `const fn` FNV-1a-64 hash over a canonical ASCII schema descriptor listing:
 1. Format domain (`"kokek:kkm1:analysis"` / `"kokek:kkm1:lemma"` / `"kokek:kkm1:upos"`),
 2. Hash constants (`CARPAN=0x517cc1b727220a95`, `BAS=0x9e3779b97f4a7c15`, `SON=0xc2b3e1f73a5d9b01`, `EKSIZ=0x7a1f0c35d2e48b63`),
 3. Canonical POS numbering version (`pos_v1:1..=19`) and `UPOS` tag ordering (`upos_v1:17` for `Upos`),
@@ -507,7 +507,7 @@ Both `kokek-train` (when writing `KKM1`) and `kokek-core` (when loading `KKM1`) 
 
 ### 4.3 Empirical `i16` Linear Quantization Verification
 
-Measured directly on the actual trained weight files at commit `430af6a` (`data/secim.bin`, `data/lemma.bin`, `data/upos.bin`) using symmetric linear `i16` quantization:
+Measured directly on the actual trained weight files at the v0.1 baseline (`data/secim.bin`, `data/lemma.bin`, `data/upos.bin`) using symmetric linear `i16` quantization:
 
 $$s = \frac{\max_i |w_i|}{32767.0}, \qquad q_i = \operatorname{clamp}\!\left(\operatorname{round}\!\left(\frac{w_i}{s}\right),\, -32767,\, +32767\right), \qquad \hat{w}_i = q_i \cdot s$$
 
@@ -811,19 +811,19 @@ Every `from_bytes` implementation MUST validate all invariants up front so runti
 
 ### 7.1 Native Process RSS & Startup Budget
 
-| Configuration | Legacy `430af6a` | v0.3 (`KKL1` + `KKM1`) | v0.3 Target |
+| Configuration | Legacy v0.1 | v0.3 (`KKL1` + `KKM1`) | v0.3 Target |
 |---|---:|---:|---:|
 | Default (`--no-default-features` / MIT+Apache-2.0): `lexicon.kkl1` + `secim.kkm1` | `108.4 ms` init + `160.5 ms` `govde()`; `VmHWM` `64.9 -> 124.2 MB` | **`< 0.1 ms`** static (`~2.5 ms` w/ CRC); **`~6–9 MB` RSS** (`3.10 MiB` `.rodata` + `~2.5 MiB` runtime/binary + `~1.5 MiB` thread-local cache) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
 | Full (`--features ud`): adds `lemma.kkm1` + `upos.kkm1` | `+19.9 ms`, `VmHWM` `72.4 -> 130+ MB` | **`< 0.1 ms`** static; **`~9–12 MB` RSS** (`+2.00 MiB` `.rodata`, `0 B` heap) | `< 5 ms`, `< 18 MB` RSS (**PASS**) |
-| Optional `kokek-norm` (`norm.kkn1`, bootstrap v0.5) | N/A | **`< 1 ms`** release attach (`19,896 B` bootstrap `.rodata`; `0 B` embedded when `default-features = false`) | `< 1 ms` release attach (**PASS**) |
+| Optional `kokek-norm` (`norm.kkn1`, v0.5 Run 3) | N/A | **`0.031 ms`** release attach (`8,172,936 B` raw / `6,869,288 B` gz9 `.rodata`; `21.16 MiB` Peak RSS; `0 B` embedded when `default-features = false`) | `< 1 ms` release attach (**PASS**) |
 
 ### 7.2 WASM Binary Size Analysis & `< 2.3 MB raw` Hard Gate (`v0.4+`)
 
-At baseline `430af6a`, `wasm/kokek_wasm.wasm` (built with `default-features = false`, i.e., NO `lemma`/`upos`) was `3,549,457 B` raw (`2,377,138 B` gzip-9).
+At the v0.1 baseline, `wasm/kokek_wasm.wasm` (built with `default-features = false`, i.e., NO `lemma`/`upos`) was `3,549,457 B` raw (`2,377,138 B` gzip-9).
 
 In **v0.4 (`KKL2` + `0.20.1` morphotactics + unified `kokek-core::format` exposed identically on full and slim WASM)**, Fatih approved raising the `tools/wasm.sh` slim hard ceiling from `< 2.2 MB` (`v0.3-arch`, preserved on its frozen branch) to **`< 2,300,000 B` (`< 2.3 MB`) raw** so `secim_slim.kkm1` preserves full `τ = 1.45` accuracy and slim keeps full `formatAnalysis` + `toConllu` API parity:
-- **Full WASM (`wasm/kokek_wasm.wasm`):** `3,748,184 B` raw / `2,215,932 B` gzip-9 (`lexicon.kkl1` `1,828,200 B` + `secim.kkm1` `1,464,208 B` + code).
-- **Slim WASM (`wasm/kokek_wasm_slim.wasm`):** **`2,293,075 B` raw (`< 2,300,000 B` hard gate) / `1,159,356 B` gzip-9** (`lexicon_slim.kkl1` `1,209,400 B` [5 verified Zemberek 2026 dicts = `40,815` roots / `43,319` stems] + `secim_slim.kkm1` `627,856 B` [`τ = 1.45`, `61,581` entries] + shared `kokek-core` + `format` code).
+- **Full WASM (`wasm/kokek_wasm.wasm`, v0.5.0 with lazy `norm-engine`):** `3,930,098 B` raw / `2,288,426 B` gzip-9 (`lexicon.kkl1` `1,828,200 B` + `secim.kkm1` `1,464,208 B` + code; `0 B` embedded `norm.kkn1`; v0.4 without `norm-engine` was `3,748,184 B` / `2,215,932 B`).
+- **Slim WASM (`wasm/kokek_wasm_slim.wasm`, v0.5.0):** **`2,293,670 B` raw (`< 2,300,000 B` hard gate) / `1,158,555 B` gzip-9** (`lexicon_slim.kkl1` `1,209,400 B` [5 verified Zemberek dicts = `40,815` roots / `43,319` stems] + `secim_slim.kkm1` `627,856 B` [`τ = 1.45`, `61,581` entries] + shared `kokek-core` + `format` code; v0.4 was `2,293,075 B` / `1,159,356 B`).
 - **`kokek-norm` isolation:** `norm.kkn1` lives strictly inside the opt-in `kokek-norm` crate (`default = ["embedded-model"]`, `--no-default-features` embeds `0 B`) and adds `0 B` to `kokek-core` and `wasm/kokek_wasm_slim.wasm`.
 
 ---
@@ -834,12 +834,12 @@ In **v0.4 (`KKL2` + `0.20.1` morphotactics + unified `kokek-core::format` expose
 |---|---|---|---|---|
 | `crates/kokek-core/data/lexicon.kkl1` | `crates/kokek-compiler` | `data/zemberek/*.dict` + `noktali-kisaltmalar.txt` (**Apache-2.0**) | Always enabled in `kokek-core` (`default = []`) | **Yes** (Apache-2.0 compatible with `MIT OR Apache-2.0`) |
 | `crates/kokek-core/data/secim.kkm1` | `crates/kokek-train` | TrMor2018 training split (**MIT**) | Always enabled in `kokek-core` (`default = []`) | **Yes** (MIT) |
-| `crates/kokek-ud-data/data/lemma.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA strictly excluded) | `kokek-core` `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
-| `crates/kokek-ud-data/data/upos.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA strictly excluded) | `kokek-core` `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
-| `crates/kokek-norm/data/norm.kkn1` | `crates/kokek-compiler` (`build-norm`) | Bootstrap fixture (`MIT OR Apache-2.0`; replaced by trained corpus weights in Task 6 with SHA-256 provenance in `NORM.sha256`) | `kokek-norm` `#[cfg(feature = "embedded-model")]` (default on; `0 B` when `default-features = false`) | **No** (separate opt-in `kokek-norm` crate) |
+| `crates/kokek-ud-data/data/lemma.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA 4.0 strictly excluded) | `kokek-core` `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
+| `crates/kokek-ud-data/data/upos.kkm1` | `crates/kokek-train` | UD Turkish BOUN + Kenet + Penn (**CC BY-SA 4.0**; IMST CC BY-NC-SA 4.0 strictly excluded) | `kokek-core` `#[cfg(feature = "ud")]` | **No** (physically absent from binary) |
+| `crates/kokek-norm/data/norm.kkn1` | `crates/kokek-compiler` (`build-norm`) | Run 3 trained weights (`FineWeb-2` `ODC-By 1.0` Produced Work + `TrMor2018` `MIT`; `8,172,936 B` raw, SHA-256 `c3860fe5...` in `crates/kokek-norm/data/NORM.sha256`, distributed under `MIT OR Apache-2.0`) | `kokek-norm` `#[cfg(feature = "embedded-model")]` (default on; `0 B` when `default-features = false`) | **No** (separate opt-in `kokek-norm` crate) |
 
 ### Isolation & Reproducibility Guarantees
-1. **Compile-time exclusion:** The `include_bytes!` declarations for `lemma.kkm1` and `upos.kkm1` live exclusively inside `crates/kokek-core/src/ud/mod.rs`, which is conditionally compiled with `#[cfg(feature = "ud")]`. When `ud` is disabled, neither file is read by `rustc`, keeping non-`ud` binaries 100% free of CC BY-SA 4.0 weights.
-2. **Independent artifacts, never bundled together:** `lexicon.kkl1` (Apache-2.0), `secim.kkm1` (MIT), and `lemma.kkm1`/`upos.kkm1` (CC BY-SA 4.0) are stored and checksummed (`data/MODELLER.sha256` extended or paired with `data/CHECKSUMS.sha256`) as separate files so downstream commercial users can strip or replace any layer independently without touching licenses.
+1. **Compile-time exclusion:** The `include_bytes!` declarations for `lemma.kkm1` and `upos.kkm1` live exclusively inside the separate `crates/kokek-ud-data/src/lib.rs` crate (`license = "CC-BY-SA-4.0"`), pulled in by `kokek-core` only when `#[cfg(feature = "ud")]` is enabled. When `ud` is disabled, neither file is compiled or packaged, keeping default binaries 100% free of CC BY-SA 4.0 weights.
+2. **Independent artifacts, never bundled together:** `lexicon.kkl1` (Apache-2.0), `secim.kkm1` (MIT), `lemma.kkm1`/`upos.kkm1` (CC BY-SA 4.0), and `norm.kkn1` (MIT OR Apache-2.0 / ODC-By 1.0 Produced Work) are stored and checksummed separately (`crates/kokek-core/data/BINARY.sha256`, `SLIM.sha256`, `crates/kokek-ud-data/data/UD.sha256`, `crates/kokek-norm/data/NORM.sha256`, plus intermediate `data/MODELLER.sha256`) so downstream users can strip or replace any layer independently without touching licenses.
 3. **Offline build reproducibility:** `kokek-compiler` and `kokek-train` emit deterministic little-endian bytes (sorted keys, zeroed padding, no timestamps or random hash seeds), ensuring identical SHA-256 digests across Linux, macOS, and Windows builds.
 4. **Offline-only training/compilation crates:** Neither `kokek-compiler` nor `kokek-train` is a runtime dependency of `kokek-core`, `kokek-wasm`, `kokek-python`, or `kokek-tantivy`.
